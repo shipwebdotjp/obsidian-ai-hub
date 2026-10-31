@@ -8,8 +8,10 @@ Operation-scenario contract (see ``docs/development-quality-playbook.md``):
 | 書込み | 完成した音声 | 同上 | ``<root>/<xx>/<key>.mp3`` | 次回の照会 | 完成しなければ何も残らない | アプリ外ファイル書込み |
 | 上限超過 | 総バイト数 | mtime | 古い順に削除 | — | 削除失敗はログのみ | アプリ外ファイル削除 |
 
-The key includes ``NORM_VERSION`` so changing the normalization rules retires
-old audio instead of silently serving speech for different text. It also
+The key includes ``NORM_VERSION`` and ``SEGMENT_VERSION`` so changing the
+normalization or the segment boundary rules retires old audio instead of
+silently serving speech for different text. Every entry is one segment, shared
+by progressive playback and message playback. It also
 includes the provider, endpoint, model, voice and provider-specific settings:
 the same ``model``/``voice`` names at different services are different voices.
 The API key is intentionally not part of the key.
@@ -54,6 +56,7 @@ def cache_root() -> Path:
 def cache_key(
     *,
     norm_version: str,
+    segment_version: str = "",
     engine: str,
     model: str = "",
     voice: str,
@@ -75,6 +78,7 @@ def cache_key(
     payload = "\x1f".join(
         [
             norm_version,
+            segment_version,
             provider,
             engine,
             endpoint,

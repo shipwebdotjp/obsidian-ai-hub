@@ -48,6 +48,19 @@ def test_key_changes_with_synthesis_settings():
     assert len(keys) == len(variants)
 
 
+def test_key_changes_with_segment_version():
+    base = _key()
+    other = cache.cache_key(
+        norm_version="v1",
+        segment_version="v2",
+        engine="kokoro",
+        voice="jf_alpha",
+        speed=1.0,
+        text="本文",
+    )
+    assert other != base
+
+
 def test_key_ignores_generation_speed_formatting():
     a = cache.cache_key(
         norm_version="v1", engine="kokoro", voice="jf_alpha", speed=1, text="x"

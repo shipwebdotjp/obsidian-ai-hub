@@ -18,6 +18,9 @@ from __future__ import annotations
 import re
 
 NORM_VERSION = "v1"
+# Boundary/cache contract for the sentence-sized units. Bump when the split
+# rules (or the meaning of a segment) change, independently of NORM_VERSION.
+SEGMENT_VERSION = "v1"
 
 CODE_OMITTED = "（コードを省略します）"
 TABLE_OMITTED = "（表を省略します）"
@@ -96,6 +99,16 @@ def _split_segments(text: str) -> list[str]:
         if piece:
             segments.append(piece)
     return segments
+
+
+def split_segments(normalized: str) -> list[str]:
+    """Return the sentence-sized segments of *normalized* text.
+
+    ``normalize_for_speech`` already splits at sentence boundaries and caps
+    each line at ``MAX_SEGMENT_CHARS``, so the segment unit is exactly one
+    non-empty line. Call this only on normalized text.
+    """
+    return [line.strip() for line in normalized.split("\n") if line.strip()]
 
 
 def normalize_for_speech(markdown: str, *, max_chars: int | None = None) -> str:

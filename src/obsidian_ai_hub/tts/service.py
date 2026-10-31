@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AsyncIterator, BinaryIO, Optional
+from typing import AsyncIterator, Optional
 
 import anyio
 
@@ -34,7 +34,12 @@ from obsidian_ai_hub.tts.engine import (
     TtsEngineError,
     engine_identity,
 )
-from obsidian_ai_hub.tts.normalize import NORM_VERSION, normalize_for_speech
+from obsidian_ai_hub.tts.normalize import (
+    NORM_VERSION,
+    SEGMENT_VERSION,
+    normalize_for_speech,
+    split_segments,
+)
 from obsidian_ai_hub.utils import config
 
 logger = logging.getLogger(__name__)
@@ -60,22 +65,75 @@ class SpeechNotSpeakable(ValueError):
 
 
 @dataclass(frozen=True)
-class SpeechPlan:
-    session_id: str
-    message_id: str
+class SegmentPlan:
+    """One sentence-sized unit: the cache entry and the playback step."""
+
+    index: int
     text: str
-    identity: EngineIdentity
     key: str
-    root: Path
     cached_path: Optional[Path]
+
+
+@dataclass(frozen=True)
+class SpeechPlan:
+    session_id: Optional[str]
+    message_id: Optional[str]
+    segments: tuple[SegmentPlan, ...]
+    identity: EngineIdentity
+    root: Path
 
     @property
     def cache_hit(self) -> bool:
-        return self.cached_path is not None
+        return bool(self.segments) and all(
+            segment.cached_path is not None for segment in self.segments
+        )
+
+
+def _segment_plan(
+    index: int, text: str, identity: EngineIdentity, root: Path
+) -> SegmentPlan:
+    key = cache.cache_key(
+        norm_version=NORM_VERSION,
+        segment_version=SEGMENT_VERSION,
+        provider=identity.provider,
+        engine=identity.engine,
+        endpoint=identity.endpoint,
+        model=identity.model,
+        voice=identity.voice,
+        settings=identity.settings,
+        speed=GENERATION_SPEED,
+        text=text,
+    )
+    return SegmentPlan(
+        index=index, text=text, key=key, cached_path=cache.lookup(root, key)
+    )
+
+
+def _plan_for_normalized(
+    normalized: str,
+    *,
+    session_id: Optional[str],
+    message_id: Optional[str],
+) -> SpeechPlan:
+    segments = split_segments(normalized)
+    if not segments:
+        raise SpeechNotSpeakable("no speakable text")
+    identity = engine_identity()
+    root = cache.cache_root()
+    return SpeechPlan(
+        session_id=session_id,
+        message_id=message_id,
+        segments=tuple(
+            _segment_plan(index, text, identity, root)
+            for index, text in enumerate(segments)
+        ),
+        identity=identity,
+        root=root,
+    )
 
 
 def prepare(session_id: str, message_id: str) -> SpeechPlan:
-    """Resolve *message_id* to speakable text and its cache state."""
+    """Resolve *message_id* to speakable segments and their cache state."""
     if not config.TTS_ENABLED:
         raise TtsDisabled("tts is disabled")
 
@@ -88,87 +146,73 @@ def prepare(session_id: str, message_id: str) -> SpeechPlan:
     text = normalize_for_speech(
         str(message.get("content") or ""), max_chars=int(config.TTS_MAX_CHARS)
     )
-    if not text.strip():
-        raise SpeechNotSpeakable("no speakable text")
-
-    identity = engine_identity()
-    key = cache.cache_key(
-        norm_version=NORM_VERSION,
-        provider=identity.provider,
-        engine=identity.engine,
-        endpoint=identity.endpoint,
-        model=identity.model,
-        voice=identity.voice,
-        settings=identity.settings,
-        speed=GENERATION_SPEED,
-        text=text,
-    )
-    root = cache.cache_root()
-    return SpeechPlan(
-        session_id=session_id,
-        message_id=message_id,
-        text=text,
-        identity=identity,
-        key=key,
-        root=root,
-        cached_path=cache.lookup(root, key),
-    )
+    return _plan_for_normalized(text, session_id=session_id, message_id=message_id)
 
 
-def open_cached(plan: SpeechPlan) -> Optional[BinaryIO]:
-    """Open the cached audio, or return ``None`` when it is gone.
+def prepare_text(text: str) -> SpeechPlan:
+    """Resolve client text to segments (progressive playback).
 
-    The handle is opened by the caller *before* the streaming response starts,
-    so an LRU eviction between lookup and open cannot surface as a 500 in the
-    middle of a response body.
+    The server remains the authority for normalization, segmentation and the
+    cache key; the client only decides *when* to send a candidate.
     """
-    if plan.cached_path is None:
-        return None
-    try:
-        return plan.cached_path.open("rb")
-    except OSError:
-        logger.info("TTS cache entry disappeared; regenerating %s", plan.key)
-        return None
+    if not config.TTS_ENABLED:
+        raise TtsDisabled("tts is disabled")
+    normalized = normalize_for_speech(text, max_chars=int(config.TTS_MAX_CHARS))
+    return _plan_for_normalized(normalized, session_id=None, message_id=None)
 
 
-async def stream_cached(handle: BinaryIO) -> AsyncIterator[bytes]:
-    # File reads run off the event loop: cached audio can be several MB and
-    # must not stall concurrent agent requests.
-    try:
-        while True:
-            chunk = await anyio.to_thread.run_sync(handle.read, READ_CHUNK_BYTES)
-            if not chunk:
-                return
-            yield chunk
-    finally:
-        try:
-            handle.close()
-        except OSError:
-            logger.debug("Failed to close TTS cache handle", exc_info=True)
+class _SegmentStream:
+    """One segment: a cached file or a freshly synthesized, cached stream."""
 
-
-class SpeechStream:
-    """Stream synthesized audio while committing the cache only on completion.
-
-    ``start()`` pulls the first chunk so that engine failures still surface as
-    HTTP errors before the response body begins. Everything after that is a
-    plain byte stream; if the client disconnects, the unfinished file is
-    removed and nothing is cached.
-    """
-
-    def __init__(self, plan: SpeechPlan, engine: Optional[SpeechEngine] = None) -> None:
-        self._plan = plan
+    def __init__(
+        self,
+        segment: SegmentPlan,
+        root: Path,
+        engine: Optional[SpeechEngine],
+    ) -> None:
+        self._segment = segment
+        self._root = root
         self._engine = engine
         self._iterator: Optional[AsyncIterator[bytes]] = None
         self._writer: Optional[cache.CacheWriter] = None
         self._file = None
+        self._cached_handle = None
         self._first: bytes = b""
         self._completed = False
+        self._finished = False
 
     async def start(self) -> None:
+        """Open a cached file or pull the first synthesized chunk."""
+        segment = self._segment
+        if segment.cached_path is not None:
+            try:
+                handle = segment.cached_path.open("rb")
+            except OSError:
+                logger.info(
+                    "TTS cache entry disappeared; regenerating %s", segment.key
+                )
+            else:
+                try:
+                    first = await anyio.to_thread.run_sync(
+                        handle.read, READ_CHUNK_BYTES
+                    )
+                except OSError:
+                    logger.info(
+                        "TTS cache read failed; regenerating %s", segment.key
+                    )
+                    first = b""
+                if first:
+                    self._cached_handle = handle
+                    self._first = first
+                    return
+                try:
+                    handle.close()
+                except OSError:
+                    logger.debug("Failed to close TTS cache handle", exc_info=True)
+
         if self._engine is None:
             raise TtsEngineError("no speech engine configured")
-        self._iterator = self._engine.stream(self._plan.text)
+        self._iterator = self._engine.stream(segment.text)
         try:
             self._first = await self._iterator.__anext__()
         except StopAsyncIteration:
@@ -178,11 +222,9 @@ class SpeechStream:
     async def _open_writer(self) -> None:
         """Best-effort cache write; a cache failure must not break playback."""
         try:
-            self._writer = cache.CacheWriter(self._plan.root, self._plan.key)
+            self._writer = cache.CacheWriter(self._root, self._segment.key)
             self._file = self._writer.__enter__()
         except (OSError, ValueError):
-            # A containment failure or unwritable cache must degrade to
-            # no-cache streaming, never abort playback.
             logger.warning("TTS cache write is unavailable", exc_info=True)
             self._writer = None
             self._file = None
@@ -198,16 +240,27 @@ class SpeechStream:
     async def chunks(self) -> AsyncIterator[bytes]:
         yield self._first
         try:
-            assert self._iterator is not None
-            async for chunk in self._iterator:
-                if self._file is not None:
-                    try:
-                        self._file.write(chunk)
-                    except OSError:
-                        logger.warning("TTS cache write failed mid-stream", exc_info=True)
-                        self._drop_writer()
-                yield chunk
-            self._completed = True
+            if self._cached_handle is not None:
+                while True:
+                    chunk = await anyio.to_thread.run_sync(
+                        self._cached_handle.read, READ_CHUNK_BYTES
+                    )
+                    if not chunk:
+                        break
+                    yield chunk
+            else:
+                assert self._iterator is not None
+                async for chunk in self._iterator:
+                    if self._file is not None:
+                        try:
+                            self._file.write(chunk)
+                        except OSError:
+                            logger.warning(
+                                "TTS cache write failed mid-stream", exc_info=True
+                            )
+                            self._drop_writer()
+                    yield chunk
+                self._completed = True
         finally:
             await self._finish()
 
@@ -217,36 +270,86 @@ class SpeechStream:
         self._writer = None
         self._file = None
 
-    async def _finish(self) -> None:
-        try:
-            if self._iterator is not None:
-                try:
-                    await self._iterator.aclose()  # type: ignore[attr-defined]
-                except BaseException:  # noqa: BLE001 - upstream close is best effort
-                    logger.debug("Failed to close TTS upstream stream", exc_info=True)
-                self._iterator = None
-        finally:
-            # The partial file must be removed even when the request is
-            # cancelled while the upstream stream is being closed.
-            if self._writer is not None:
-                if self._completed:
-                    try:
-                        self._writer.commit()
-                    except OSError:
-                        logger.warning("Failed to commit TTS cache entry", exc_info=True)
-                        self._writer.abort()
-                else:
-                    self._writer.abort()
-                self._writer = None
-                self._file = None
+    async def aclose(self) -> None:
+        await self._finish()
 
+    async def _finish(self) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        if self._cached_handle is not None:
+            try:
+                self._cached_handle.close()
+            except OSError:
+                logger.debug("Failed to close TTS cache handle", exc_info=True)
+            self._cached_handle = None
+        if self._iterator is not None:
+            try:
+                await self._iterator.aclose()  # type: ignore[attr-defined]
+            except BaseException:  # noqa: BLE001 - upstream close is best effort
+                logger.debug("Failed to close TTS upstream stream", exc_info=True)
+            self._iterator = None
+        if self._writer is not None:
             if self._completed:
                 try:
-                    # Walking up to 1 GiB of files must not stall the loop.
-                    await anyio.to_thread.run_sync(
-                        cache.enforce_limit,
-                        self._plan.root,
-                        int(config.TTS_CACHE_MAX_BYTES),
-                    )
+                    self._writer.commit()
                 except OSError:
-                    logger.warning("Failed to enforce TTS cache limit", exc_info=True)
+                    logger.warning("Failed to commit TTS cache entry", exc_info=True)
+                    self._writer.abort()
+            else:
+                self._writer.abort()
+            self._writer = None
+            self._file = None
+
+
+class SpeechStream:
+    """Compose the segments of one message (or text) into a single mp3 stream.
+
+    ``start()`` initializes the first segment so engine failures still surface
+    as HTTP errors before the response body begins. Each segment is cached
+    independently when it completes; a disconnect removes only the unfinished
+    segment, and earlier segments stay reusable.
+    """
+
+    def __init__(self, plan: SpeechPlan, engine: Optional[SpeechEngine] = None) -> None:
+        self._plan = plan
+        self._engine = engine
+        self._index = 0
+        self._current: Optional[_SegmentStream] = None
+
+    async def start(self) -> None:
+        await self._open_next()
+        if self._current is None:
+            raise TtsEngineError("no speech segments")
+
+    async def _open_next(self) -> None:
+        if self._index >= len(self._plan.segments):
+            self._current = None
+            return
+        segment = self._plan.segments[self._index]
+        self._index += 1
+        stream = _SegmentStream(segment, self._plan.root, self._engine)
+        await stream.start()
+        self._current = stream
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        try:
+            while self._current is not None:
+                async for chunk in self._current.chunks():
+                    yield chunk
+                self._current = None
+                await self._open_next()
+        finally:
+            if self._current is not None:
+                await self._current.aclose()
+                self._current = None
+            # Enforce even when the client stopped early: earlier segments may
+            # already have committed files. Best-effort, off the event loop.
+            try:
+                await anyio.to_thread.run_sync(
+                    cache.enforce_limit,
+                    self._plan.root,
+                    int(config.TTS_CACHE_MAX_BYTES),
+                )
+            except OSError:
+                logger.warning("Failed to enforce TTS cache limit", exc_info=True)

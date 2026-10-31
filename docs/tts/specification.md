@@ -105,7 +105,12 @@ Content-Type: application/json
 {}   # 本文はリクエストで受け取らない
 ```
 
-- 応答: `200 audio/mpeg`（chunked）、`Cache-Control: no-store`、`X-TTS-Cache: hit|miss`、`X-TTS-Norm-Version: v1`
+- 応答: `200 audio/mpeg`（chunked）、`Cache-Control: no-store`、`X-TTS-Cache: hit|miss`、
+  `X-TTS-Norm-Version: v1`、`X-TTS-Segment-Version: v1`
+- 本文は**文単位のセグメントに分割**して合成し、順に連結して返す。キャッシュはセグメント単位で、
+  `X-TTS-Cache: hit` は全セグメントがヒットしたときだけ。miss でも既存セグメントは再合成しない，
+  上流エラーは最初のセグメントの最初のチャンクまでに 5xx へマップし、途中セグメントの失敗は
+  そこで本文を打ち切る（クライアントは受信済みまで再生できる）。
 - リクエストボディは空オブジェクトのみ。**engine / voice / speed はクライアントから指定できない**（設定の正本はサーバー側。指定を許すとキャッシュが分裂し、任意パラメータの入口になる）。
 - エラー:
 
@@ -120,18 +125,30 @@ Content-Type: application/json
 | provider が未知 / base_url が不正 | 503 | `tts provider is not configured` |
 
 - `session_id` をパスに含めるのは、`message_id` 単独で他セッションの本文を引けないようにするため。実装は `agents.store.get_message()` の結果で `session_id` と `role` を照合する。
-- `GET /api/v1/tts/status` は `enabled`・`provider`・`norm_version`・`max_chars` を返す。`provider` は秘密でも接続先でもなく、設定名だけである。
+- `GET /api/v1/tts/status` は `enabled`・`provider`・`norm_version`・`segment_version`・`max_chars` を返す。
+  `provider` は秘密でも接続先でもなく、設定名だけである。
 
-### 5.2 テキスト音声（Phase 2・予約）
+### 5.2 テキスト音声
 
 ```
 POST /api/v1/tts/speech   {"text": "..."}
+Authorization: Bearer <token>
 ```
 
-通知・iPhone から使う入口。v1 では実装しないが、**内部 service をこの形で切れるようにしておく**（`synthesize(text) -> chunks` と `message_id → text` を分離する）。ここを分けないと、通知対応時に入口を作り直すことになる。
+逐次再生・通知・将来の iPhone 経路のための入口。**メッセージに紐づかない合成専用**で、
+本文を保存も参照もしない。メッセージの読み上げ（本文の正本はDB）とは入口を分けたままにする。
 
-実装時は文単位のセグメントキャッシュへ統一し、メッセージ単位の再生も同じセグメントを連結して返す。
-計画と理由は [ストリーミング音声I/O ロードマップ](../voice/roadmap.md) / [ADR](../voice/adr/progressive-voice-io.md) を正とする。
+- 入力はプレーンテキスト。サーバーが正規化・セグメント分割・キャッシュキーを決める
+  （クライアントは「今送ってよい候補」を決めるだけ）。同じセグメントはメッセージ再生と同じ
+  キャッシュを共有する。
+- 応答は `audio/mpeg`（chunked）。ヘッダは 5.1 と同じ。1回の応答に複数セグメントを含めてもよい。
+- 空文字・空白のみは 400 `text must not be empty`。正規化後に読める本文が無い場合は 409
+  `no speakable text`。生の文字数が `tts.max_chars` を超える場合は 413 `text exceeds the limit`。
+- 文字数上限・provider 設定・エンジンエラーの扱いは 5.1 と同じ。自動リトライはしない。
+
+P3（文単位の逐次再生）のクライアントは、文が揃った候補をこの入口へ送り、返ってきた音声を
+既存プレイヤーへ順に追記する。計画は [ストリーミング音声I/O ロードマップ](../voice/roadmap.md) /
+[ADR](../voice/adr/progressive-voice-io.md) を正とする。
 
 ## 6. 読み上げ用テキストの正規化（v1）
 
@@ -153,6 +170,9 @@ POST /api/v1/tts/speech   {"text": "..."}
 | 連続する空白・改行 | 文境界で改行1つに正規化 |
 
 - **文単位で改行を入れる**のが要点。Kokoro の `generate()` は `split_pattern=r"\n+"` でセグメント分割するため、文ごとに改行しておくと「文が揃った時点で鳴り始める」動作にそのまま一致する。
+- 正規化結果の**1行が1セグメント**（`split_segments()`）。1セグメントは最大 `MAX_SEGMENT_CHARS`（200字）で、
+  文境界で分割し、長すぎる文は読点・空白・200字の順で強制分割する。
+- セグメント境界の契約は `SEGMENT_VERSION` としてキャッシュキーに含める。分割規則を変えたら上げる。
 - 正規化後に本文が空なら 409。コードブロックや表だけの応答は「省略します」の注記しか残らないため、同じく 409 とする（注記だけを読み上げても意味がない）。
 - 文字数上限（既定 12,000 字）を超えた場合は先頭で打ち切り、「（以下省略）」を末尾に付ける。押下してから失敗させるより、聴ける部分を返す。
 - 正規化ルールはバージョン `v1` としてキャッシュキーに含める。ルール変更時は `v2` に上げる。
@@ -200,7 +220,8 @@ POST /api/v1/tts/speech   {"text": "..."}
 | 項目 | 内容 |
 | --- | --- |
 | 置き場 | `tts.cache_dir`（既定 `~/.config/obsidian-ai-hub/tts-cache`）。テスト時は `TEST_WORKSPACE` 配下 |
-| キー | `sha256(f"{norm_version}|{provider}|{endpoint}|{engine}|{model}|{voice}|{provider設定}|1.0|{正規化テキスト}")`（API キーは含めない） |
+| キー | `sha256(f"{norm_version}|{segment_version}|{provider}|{endpoint}|{engine}|{model}|{voice}|{provider設定}|1.0|{セグメント本文}")`（API キーは含めない） |
+| 単位 | **1セグメント（正規化済みの1文）**。逐次再生とメッセージ再生が同じエントリを共有する |
 | パス | `<cache_dir>/<hash 先頭2文字>/<hash>.mp3` |
 | 書込み | 同ディレクトリの一時ファイルに書き、完成時に `os.replace`。完成しなければ何も残らない |
 | 読出し | ヒット時は mtime を更新（LRU の基準）してからストリーム返却 |
@@ -211,6 +232,9 @@ POST /api/v1/tts/speech   {"text": "..."}
 - provider や endpoint を変えるとキーが変わり、以前の事業者・サーバーで作った音声を再利用しない。
 - `TTS_API_KEY` を変えてもキーは変わらない（同じ声・同じ設定ならキャッシュを共有する）。
 - provider を切り替えたとき、旧プロバイダのキャッシュは削除せず LRU の対象として残す（戻したときに再利用できる）。
+- セグメント単位に移行する前の「メッセージ全文キー」のファイルは移行せず、LRU で自然に消える。
+- メッセージ再生はセグメントごとに上流へ1リクエストする。`openai_compatible` では長文で
+  リクエスト数が増えるが、既存セグメントはキャッシュで再利用される。
 
 `generated_media` は使わない。画廊・親連動削除・保持ポリシーの対象外に置く。
 

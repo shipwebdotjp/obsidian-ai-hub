@@ -124,15 +124,17 @@ def test_speech_streams_audio_and_caches(client, auth_headers, engine, tts_env):
     )
 
     assert res.status_code == 200
-    assert res.content == b"ID3-audio-1-audio-2"
+    # The message is two segments ("見出し。" and "本文です。"), so the fake
+    # engine's chunks appear once per segment.
+    assert res.content == b"ID3-audio-1-audio-2" * 2
     assert res.headers["content-type"].startswith("audio/mpeg")
     assert res.headers["x-tts-cache"] == "miss"
     assert res.headers["cache-control"] == "no-store"
-    assert engine.calls == 1
-    # The engine receives normalized text, not raw Markdown.
-    assert "#" not in engine.texts[0]
-    assert "本文です。" in engine.texts[0]
-    assert len(list(tts_env.rglob("*.mp3"))) == 1
+    assert engine.calls == 2
+    # The engine receives normalized, sentence-sized text, not raw Markdown.
+    assert all("#" not in text for text in engine.texts)
+    assert engine.texts == ["見出し。", "本文です。"]
+    assert len(list(tts_env.rglob("*.mp3"))) == 2
 
 
 def test_second_request_is_served_from_cache(client, auth_headers, engine, tts_env):
@@ -228,6 +230,7 @@ def test_status_reports_enabled_and_norm_version(client, auth_headers):
     assert body["enabled"] is True
     assert body["provider"] == "mlx_audio"
     assert body["norm_version"] == "v1"
+    assert body["segment_version"] == "v1"
 
 
 @pytest.mark.anyio
@@ -283,28 +286,32 @@ def test_openai_compatible_sends_standard_payload_once_and_caches(
     )
 
     assert first.status_code == 200
-    assert first.content == b"ID3-openai-audio"
+    # Two segments -> two provider requests, concatenated in order.
+    assert first.content == b"ID3-openai-audio" * 2
     assert first.headers["x-tts-cache"] == "miss"
     assert second.status_code == 200
     assert second.headers["x-tts-cache"] == "hit"
     # A cache hit must not call the external provider again.
-    assert len(requests) == 1
+    assert len(requests) == 2
 
-    request = requests[0]
-    assert str(request.url) == "https://tts.example.com/v1/audio/speech"
-    assert request.headers["authorization"] == "Bearer test-api-key"
-    body = json.loads(request.content)
-    assert body == {
-        "model": "gpt-4o-mini-tts",
-        "input": body["input"],
-        "voice": "alloy",
-        "response_format": "mp3",
-    }
-    assert "#" not in body["input"]
-    assert "本文です。" in body["input"]
-    for mlx_only in ("lang_code", "speed", "stream", "ref_audio", "ref_text"):
-        assert mlx_only not in body
-    assert len(list(tts_env.rglob("*.mp3"))) == 1
+    inputs = []
+    for request in requests:
+        assert str(request.url) == "https://tts.example.com/v1/audio/speech"
+        assert request.headers["authorization"] == "Bearer test-api-key"
+        body = json.loads(request.content)
+        assert body == {
+            "model": "gpt-4o-mini-tts",
+            "input": body["input"],
+            "voice": "alloy",
+            "response_format": "mp3",
+        }
+        assert "#" not in body["input"]
+        input_text = body["input"]
+        inputs.append(input_text)
+        for mlx_only in ("lang_code", "speed", "stream", "ref_audio", "ref_text"):
+            assert mlx_only not in body
+    assert set(inputs) == {"見出し。", "本文です。"}
+    assert len(list(tts_env.rglob("*.mp3"))) == 2
 
 
 def test_openai_compatible_allows_missing_key_for_local_server(
@@ -387,7 +394,7 @@ def test_cache_key_separates_provider_and_endpoint_and_ignores_key(
         monkeypatch.setattr(config, "TTS_PROVIDER", provider)
         monkeypatch.setattr(config, "TTS_BASE_URL", endpoint)
         monkeypatch.setattr(config, "TTS_API_KEY", api_key)
-        return tts_service.prepare(session_id, message["message_id"]).key
+        return tts_service.prepare(session_id, message["message_id"]).segments[0].key
 
     endpoint_a = "https://tts-a.example.com/v1"
     endpoint_b = "https://tts-b.example.com/v1"
@@ -520,3 +527,72 @@ async def test_upstream_failure_after_first_chunk_leaves_no_cache(tts_env):
             pass
 
     assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []
+
+def test_text_speech_streams_and_caches(client, auth_headers, engine, tts_env):
+    first = client.post(
+        "/api/v1/tts/speech", json={"text": "こんにちは。"}, headers=auth_headers
+    )
+    second = client.post(
+        "/api/v1/tts/speech", json={"text": "こんにちは。"}, headers=auth_headers
+    )
+
+    assert first.status_code == 200
+    assert first.content == b"ID3-audio-1-audio-2"
+    assert first.headers["x-tts-cache"] == "miss"
+    assert second.status_code == 200
+    assert second.headers["x-tts-cache"] == "hit"
+    assert second.content == first.content
+    assert engine.calls == 1
+    assert len(list(tts_env.rglob("*.mp3"))) == 1
+
+
+def test_text_and_message_playback_share_the_segment_cache(
+    client, auth_headers, engine, tts_env
+):
+    session_id, message = _create_message("一つ目です。二つ目です。")
+
+    first = client.post(
+        "/api/v1/tts/speech", json={"text": "一つ目です。"}, headers=auth_headers
+    )
+    assert first.status_code == 200
+    assert engine.calls == 1
+
+    from_message = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+    assert from_message.status_code == 200
+    # Only the second segment had to be synthesized.
+    assert engine.calls == 2
+    assert from_message.headers["x-tts-cache"] == "miss"
+
+    second = client.post(
+        "/api/v1/tts/speech", json={"text": "二つ目です。"}, headers=auth_headers
+    )
+    assert second.status_code == 200
+    assert second.headers["x-tts-cache"] == "hit"
+    assert engine.calls == 2
+    assert len(list(tts_env.rglob("*.mp3"))) == 2
+
+
+def test_text_speech_rejects_empty_and_overlong_input(
+    client, auth_headers, engine
+):
+    empty = client.post(
+        "/api/v1/tts/speech", json={"text": "   "}, headers=auth_headers
+    )
+    assert empty.status_code == 400
+
+    overlong = client.post(
+        "/api/v1/tts/speech",
+        json={"text": "あ" * (config.TTS_MAX_CHARS + 1)},
+        headers=auth_headers,
+    )
+    assert overlong.status_code == 413
+    assert engine.calls == 0
+
+
+def test_text_speech_requires_auth(client, engine):
+    res = client.post("/api/v1/tts/speech", json={"text": "本文"})
+    assert res.status_code == 401
+    assert engine.calls == 0
+
