@@ -252,7 +252,8 @@ POST /api/v1/tts/speech   {"text": "..."}
 ### 再生方式
 
 - `<audio src>` は使えない（Bearer を付けられない）。`fetch` でトークン付きのストリームを取り、**MediaSource Extensions（`audio/mpeg`）** に順次 `appendBuffer` する。
-- Safari / Chrome ともに MSE の `audio/mpeg` に対応する。mp3 はフレーム連結可能なので、セグメント単位で受けた音声をそのまま繋げられる。
+- Chrome と macOS Safari は MSE の `audio/mpeg` に対応する。mp3 はフレーム連結可能なので、セグメント単位で受けた音声をそのまま繋げられる。
+- **iPhone Safari は `MediaSource` を持たない**（`ManagedMediaSource` のみ、iOS 17.1 以降）。この場合は応答全体をメモリにバッファし、`Blob` の URL を `<audio>` に渡して再生する。鳴り始めは全体の取得後になるが、再生ボタンは失敗しない。
 - **`appendBuffer` より前に `play()` の解決を待たない**。MSE ではデータを追加するまで `play()` の Promise が解決しないため、待つと追加処理が永久に止まり「再生中表示のまま無音」になる。`play()` は投げっぱなしにして却下だけ拾い、最初のチャンクを先に追加する。
 - セグメント境界に微小なクリックが出る場合は、Web Audio API でセグメント単位にデコードしてスケジュール再生する方式へ切り替える（**未決**。実機で耳で判断する）。
 - 共有の再生コントローラはモジュールレベルの単一インスタンスにする（メッセージ間の排他を props 経由にしない）。

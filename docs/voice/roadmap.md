@@ -233,7 +233,9 @@ tail 失敗時の `partial`、フロントのフォールバック送信。
 - **Whisper の逐次推論**: medium / MPS で 2〜4 秒窓の推論が 1 秒未満に収まるか未計測。
   収まらない場合は partial 用に `small` を使う案（確定は medium）と、partial 間隔を広げる案を比較する。
   partial と確定でモデルが違うと表示が置き換わるため、採用時は UI で「暫定」を明示する。
-- **端末差**: AudioWorklet / PCM 送信が使えない環境（古い Safari 等）は現行の一括経路へ落とす。
+- **端末差**: iPhone Safari は `MediaSource` を持たないため、TTS は応答全体をバッファする
+  `Blob` 再生へフォールバックする（実装済み）。逐次TTS（P3）でもこの端末だけ鳴り始めが遅くなる。
+  AudioWorklet / PCM 送信が使えない環境（古い Safari 等）は現行の一括STT経路へ落とす。
   iOS の自動再生制限で逐次再生が止まる場合は、再生ボタンへ誘導する。
 - **自動読み上げのブロック（P0〜）**: `audio.play()` は Safari/Chrome で常に許可されるわけではない。
   自動再生は best-effort とし、ブロック時は状態（`blocked`）を残して既存の再生ボタンを正規の復旧経路にする。

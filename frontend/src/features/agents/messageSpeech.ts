@@ -65,6 +65,10 @@ export function describeSpeechError(error: unknown): string {
   if (error instanceof ApiError) {
     return ERROR_TEXT[error.status] ?? "音声を取得できませんでした";
   }
+  if (errorName(error) === "NotAllowedError") {
+    // Safari/iOS はユーザー操作外の play() を拒否する。押し直せば通る。
+    return "再生が許可されませんでした。もう一度再生ボタンを押してください。";
+  }
   if (error instanceof Error && error.message) {
     return error.message;
   }
@@ -463,7 +467,118 @@ export function createMediaSourcePlayer(rate: number): SpeechPlayer {
   };
 }
 
+/**
+ * Choose the playback transport for this browser.
+ *
+ * Chrome and macOS Safari support MSE with `audio/mpeg`, which starts playing
+ * after the first sentence. iPhone Safari has no `MediaSource` (only
+ * `ManagedMediaSource`, which is meant for remote sources), so fall back to
+ * buffering the whole response and playing it as a Blob. The trade-off is a
+ * later start, not a broken button.
+ */
+export function createSpeechPlayer(rate: number): SpeechPlayer {
+  if (
+    typeof MediaSource !== "undefined" &&
+    MediaSource.isTypeSupported("audio/mpeg")
+  ) {
+    return createMediaSourcePlayer(rate);
+  }
+  return createBufferedAudioPlayer(rate);
+}
+
+/** Full-buffer fallback for browsers without MediaSource (iPhone Safari). */
+export function createBufferedAudioPlayer(rate: number): SpeechPlayer {
+  const chunks: Uint8Array[] = [];
+  const audio = new Audio();
+  audio.preload = "auto";
+  audio.playbackRate = rate;
+  audio.preservesPitch = true;
+
+  let stopped = false;
+  let objectUrl: string | null = null;
+  let settle: (() => void) | null = null;
+
+  const release = () => {
+    settle?.();
+    settle = null;
+    try {
+      audio.pause();
+    } catch {
+      // ignore
+    }
+    audio.removeAttribute("src");
+    try {
+      audio.load();
+    } catch {
+      // ignore
+    }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+  };
+
+  return {
+    async append(chunk: Uint8Array): Promise<void> {
+      if (stopped) return;
+      chunks.push(chunk);
+    },
+    async finish(): Promise<void> {
+      if (stopped) return;
+      if (chunks.length === 0) throw new Error("音声を取得できませんでした");
+      objectUrl = URL.createObjectURL(new Blob(chunks as unknown as BlobPart[], { type: "audio/mpeg" }));
+      audio.src = objectUrl;
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          window.clearTimeout(timer);
+          audio.removeEventListener("ended", done);
+          audio.removeEventListener("error", onError);
+        };
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (settle === done) settle = null;
+          resolve();
+        };
+        const onError = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (settle === done) settle = null;
+          reject(new Error("音声の再生に失敗しました"));
+        };
+        // `ended` fires when playback reaches the end of the buffered file.
+        audio.addEventListener("ended", done, { once: true });
+        audio.addEventListener("error", onError, { once: true });
+        // Guard against a playback that never reaches `ended`.
+        const timer = window.setTimeout(done, 5 * 60 * 1000);
+        settle = done;
+        // A rejection (autoplay policy, decoder failure) is surfaced through
+        // the controller so auto-play can fall back to the manual button.
+        audio.play().catch((error: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (settle === done) settle = null;
+          reject(error);
+        });
+      });
+    },
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      chunks.length = 0;
+      release();
+    },
+    setRate(nextRate: number): void {
+      audio.playbackRate = nextRate;
+    },
+  };
+}
+
 export const messageSpeechController = new MessageSpeechController(
   fetchSpeechStream,
-  createMediaSourcePlayer,
+  createSpeechPlayer,
 );

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createMediaSourcePlayer } from "./messageSpeech";
+import {
+  createBufferedAudioPlayer,
+  createMediaSourcePlayer,
+  createSpeechPlayer,
+} from "./messageSpeech";
 
 /**
  * Minimal MediaSource / HTMLAudioElement doubles.
@@ -96,11 +100,13 @@ function install(playResult?: Promise<void>) {
       }
     },
   );
+  const createObjectURL = vi.fn((_source: unknown) => "blob:fake");
+  const revokeObjectURL = vi.fn();
   vi.stubGlobal("URL", Object.assign(URL, {
-    createObjectURL: () => "blob:fake",
-    revokeObjectURL: () => undefined,
+    createObjectURL,
+    revokeObjectURL,
   }));
-  return { mediaSources, audios };
+  return { mediaSources, audios, createObjectURL, revokeObjectURL };
 }
 
 const originalObjectUrl = {
@@ -140,5 +146,68 @@ describe("createMediaSourcePlayer", () => {
       expect(mediaSources[0].sourceBuffer.appended).toHaveLength(2),
     );
     player.stop();
+  });
+});
+
+describe("createSpeechPlayer", () => {
+  it("uses MSE when audio/mpeg is supported", () => {
+    const { mediaSources } = install();
+    const player = createSpeechPlayer(1);
+
+    expect(mediaSources).toHaveLength(1);
+    player.stop();
+  });
+
+  it("falls back to buffered playback when MediaSource is missing", async () => {
+    const { audios, createObjectURL } = install(Promise.resolve());
+    vi.stubGlobal("MediaSource", undefined);
+
+    const player = createSpeechPlayer(1);
+    await player.append(new Uint8Array([1, 2]));
+    const finished = player.finish();
+    audios[0].dispatchEvent(new Event("ended"));
+    await finished;
+
+    const urlArg = createObjectURL.mock.calls.at(-1)?.[0];
+    expect(urlArg).toBeInstanceOf(Blob);
+    expect(audios[0].playCalls).toBe(1);
+  });
+});
+
+describe("createBufferedAudioPlayer", () => {
+  it("plays the buffered mp3 and resolves on ended", async () => {
+    const { audios, createObjectURL } = install(Promise.resolve());
+    const player = createBufferedAudioPlayer(1.5);
+
+    await player.append(new Uint8Array([1, 2, 3]));
+    const finished = player.finish();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(audios[0].src).toBe("blob:fake");
+    expect(audios[0].playbackRate).toBe(1.5);
+
+    audios[0].dispatchEvent(new Event("ended"));
+    await expect(finished).resolves.toBeUndefined();
+  });
+
+  it("surfaces a blocked play() so auto-play can fall back", async () => {
+    const blocked = new DOMException("blocked", "NotAllowedError");
+    const { audios } = install(Promise.reject(blocked));
+    const player = createBufferedAudioPlayer(1);
+
+    await player.append(new Uint8Array([1]));
+    await expect(player.finish()).rejects.toBe(blocked);
+    expect(audios[0].playCalls).toBe(1);
+  });
+
+  it("stops playback and releases the object URL", async () => {
+    const { revokeObjectURL } = install(new Promise<void>(() => undefined));
+    const player = createBufferedAudioPlayer(1);
+    await player.append(new Uint8Array([1]));
+    const finished = player.finish();
+
+    player.stop();
+
+    await expect(finished).resolves.toBeUndefined();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake");
   });
 });

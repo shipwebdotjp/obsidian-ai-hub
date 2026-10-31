@@ -104,3 +104,30 @@ OpenAI 互換の音声合成 API を運用者が用意できる環境では、�
 - キャッシュは「最後まで聴いた応答」だけが当たる。長い応答を毎回途中で止める使い方ではヒット率が下がる。
 - Irodori-TTS は `stream=True` 未実装のため、選ぶと全文生成→一括返却に落ちる。API の形は変えない。
 - 正規化ルールを変えたら `NORM_VERSION` を上げる必要がある。上げ忘れると古い音声が新しい本文にヒットする。
+
+## Amendment（2026-10-31）: iPhone Safari は全文バッファ再生へフォールバック
+
+### Context
+
+再生方式は `fetch` したmp3を MediaSource Extensions（`audio/mpeg`）へ逐次 `appendBuffer` する前提だった。
+しかし iPhone Safari は `MediaSource` を公開せず、iOS 17.1 以降も `ManagedMediaSource` だけを持つ
+（リモートソース向けで、ローカルmp3の逐次追加には向かない）。実機では再生ボタンが
+「このブラウザは音声のストリーミング再生に対応していません」で失敗した。
+
+### Decision
+
+1. **再生トランスポートを実行時に選ぶ**
+   - `MediaSource.isTypeSupported("audio/mpeg")` が真なら、これまでどおり MSE で逐次再生する。
+   - そうでなければ（iPhone Safari）、応答全体をメモリにバッファし、`Blob` の URL を
+     `<audio>` に渡して再生する。`playbackRate`・停止・1メッセージ排他の契約は変えない。
+2. **失敗を「非対応」で終わらせない**
+   - フォールバックは自動で選ぶ。設定やUIの分岐は増やさない。
+   - 鳴り始めは全体取得後になる。自動再生がブラウザに拒否された場合は、既存の
+     `NotAllowedError` 扱い（案内 + 手動再生）に合流する。
+
+### Consequences
+
+- iPhone でも再生ボタンが動く。長い応答では最初の音が遅れる（MSE 端末より遅い）。
+- メモリに1メッセージ分のmp3（上限は `tts.max_chars` 由来）を保持する。停止・終了で解放する。
+- 逐次TTS（[ロードマップ](../../voice/roadmap.md) P3）では、iPhone だけ「文が揃ってから」ではなく
+  「全体取得後」に鳴り始める。必要なら将来 ManagedMediaSource か、トークン付き `<audio src>` を検討する。
