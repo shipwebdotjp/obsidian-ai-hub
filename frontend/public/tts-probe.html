@@ -492,7 +492,13 @@
         try {
           await sleep(2500);
           await audio.play();
-          const result = { mode: "autoplay-no-gesture", pass: true, ...measure(audio) };
+          await sleep(800);
+          const measured = measure(audio);
+          const result = {
+            mode: "autoplay-no-gesture",
+            pass: !measured.paused && measured.currentTime > 0.2 && !measured.error,
+            ...measured,
+          };
           audio.pause();
           URL.revokeObjectURL(url);
           return result;
