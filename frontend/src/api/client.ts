@@ -197,6 +197,28 @@ export function getMediaBlob(mediaId: string): Promise<Blob> {
   return requestBlob(`/api/v1/media/${encodeURIComponent(mediaId)}`);
 }
 
+/**
+ * Open the read-aloud stream for one assistant message.
+ *
+ * The response body is intentionally not consumed here: the caller reads it
+ * progressively and feeds the chunks to MediaSource.
+ */
+export function openMessageSpeech(
+  sessionId: string,
+  messageId: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  return sendRequest(
+    `/api/v1/agent-sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/speech`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+      signal,
+      headers: { Accept: "audio/mpeg" },
+    },
+  );
+}
+
 export function listMedia(params: {
   media_type?: string;
   source?: string;

@@ -83,6 +83,20 @@ _APP_ENV_VARS = [
     "IMAGE_GENERATION_MAX_INPUT_BYTES",
     "IMAGE_GENERATION_LOCK_LLM_QUALITY",
     "IMAGE_GENERATION_LLM_QUALITY",
+    "TTS_ENABLED",
+    "TTS_BASE_URL",
+    "TTS_ENGINE",
+    "TTS_KOKORO_MODEL",
+    "TTS_KOKORO_VOICE",
+    "TTS_KOKORO_LANG_CODE",
+    "TTS_IRODORI_MODEL",
+    "TTS_IRODORI_REF_AUDIO",
+    "TTS_IRODORI_REF_TEXT",
+    "TTS_CACHE_DIR",
+    "TTS_CACHE_MAX_BYTES",
+    "TTS_FIRST_CHUNK_TIMEOUT_SECONDS",
+    "TTS_REQUEST_TIMEOUT_SECONDS",
+    "TTS_MAX_CHARS",
     "WEB_PUSH_VAPID_PUBLIC_KEY",
     "WEB_PUSH_VAPID_PRIVATE_KEY",
     "WEB_PUSH_VAPID_SUBJECT",
@@ -1676,3 +1690,93 @@ else:
     else:
         IMAGE_GENERATION_INPUT_DIR = VAULT_PATH
 
+
+# --- Text-to-speech (local engine) -----------------------------------------
+
+TTS_ENABLED = _bool_value(
+    _env_or_config("TTS_ENABLED", "tts", "enabled", default=True), True
+)
+TTS_BASE_URL = (
+    str(
+        _env_or_config(
+            "TTS_BASE_URL", "tts", "base_url", default="http://127.0.0.1:8768"
+        )
+    ).strip()
+    or "http://127.0.0.1:8768"
+)
+TTS_ENGINE = (
+    str(_env_or_config("TTS_ENGINE", "tts", "engine", default="kokoro")).strip().lower()
+    or "kokoro"
+)
+TTS_KOKORO_MODEL = (
+    str(
+        _env_or_config(
+            "TTS_KOKORO_MODEL",
+            "tts",
+            "kokoro_model",
+            default="mlx-community/Kokoro-82M-bf16",
+        )
+    ).strip()
+    or "mlx-community/Kokoro-82M-bf16"
+)
+# Japanese voice packs in Kokoro: jf_alpha, jf_gongitsune, jf_nezumi,
+# jf_tebukuro, jm_kumo. The upstream default is an English voice, so this must
+# always be explicit.
+TTS_KOKORO_VOICE = (
+    str(_env_or_config("TTS_KOKORO_VOICE", "tts", "kokoro_voice", default="jf_alpha")).strip()
+    or "jf_alpha"
+)
+TTS_KOKORO_LANG_CODE = (
+    str(_env_or_config("TTS_KOKORO_LANG_CODE", "tts", "kokoro_lang_code", default="j")).strip()
+    or "j"
+)
+TTS_IRODORI_MODEL = (
+    str(
+        _env_or_config(
+            "TTS_IRODORI_MODEL",
+            "tts",
+            "irodori_model",
+            default="Aratako/Irodori-TTS-v4.1-Small",
+        )
+    ).strip()
+    or "Aratako/Irodori-TTS-v4.1-Small"
+)
+TTS_IRODORI_REF_AUDIO = (
+    str(_env_or_config("TTS_IRODORI_REF_AUDIO", "tts", "irodori_ref_audio") or "").strip()
+    or None
+)
+TTS_IRODORI_REF_TEXT = (
+    str(_env_or_config("TTS_IRODORI_REF_TEXT", "tts", "irodori_ref_text") or "").strip()
+    or None
+)
+TTS_CACHE_MAX_BYTES = _positive_int(
+    _env_or_config(
+        "TTS_CACHE_MAX_BYTES", "tts", "cache_max_bytes", default=1024 * 1024 * 1024
+    ),
+    1024 * 1024 * 1024,
+)
+TTS_FIRST_CHUNK_TIMEOUT_SECONDS = _positive_int(
+    _env_or_config(
+        "TTS_FIRST_CHUNK_TIMEOUT_SECONDS", "tts", "first_chunk_timeout_seconds", default=10
+    ),
+    10,
+)
+TTS_REQUEST_TIMEOUT_SECONDS = _positive_int(
+    _env_or_config(
+        "TTS_REQUEST_TIMEOUT_SECONDS", "tts", "request_timeout_seconds", default=120
+    ),
+    120,
+)
+# Long responses are truncated (with a spoken notice) instead of failing.
+TTS_MAX_CHARS = _positive_int(
+    _env_or_config("TTS_MAX_CHARS", "tts", "max_chars", default=12000), 12000
+)
+
+if IS_TEST_ENV:
+    TTS_CACHE_DIR = TEST_WORKSPACE / "tts-cache"
+else:
+    _tts_cache_dir_raw = _env_or_config("TTS_CACHE_DIR", "tts", "cache_dir")
+    if _tts_cache_dir_raw:
+        TTS_CACHE_DIR = Path(str(_tts_cache_dir_raw)).expanduser()
+    else:
+        TTS_CACHE_DIR = Path("~/.config/obsidian-ai-hub/tts-cache").expanduser()

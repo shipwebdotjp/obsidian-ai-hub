@@ -59,6 +59,12 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 `CODING_ORCHESTRATOR_PROVIDER`、`CODING_ORCHESTRATOR_MODEL`、`CODING_OPENCODE_CLI_PATH`、
 `CODING_OPENCODE_MODEL`、`CODING_OPENCODE_MODELS`。設定すると YAML より優先されます。
 
+### 読み上げ（任意）
+
+`TTS_ENABLED`、`TTS_BASE_URL`、`TTS_ENGINE`、`TTS_KOKORO_MODEL`、`TTS_KOKORO_VOICE`、
+`TTS_CACHE_DIR`、`TTS_CACHE_MAX_BYTES`、`TTS_MAX_CHARS`。設定すると YAML より優先されます
+（[AIエージェント](../features/agents.md#応答を読み上げる)）。
+
 ## `config/config.yml` の構成
 
 `config/config.example.yml` に定義されている主なトップレベルキー:
@@ -131,6 +137,15 @@ memory:
 healthcare:
   sqlite_path: /Users/you/.config/obsidian-ai-hub/healthcare.sqlite3
   export_dir: /Users/you/.config/obsidian-ai-hub/healthcare/apple_health_export
+
+tts:
+  enabled: true
+  base_url: http://127.0.0.1:8768
+  engine: kokoro                          # kokoro | irodori
+  kokoro_model: mlx-community/Kokoro-82M-bf16
+  kokoro_voice: jf_alpha                  # 日本語 voice pack
+  cache_dir: /Users/you/.config/obsidian-ai-hub/tts-cache
+  cache_max_bytes: 1073741824             # 1 GiB、古い順に削除
 ```
 
 日次・週次・月次の構造化要約には長期記憶を注入しません。既存の `memory.purposes.summarize-day` / `summarize-week` / `summarize-month` の設定は要約生成では参照されないため、削除できます。

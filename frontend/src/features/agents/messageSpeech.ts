@@ -1,0 +1,393 @@
+/**
+ * Single-instance controller for reading assistant messages aloud.
+ *
+ * Exactly one message plays at a time: starting another message aborts the
+ * in-flight request (which also stops the server from finishing the cached
+ * audio), and playback always starts from the beginning.
+ *
+ * The transport (Bearer-authenticated `fetch`) and the player (MediaSource)
+ * are injectable so the arbitration rules can be tested without real audio.
+ */
+
+import { ApiError, openMessageSpeech } from "../../api/client";
+import {
+  DEFAULT_PLAYBACK_RATE,
+  PLAYBACK_RATES,
+  loadPlaybackRate,
+  savePlaybackRate,
+} from "./playbackRate";
+
+export type SpeechStatus = "idle" | "connecting" | "playing" | "error";
+
+export interface SpeechState {
+  messageId: string | null;
+  status: SpeechStatus;
+  error: string | null;
+  rate: number;
+}
+
+export type SpeechTransport = (
+  sessionId: string,
+  messageId: string,
+  signal: AbortSignal,
+) => Promise<ReadableStream<Uint8Array>>;
+
+export interface SpeechPlayer {
+  append(chunk: Uint8Array): Promise<void>;
+  /** Resolves when playback has finished reaching the end of the stream. */
+  finish(): Promise<void>;
+  stop(): void;
+  setRate(rate: number): void;
+}
+
+export type SpeechPlayerFactory = (rate: number) => SpeechPlayer;
+
+const INITIAL_STATE: SpeechState = {
+  messageId: null,
+  status: "idle",
+  error: null,
+  rate: DEFAULT_PLAYBACK_RATE,
+};
+
+const ERROR_TEXT: Record<number, string> = {
+  400: "このメッセージは読み上げできません",
+  404: "メッセージが見つかりません",
+  409: "読み上げられる本文がありません",
+  502: "音声エンジンに接続できません",
+  503: "読み上げは無効になっています",
+  504: "音声エンジンが応答しませんでした",
+};
+
+export function describeSpeechError(error: unknown): string {
+  if (error instanceof ApiError) {
+    return ERROR_TEXT[error.status] ?? "音声を取得できませんでした";
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return "音声を取得できませんでした";
+}
+
+export class MessageSpeechController {
+  private state: SpeechState = { ...INITIAL_STATE, rate: loadPlaybackRate() };
+  private listeners = new Set<() => void>();
+  private abort: AbortController | null = null;
+  private player: SpeechPlayer | null = null;
+  private generation = 0;
+
+  constructor(
+    private readonly transport: SpeechTransport,
+    private readonly createPlayer: SpeechPlayerFactory,
+  ) {}
+
+  getState = (): SpeechState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  private setState(patch: Partial<SpeechState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  /** Press behaviour: same message while active stops, otherwise starts it. */
+  toggle(sessionId: string, messageId: string): void {
+    const { messageId: activeId, status } = this.state;
+    if (activeId === messageId && (status === "playing" || status === "connecting")) {
+      this.stop();
+      return;
+    }
+    void this.play(sessionId, messageId);
+  }
+
+  async play(sessionId: string, messageId: string): Promise<void> {
+    this.stop();
+    const generation = ++this.generation;
+    const abort = new AbortController();
+    this.abort = abort;
+    this.setState({ messageId, status: "connecting", error: null });
+
+    try {
+      const stream = await this.transport(sessionId, messageId, abort.signal);
+      if (generation !== this.generation) {
+        stream.cancel().catch(() => undefined);
+        return;
+      }
+
+      const player = this.createPlayer(this.state.rate);
+      this.player = player;
+      this.setState({ status: "playing" });
+
+      const reader = stream.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            await player.append(value);
+          }
+          if (generation !== this.generation) {
+            await reader.cancel().catch(() => undefined);
+            return;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      await player.finish();
+      // Playback reached the end: release the object URL and Audio element.
+      player.stop();
+      if (generation !== this.generation) return;
+      this.player = null;
+      this.abort = null;
+      this.setState({ messageId: null, status: "idle", error: null });
+    } catch (error) {
+      if (generation !== this.generation) return; // superseded or stopped
+      this.stop();
+      this.setState({ messageId, status: "error", error: describeSpeechError(error) });
+    }
+  }
+
+  stop(): void {
+    this.generation += 1;
+    const abort = this.abort;
+    this.abort = null;
+    if (abort) abort.abort();
+    if (this.player) {
+      this.player.stop();
+      this.player = null;
+    }
+    if (this.state.status !== "idle" || this.state.error !== null) {
+      this.setState({ messageId: null, status: "idle", error: null });
+    }
+  }
+
+  setRate(rate: number): void {
+    // Ignore anything outside the allowed ladder (e.g. NaN from parseFloat).
+    if (!(PLAYBACK_RATES as readonly number[]).includes(rate)) return;
+    savePlaybackRate(rate);
+    this.player?.setRate(rate);
+    this.setState({ rate });
+  }
+}
+
+async function fetchSpeechStream(
+  sessionId: string,
+  messageId: string,
+  signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array>> {
+  const response = await openMessageSpeech(sessionId, messageId, signal);
+  if (!response.body) {
+    throw new Error("音声を取得できませんでした");
+  }
+  return response.body;
+}
+
+const UPDATE_END_TIMEOUT_MS = 15000;
+
+/** Resolve on *type*, but never hang forever if the SourceBuffer stalls. */
+function once(target: EventTarget, type: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      target.removeEventListener(type, handler);
+      target.removeEventListener("error", onError);
+    };
+    const handler = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error("音声の再生に失敗しました"));
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("音声の再生がタイムアウトしました"));
+    }, UPDATE_END_TIMEOUT_MS);
+    target.addEventListener(type, handler, { once: true });
+    target.addEventListener("error", onError, { once: true });
+  });
+}
+
+/**
+ * MediaSource Extensions player. mp3 frames concatenate cleanly, so the chunks
+ * that arrive from the server can be appended in order as they are read.
+ */
+export function createMediaSourcePlayer(rate: number): SpeechPlayer {
+  if (
+    typeof MediaSource === "undefined" ||
+    !MediaSource.isTypeSupported("audio/mpeg")
+  ) {
+    throw new Error("このブラウザは音声のストリーミング再生に対応していません");
+  }
+
+  const mediaSource = new MediaSource();
+  const objectUrl = URL.createObjectURL(mediaSource);
+  const audio = new Audio();
+  audio.preload = "auto";
+  audio.src = objectUrl;
+  audio.playbackRate = rate;
+  audio.preservesPitch = true;
+
+  const queue: Uint8Array[] = [];
+  let sourceBuffer: SourceBuffer | null = null;
+  let pumping = false;
+  let stopped = false;
+  let finished = false;
+  let started = false;
+  let settle: (() => void) | null = null;
+  let appendError: Error | null = null;
+  let endedHandler: (() => void) | null = null;
+
+  const fail = (error: unknown) => {
+    if (appendError === null) {
+      appendError = error instanceof Error ? error : new Error(String(error));
+    }
+    stopped = true;
+    settle?.();
+    settle = null;
+  };
+
+  const opened = new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(
+      () => reject(new Error("音声の初期化に失敗しました")),
+      10000,
+    );
+    mediaSource.addEventListener(
+      "sourceopen",
+      () => {
+        window.clearTimeout(timer);
+        try {
+          sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
+          sourceBuffer.addEventListener("error", () => {
+            fail(new Error("音声の再生に失敗しました"));
+          });
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      },
+      { once: true },
+    );
+  });
+
+  async function pump(): Promise<void> {
+    if (pumping || stopped || !sourceBuffer) return;
+    pumping = true;
+    try {
+      for (;;) {
+        if (stopped) return;
+        if (sourceBuffer.updating) {
+          await once(sourceBuffer, "updateend");
+          continue;
+        }
+        const chunk = queue.shift();
+        if (!chunk) break;
+        if (!started) {
+          started = true;
+          try {
+            await audio.play();
+          } catch (error) {
+            // Blocked autoplay or a decoder failure: report it instead of
+            // staying in "playing" with silence until the watchdog fires.
+            fail(error);
+            return;
+          }
+        }
+        sourceBuffer.appendBuffer(chunk as BufferSource);
+        await once(sourceBuffer, "updateend");
+      }
+      if (
+        !stopped &&
+        finished &&
+        queue.length === 0 &&
+        !sourceBuffer.updating &&
+        mediaSource.readyState === "open"
+      ) {
+        try {
+          mediaSource.endOfStream();
+        } catch {
+          // Already closed; nothing else to do.
+        }
+      }
+    } catch (error) {
+      fail(error);
+    } finally {
+      pumping = false;
+    }
+  }
+
+  return {
+    async append(chunk: Uint8Array): Promise<void> {
+      await opened;
+      if (appendError) throw appendError;
+      if (stopped) return;
+      queue.push(chunk);
+      void pump();
+    },
+    async finish(): Promise<void> {
+      await opened;
+      if (appendError) throw appendError;
+      if (stopped) return;
+      finished = true;
+      void pump();
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          window.clearTimeout(timer);
+          if (settle === done) settle = null;
+          resolve();
+        };
+        // `ended` fires when playback actually reaches the end of the buffer.
+        endedHandler = done;
+        audio.addEventListener("ended", done, { once: true });
+        // Guard against a buffer that never reaches `ended`.
+        const timer = window.setTimeout(done, 5 * 60 * 1000);
+        settle = done;
+      });
+      // Surface a mid-playback decode/append failure instead of going idle.
+      if (appendError) throw appendError;
+    },
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      queue.length = 0;
+      settle?.();
+      settle = null;
+      try {
+        audio.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        if (mediaSource.readyState === "open") mediaSource.endOfStream();
+      } catch {
+        // ignore
+      }
+      if (endedHandler) {
+        audio.removeEventListener("ended", endedHandler);
+        endedHandler = null;
+      }
+      // Detach the revoked blob so the element stops retaining it.
+      audio.removeAttribute("src");
+      try {
+        audio.load();
+      } catch {
+        // ignore
+      }
+      URL.revokeObjectURL(objectUrl);
+    },
+    setRate(nextRate: number): void {
+      audio.playbackRate = nextRate;
+    },
+  };
+}
+
+export const messageSpeechController = new MessageSpeechController(
+  fetchSpeechStream,
+  createMediaSourcePlayer,
+);

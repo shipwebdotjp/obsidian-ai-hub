@@ -18,6 +18,8 @@ import type {
   WebPushSubscriptionMetadata,
 } from "../../api/types";
 import { useChatSendMode } from "./chatSendMode";
+import { useMessageSpeech } from "../agents/useMessageSpeech";
+import { PLAYBACK_RATES, formatPlaybackRate } from "../agents/playbackRate";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -36,6 +38,7 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sendMode, setSendMode] = useChatSendMode();
+  const speech = useMessageSpeech();
   const isMounted = useRef(true);
 
   // Notification settings state
@@ -518,6 +521,30 @@ export default function SettingsPage() {
               Enter で改行（Ctrl/Cmd+Enter で送信）
             </label>
           </div>
+        </section>
+
+        <section className="w-full max-w-xl space-y-3 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">メッセージの読み上げ</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              アシスタントの応答を読み上げる速度です。再生中はメッセージ横の速度表示からも変更できます。
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <span>再生速度</span>
+            <select
+              value={speech.state.rate}
+              onChange={(event) => speech.setRate(Number.parseFloat(event.target.value))}
+              className="cursor-pointer rounded border border-slate-300 bg-white px-2 py-1 text-sm"
+              aria-label="読み上げ速度"
+            >
+              {PLAYBACK_RATES.map((rate) => (
+                <option key={rate} value={rate}>
+                  {formatPlaybackRate(rate)}
+                </option>
+              ))}
+            </select>
+          </label>
         </section>
       </div>
     </div>

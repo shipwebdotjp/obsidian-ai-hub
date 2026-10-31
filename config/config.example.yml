@@ -246,3 +246,22 @@ image_generation:
 review_draft:
   max_goals: 5
   max_focuses_per_goal: 3
+
+# Agent message text-to-speech (local mlx_audio.server, see docs/tts/specification.md)
+tts:
+  enabled: true
+  # The engine server is unauthenticated: keep it on loopback only.
+  base_url: http://127.0.0.1:8768
+  engine: kokoro              # kokoro | irodori
+  kokoro_model: mlx-community/Kokoro-82M-bf16
+  # Japanese voice packs: jf_alpha, jf_gongitsune, jf_nezumi, jf_tebukuro, jm_kumo
+  kokoro_voice: jf_alpha
+  kokoro_lang_code: j
+  irodori_model: Aratako/Irodori-TTS-v4.1-Small
+  # irodori_ref_audio: /path/to/reference.wav
+  # irodori_ref_text: "Reference transcript"
+  cache_dir: /path/to/your/obsidian-ai-hub/tts-cache
+  cache_max_bytes: 1073741824
+  first_chunk_timeout_seconds: 10
+  request_timeout_seconds: 120
+  max_chars: 12000

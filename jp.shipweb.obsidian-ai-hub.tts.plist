@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>jp.shipweb.obsidian-ai-hub.tts</string>
+
+    <!-- The speech engine lives in its own uv tool venv (python3.11) so the
+         app's dependencies are untouched. It listens on loopback only and has
+         no authentication of its own. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{PWD}}/scripts/launchd_log_wrapper.sh</string>
+        <string>obsidian_tts</string>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>exec "$HOME/.local/share/uv/tools/mlx-audio/bin/mlx_audio.server" --host 127.0.0.1 --port 8768</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>{{PWD}}</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- Model loading is slow and restarts are expensive; back off. -->
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <key>StandardOutPath</key>
+    <string>/dev/null</string>
+
+    <key>StandardErrorPath</key>
+    <string>/dev/null</string>
+</dict>
+</plist>

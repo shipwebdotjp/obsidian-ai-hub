@@ -6,9 +6,11 @@ HITL_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.hitl-worker.plist
 HITL_LABEL=jp.shipweb.obsidian-ai-hub.hitl-worker
 WEB_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.web.plist
 WEB_LABEL=jp.shipweb.obsidian-ai-hub.web
+TTS_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.tts.plist
+TTS_LABEL=jp.shipweb.obsidian-ai-hub.tts
 DOMAIN=gui/$(shell id -u)
 
-.PHONY: install install-all install-hitl-worker install-web start stop restart restart-base restart-hitl-worker restart-web reload reload-hitl-worker reload-web enable enable-hitl-worker enable-web disable disable-hitl-worker disable-web status status-hitl-worker status-web logs logs-hitl-worker logs-web errorlogs errorlogs-hitl-worker errorlogs-web build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
+.PHONY: install install-all install-hitl-worker install-web install-tts setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts reload reload-hitl-worker reload-web reload-tts enable enable-hitl-worker enable-web enable-tts disable disable-hitl-worker disable-web disable-tts status status-hitl-worker status-web status-tts logs logs-hitl-worker logs-web logs-tts errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
 
 # インストール（初回のみ）
 install:
@@ -26,6 +28,14 @@ install-hitl-worker:
 install-web:
 	bash ./install.sh web
 
+# 読み上げエンジンのみインストール
+install-tts:
+	bash ./install.sh tts
+
+# 読み上げエンジン本体（mlx-audio の uv tool venv）をセットアップ
+setup-tts:
+	bash ./scripts/setup_tts_engine.sh
+
 # Jules VM用環境構築セットアップ
 jules-setup:
 	uv sync --frozen --all-extras
@@ -40,9 +50,12 @@ start:
 stop:
 	launchctl stop $(LABEL)
 
-# 再起動（通常はこれ）: job_runner + hitl-worker + Web サーバー
-# Web を最後に置く: 未インストールでも job_runner / hitl-worker の再起動は完了させる。
-restart: restart-base restart-hitl-worker restart-web
+# 再起動（通常はこれ）: job_runner + hitl-worker + Web サーバー + 読み上げエンジン
+# Web/TTS は未インストールでも job_runner / hitl-worker の再起動を完了させるため、
+# 個別 target を失敗許容で呼ぶ（直接 `make restart-web` した場合は失敗が分かる）。
+restart: restart-base restart-hitl-worker
+	-$(MAKE) restart-web
+	-$(MAKE) restart-tts
 
 # job_runner 再起動
 restart-base:
@@ -55,6 +68,10 @@ restart-web:
 # hitl-worker 再起動（コード変更時）
 restart-hitl-worker:
 	launchctl kickstart -k $(DOMAIN)/$(HITL_LABEL)
+
+# 読み上げエンジン再起動（モデル設定変更時）
+restart-tts:
+	launchctl kickstart -k $(DOMAIN)/$(TTS_LABEL)
 
 # plist再読み込み（設定変更時）
 reload:
@@ -71,6 +88,11 @@ reload-web:
 	launchctl bootout $(DOMAIN) $(WEB_PLIST) || true
 	launchctl bootstrap $(DOMAIN) $(WEB_PLIST)
 
+# 読み上げエンジン plist再読み込み
+reload-tts:
+	launchctl bootout $(DOMAIN) $(TTS_PLIST) || true
+	launchctl bootstrap $(DOMAIN) $(TTS_PLIST)
+
 # 有効化（自動起動ON）
 enable:
 	launchctl bootstrap $(DOMAIN) $(PLIST)
@@ -82,6 +104,10 @@ enable-hitl-worker:
 # Web サーバー有効化
 enable-web:
 	launchctl bootstrap $(DOMAIN) $(WEB_PLIST)
+
+# 読み上げエンジン有効化
+enable-tts:
+	launchctl bootstrap $(DOMAIN) $(TTS_PLIST)
 
 # 無効化（自動起動OFF）
 disable:
@@ -95,6 +121,10 @@ disable-hitl-worker:
 disable-web:
 	launchctl bootout $(DOMAIN) $(WEB_PLIST)
 
+# 読み上げエンジン無効化
+disable-tts:
+	launchctl bootout $(DOMAIN) $(TTS_PLIST)
+
 # 状態確認
 status:
 	launchctl list | grep $(LABEL) || true
@@ -102,6 +132,10 @@ status:
 # hitl-worker 状態確認
 status-hitl-worker:
 	launchctl list | grep $(HITL_LABEL) || true
+
+# 読み上げエンジン状態確認
+status-tts:
+	@launchctl list | grep $(TTS_LABEL) || true
 
 # Web サーバー状態確認
 status-web:
@@ -111,6 +145,10 @@ status-web:
 # 標準ログ表示
 logs:
 	tail -f /tmp/obsidian_merge.log
+
+# 読み上げエンジン標準ログ表示
+logs-tts:
+	tail -f /tmp/obsidian_tts.log
 
 # hitl-worker 標準ログ表示
 logs-hitl-worker:
@@ -131,6 +169,10 @@ errorlogs-hitl-worker:
 # Web サーバーエラーログ表示
 errorlogs-web:
 	tail -f /tmp/obsidian_web.err
+
+# 読み上げエンジンエラーログ表示
+errorlogs-tts:
+	tail -f /tmp/obsidian_tts.err
 
 # Memory Review Web UI のフロントエンドをビルド（dist を生成、CI 用は npm ci）
 build-web:

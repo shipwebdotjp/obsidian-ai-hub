@@ -30,6 +30,7 @@ from obsidian_ai_hub.media.generation import (
     extension_for_format,
 )
 from obsidian_ai_hub.utils import config
+from obsidian_ai_hub.utils.contained_path import resolve_contained_path
 
 logger = logging.getLogger(__name__)
 
@@ -46,30 +47,14 @@ def _resolve_output_dir() -> Path:
 def _resolve_contained_path(root: Path, relative_path: str) -> Path:
     """Return the resolved target for *relative_path* under *root*.
 
-    Rejects absolute paths, ``..`` components, NUL bytes, and any resolve
-    result that escapes *root* (including symlink escapes). The root itself is
-    refused. Raises ``ValueError``; nothing is written on failure.
+    Delegates to the shared containment check so generated media and the TTS
+    cache reject the same shapes (absolute paths, ``..``, NUL, symlink escapes).
     """
-    if not isinstance(relative_path, str) or relative_path.strip() == "":
-        raise ValueError("relative_path must be a non-empty string")
-    if "\x00" in relative_path:
-        raise ValueError("relative_path must not contain NUL bytes")
-    p = Path(relative_path)
-    if p.is_absolute():
-        raise ValueError("Absolute paths are not allowed")
-    if ".." in p.parts:
-        raise ValueError("Path traversal components (..) are not allowed")
-    try:
-        resolved = (root / p).resolve(strict=False)
-    except (OSError, RuntimeError) as exc:
-        raise ValueError(f"Unable to resolve media path: {exc}") from exc
-    try:
-        resolved.relative_to(root)
-    except ValueError:
-        raise ValueError("Path is outside the media output directory") from None
-    if resolved == root:
-        raise ValueError("Path must point to a file, not the output directory root")
-    return resolved
+    return resolve_contained_path(
+        root,
+        relative_path,
+        outside_message="Path is outside the media output directory",
+    )
 
 
 def media_reference(row: dict[str, Any]) -> dict[str, Any]:

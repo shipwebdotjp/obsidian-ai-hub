@@ -20,6 +20,7 @@ from obsidian_ai_hub.web.routes import (
     research,
     scheduler_jobs,
     task_agent,
+    tts,
     vault,
 )
 from obsidian_ai_hub.workflow import routes as workflow_routes
@@ -34,6 +35,7 @@ router.include_router(line.router)
 router.include_router(memory.router)
 router.include_router(research.router)
 router.include_router(media.router)
+router.include_router(tts.router)
 router.include_router(vault.router)
 router.include_router(dashboard.router)
 router.include_router(projects.router)

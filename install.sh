@@ -8,6 +8,7 @@ CURRENT_DIR="$(pwd)"
 BASE="jp.shipweb.obsidian-ai-hub"
 HITL="jp.shipweb.obsidian-ai-hub.hitl-worker"
 WEB="jp.shipweb.obsidian-ai-hub.web"
+TTS="jp.shipweb.obsidian-ai-hub.tts"
 
 args=("${@:-$BASE}")
 
@@ -20,11 +21,13 @@ for arg in "${args[@]}"; do
       names+=("$HITL") ;;
     "$WEB"|web)
       names+=("$WEB") ;;
+    "$TTS"|tts)
+      names+=("$TTS") ;;
     all)
-      names+=("$BASE" "$HITL" "$WEB") ;;
+      names+=("$BASE" "$HITL" "$WEB" "$TTS") ;;
     *)
       echo "Unknown service: $arg" >&2
-      echo "Usage: $0 [base|hitl-worker|web|all]" >&2
+      echo "Usage: $0 [base|hitl-worker|web|tts|all]" >&2
       exit 1 ;;
   esac
 done

@@ -1,4 +1,4 @@
-import React, { useMemo, type MutableRefObject, type RefObject } from "react";
+import React, { useEffect, useMemo, type MutableRefObject, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { FileText } from "lucide-react";
 import type {
@@ -12,6 +12,7 @@ import type {
 import { ROUTES } from "../../constants/routes";
 import MarkdownPreview from "../../components/MarkdownPreview";
 import { CopyMessageButton } from "../../components/CopyMessageButton";
+import { PlayMessageButton } from "../../components/PlayMessageButton";
 import {
   WaitingRunQuestionCard,
   WaitingRunStatusPanel,
@@ -22,6 +23,7 @@ import { GeneratedMediaList } from "../media/GeneratedMediaList";
 import { extractMediaIdsFromMarkdown } from "../media/generatedMedia";
 import { formatDateTime } from "../../utils/date";
 import type { QueuedAgentMessage } from "./agentSendQueue";
+import { useMessageSpeech } from "./useMessageSpeech";
 import {
   buildRunsByMessageId,
   buildRunsByUserMessageId,
@@ -110,6 +112,19 @@ export function AgentMessageList({
   messageRefs,
   messagesEndRef,
 }: AgentMessageListProps) {
+  const speech = useMessageSpeech();
+  const sessionKey = messages.length > 0 ? messages[0].session_id : null;
+
+  // Leaving the conversation stops playback; the request is aborted so the
+  // server does not finish synthesizing audio nobody will hear.
+  useEffect(() => () => speech.stop(), [speech.stop]);
+
+  // Switching sessions keeps this component mounted, so the unmount cleanup
+  // never fires: stop here or the previous conversation keeps speaking.
+  useEffect(() => {
+    speech.stop();
+  }, [sessionKey, speech.stop]);
+
   // Memoize assistant_message_id -> run & user_message_id -> run
   const runsByMessageId = useMemo(() => buildRunsByMessageId(runs), [runs]);
   const runsByUserMessageId = useMemo(() => buildRunsByUserMessageId(runs), [runs]);
@@ -283,6 +298,15 @@ export function AgentMessageList({
                   m.role === "user" ? "justify-end" : "justify-start"
                 }`}
               >
+                {isAssistant && (
+                  <PlayMessageButton
+                    sessionId={m.session_id}
+                    messageId={m.message_id}
+                    state={speech.state}
+                    onToggle={speech.toggle}
+                    onCycleRate={speech.cycleRate}
+                  />
+                )}
                 <CopyMessageButton
                   content={m.content}
                   messageId={m.message_id}
