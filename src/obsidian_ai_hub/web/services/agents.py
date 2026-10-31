@@ -177,6 +177,7 @@ def start_run(
     context_refs: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Queue an agent run and return it (202 contract)."""
+    from obsidian_ai_hub.runs import manager as run_manager
     from obsidian_ai_hub.runs.instance import get_instance_id
 
     session = store.get_session(session_id)
@@ -201,6 +202,8 @@ def start_run(
         slash_invocation=slash_invocation,
         context_refs=normalized_refs or None,
     )
+    # Wake the in-process worker so the run does not wait for the poll tick.
+    run_manager.notify_agent_run_queued()
     return run
 
 

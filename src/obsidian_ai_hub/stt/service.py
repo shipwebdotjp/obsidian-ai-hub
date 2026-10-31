@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO, Optional
@@ -147,18 +148,36 @@ def transcribe_upload(stream: BinaryIO, content_type: Optional[str]) -> str:
     if mime_type not in MIME_EXTENSIONS:
         raise SttInvalidAudio("unsupported audio type")
 
+    started = time.perf_counter()
     audio_path = save_upload(stream, mime_type, int(config.STT_MAX_UPLOAD_BYTES))
+    saved = time.perf_counter()
     try:
         duration = probe_duration(audio_path)
+        probed = time.perf_counter()
         if duration > int(config.STT_MAX_DURATION_SECONDS):
             raise SttAudioTooLarge("audio exceeds the duration limit")
         text = build_transcriber().transcribe(audio_path, mime_type)
+        inferred = time.perf_counter()
     finally:
         audio_path.unlink(missing_ok=True)
 
     text = text.strip()
     if not text:
         raise SttEmptyTranscript("no speech detected")
+    # Operational timing (never the transcript): audio length, where the time
+    # went, and the real-time factor used to judge progressive transcription.
+    inference_seconds = inferred - probed
+    logger.info(
+        "STT transcription: audio=%.2fs upload=%.0fms probe=%.0fms inference=%.0fms "
+        "rtf=%.2f provider=%s model=%s",
+        duration,
+        (saved - started) * 1000,
+        (probed - saved) * 1000,
+        inference_seconds * 1000,
+        inference_seconds / duration if duration else 0.0,
+        getattr(config, "STT_PROVIDER", "?"),
+        getattr(config, "STT_MODEL", "?"),
+    )
     return text
 
 

@@ -16,6 +16,46 @@ _manager_instance_id: Optional[str] = None
 _worker_tasks: list[asyncio.Task] = []
 _worker_stop: Optional[asyncio.Event] = None
 
+# Agent-run wakeup: the HTTP handler runs in a worker thread, so it must hand
+# the event to the loop thread. Without a registered loop this is a no-op and
+# the worker keeps its normal polling cadence.
+_agent_wake_loop: Optional[asyncio.AbstractEventLoop] = None
+_agent_wake_event: Optional[asyncio.Event] = None
+
+
+def register_agent_run_wakeup(
+    loop: asyncio.AbstractEventLoop, event: asyncio.Event
+) -> None:
+    """Let ``notify_agent_run_queued`` wake *event* from any thread."""
+    global _agent_wake_loop, _agent_wake_event
+    _agent_wake_loop = loop
+    _agent_wake_event = event
+
+
+def clear_agent_run_wakeup(event: asyncio.Event) -> None:
+    """Forget a wakeup registration on worker shutdown (ignore stale ones)."""
+    global _agent_wake_loop, _agent_wake_event
+    if _agent_wake_event is event:
+        _agent_wake_loop = None
+        _agent_wake_event = None
+
+
+def notify_agent_run_queued() -> None:
+    """Wake the in-process agent worker after a run is queued.
+
+    Best-effort: a missing or stopped loop leaves the worker on its polling
+    fallback. Safe to call from request threads.
+    """
+    loop = _agent_wake_loop
+    event = _agent_wake_event
+    if loop is None or event is None or loop.is_closed():
+        return
+    try:
+        loop.call_soon_threadsafe(event.set)
+    except RuntimeError:
+        # The loop stopped between the check and the call.
+        return
+
 
 def is_worker_owner() -> bool:
     return _manager_lock is not None and _manager_lock.is_held()

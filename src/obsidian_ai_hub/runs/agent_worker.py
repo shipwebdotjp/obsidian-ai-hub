@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Optional
 
+from obsidian_ai_hub.runs import manager as run_manager
 from obsidian_ai_hub.runs.events import TextAggregator
 
 logger = logging.getLogger(__name__)
@@ -297,6 +299,39 @@ async def execute_agent_run(run_id: str) -> None:
             execution_logger.reset_execution_logging(suppress_token)
 
 
+def _queue_wait_ms(run: dict[str, Any]) -> Optional[float]:
+    started = run.get("started_at")
+    if not isinstance(started, str) or not started:
+        return None
+    try:
+        queued_at = datetime.fromisoformat(started)
+    except ValueError:
+        return None
+    if queued_at.tzinfo is None:
+        queued_at = queued_at.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - queued_at).total_seconds() * 1000)
+
+
+async def _wait_for_work(
+    stop_event: asyncio.Event, wake: asyncio.Event, timeout: float
+) -> None:
+    """Sleep until the timeout, a queued-run notification, or shutdown."""
+    wake_task = asyncio.create_task(wake.wait())
+    stop_task = asyncio.create_task(stop_event.wait())
+    try:
+        await asyncio.wait(
+            {wake_task, stop_task},
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        for task in (wake_task, stop_task):
+            if not task.done():
+                task.cancel()
+        wake.clear()
+        await asyncio.gather(wake_task, stop_task, return_exceptions=True)
+
+
 async def agent_worker_loop(
     instance_id: str,
     stop_event: asyncio.Event,
@@ -304,25 +339,37 @@ async def agent_worker_loop(
 ) -> None:
     from obsidian_ai_hub.agents import store as agent_store
 
-    while not stop_event.is_set():
-        try:
-            claimed = await asyncio.to_thread(agent_store.claim_queued_run, instance_id)
-        except Exception:
-            logger.exception("Agent claim failed")
+    wake = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    run_manager.register_agent_run_wakeup(loop, wake)
+    try:
+        while not stop_event.is_set():
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-            except asyncio.TimeoutError:
-                pass
-            continue
-        if claimed is None:
+                claimed = await asyncio.to_thread(agent_store.claim_queued_run, instance_id)
+            except Exception:
+                logger.exception("Agent claim failed")
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            if claimed is None:
+                await _wait_for_work(stop_event, wake, poll_interval)
+                continue
+            wait_ms = _queue_wait_ms(claimed)
+            if wait_ms is None:
+                logger.info("Agent run %s claimed", claimed.get("run_id"))
+            else:
+                logger.info(
+                    "Agent run %s claimed (queue_wait_ms=%.0f)",
+                    claimed.get("run_id"),
+                    wait_ms,
+                )
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-            except asyncio.TimeoutError:
-                pass
-            continue
-        try:
-            await execute_agent_run(str(claimed["run_id"]))
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Agent worker loop execution failed for %s", claimed.get("run_id"))
+                await execute_agent_run(str(claimed["run_id"]))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Agent worker loop execution failed for %s", claimed.get("run_id"))
+    finally:
+        run_manager.clear_agent_run_wakeup(wake)

@@ -91,3 +91,56 @@ def test_shutdown_recovery_only_mine():
     assert counts["agent_interrupted"] >= 1
     assert agent_store.get_run(r1["run_id"])["status"] == "interrupted"
     assert agent_store.get_run(r2["run_id"])["status"] == "queued"
+
+
+def test_notify_agent_run_queued_wakes_registered_loop():
+    import asyncio
+
+    async def main():
+        event = asyncio.Event()
+        run_manager.register_agent_run_wakeup(asyncio.get_running_loop(), event)
+        try:
+            await asyncio.to_thread(run_manager.notify_agent_run_queued)
+            await asyncio.wait_for(event.wait(), timeout=1.0)
+        finally:
+            run_manager.clear_agent_run_wakeup(event)
+
+    asyncio.run(main())
+
+
+def test_agent_worker_claims_immediately_when_notified(monkeypatch):
+    import asyncio
+
+    from obsidian_ai_hub.runs import agent_worker
+
+    async def main():
+        stop = asyncio.Event()
+        completed = asyncio.Event()
+        claims = {"count": 0}
+
+        def fake_claim(_instance_id):
+            claims["count"] += 1
+            if claims["count"] == 1:
+                return None
+            return {"run_id": "arun_wake", "started_at": None}
+
+        async def fake_execute(_run_id):
+            completed.set()
+            stop.set()
+
+        monkeypatch.setattr(agent_store, "claim_queued_run", fake_claim)
+        monkeypatch.setattr(agent_worker, "execute_agent_run", fake_execute)
+
+        # Long poll interval: only the wakeup can make this test pass quickly.
+        task = asyncio.create_task(
+            agent_worker.agent_worker_loop("inst_test", stop, poll_interval=30.0)
+        )
+        try:
+            await asyncio.sleep(0.05)  # let the worker register and start waiting
+            await asyncio.to_thread(run_manager.notify_agent_run_queued)
+            await asyncio.wait_for(completed.wait(), timeout=2.0)
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, timeout=2.0)
+
+    asyncio.run(main())
