@@ -23,6 +23,7 @@ vi.mock("../../../api/client", () => ({
   startAgentRun: vi.fn(),
   cancelAgentRun: vi.fn(),
   subscribeAgentRunEvents: vi.fn(),
+  openMessageSpeech: vi.fn(),
   getSttStatus: vi.fn().mockResolvedValue({
     enabled: false,
     provider: "local_whisper",
@@ -54,7 +55,9 @@ import {
   startAgentRun,
   cancelAgentRun,
   subscribeAgentRunEvents,
+  openMessageSpeech,
 } from "../../../api/client";
+import { messageSpeechController } from "../messageSpeech";
 import { loadLastAppliedId, saveLastAppliedId } from "../../../api/runSse";
 
 const mockListAgents = vi.mocked(listAgents);
@@ -65,6 +68,7 @@ const mockListTemplates = vi.mocked(listPromptTemplates);
 const mockStart = vi.mocked(startAgentRun);
 const mockSubscribe = vi.mocked(subscribeAgentRunEvents);
 const mockCancel = vi.mocked(cancelAgentRun);
+const mockOpenSpeech = vi.mocked(openMessageSpeech);
 
 const agent = {
   agent_id: "agent_123",
@@ -90,6 +94,7 @@ beforeEach(() => {
   mockSubscribe.mockReset();
   localStorage.clear();
   sessionStorage.clear();
+  messageSpeechController.stop();
   mockListAgents.mockResolvedValue({ agents: [agent] });
   mockListTools.mockResolvedValue({ tools: [] });
   mockListSessions.mockResolvedValue({ sessions: [session] });
@@ -242,4 +247,116 @@ describe("AgentsPage run-SSE", () => {
     expect(call[0]).toBe("arun_active");
     expect((call[1] as { lastEventId: number }).lastEventId).toBe(2);
   });
+
+  it("starts read-aloud after done when the session toggle is on", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      "agent-auto-speak-sessions:v1",
+      JSON.stringify({ [session.session_id]: Date.now() }),
+    );
+    mockOpenSpeech.mockRejectedValue(new Error("no audio in test"));
+    mockSubscribe.mockImplementationOnce(async (_rid, opts) => {
+      const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
+      onEnvelope({
+        eventId: 1,
+        data: {
+          type: "done",
+          message: { message_id: "m_auto" },
+          run: { run_id: "arun_new" },
+          hitl_run_ids: [],
+        },
+      });
+    });
+    render(
+      <MemoryRouter>
+        <AgentsPage />
+      </MemoryRouter>,
+    );
+    const input = await screen.findByPlaceholderText(/^メッセージを入力/);
+    await user.type(input, "hi");
+    await user.click(screen.getByRole("button", { name: "送信" }));
+
+    await waitFor(() => expect(mockOpenSpeech).toHaveBeenCalled());
+    expect(mockOpenSpeech.mock.calls[0][0]).toBe(session.session_id);
+    expect(mockOpenSpeech.mock.calls[0][1]).toBe("m_auto");
+  });
+
+  it("does not read typed replies aloud by default", async () => {
+    const user = userEvent.setup();
+    mockSubscribe.mockImplementationOnce(async (_rid, opts) => {
+      const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
+      onEnvelope({
+        eventId: 1,
+        data: {
+          type: "done",
+          message: { message_id: "m_typed" },
+          run: { run_id: "arun_new" },
+          hitl_run_ids: [],
+        },
+      });
+    });
+    render(
+      <MemoryRouter>
+        <AgentsPage />
+      </MemoryRouter>,
+    );
+    const input = await screen.findByPlaceholderText(/^メッセージを入力/);
+    await user.type(input, "hi");
+    await user.click(screen.getByRole("button", { name: "送信" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(saveLastAppliedId)).toHaveBeenCalledWith(
+        "agent",
+        "arun_new",
+        1,
+      ),
+    );
+    expect(mockOpenSpeech).not.toHaveBeenCalled();
+  });
+
+  it("keeps the read-aloud toggle usable when storage refuses writes", async () => {
+    const setItem = vi
+      .spyOn(window.localStorage, "setItem")
+      .mockImplementation(() => {
+        throw new Error("quota exceeded");
+      });
+    try {
+      const user = userEvent.setup();
+      render(
+        <MemoryRouter>
+          <AgentsPage />
+        </MemoryRouter>,
+      );
+      const toggle = await screen.findByTestId("auto-speak-toggle");
+      await waitFor(() => expect(toggle).not.toBeDisabled());
+
+      await user.click(toggle);
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
+      await user.click(toggle);
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it("persists the per-session read-aloud toggle", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <AgentsPage />
+      </MemoryRouter>,
+    );
+    const toggle = await screen.findByTestId("auto-speak-toggle");
+    await waitFor(() => expect(toggle).not.toBeDisabled());
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    const stored = JSON.parse(
+      window.localStorage.getItem("agent-auto-speak-sessions:v1") ?? "{}",
+    ) as Record<string, number>;
+    expect(stored[session.session_id]).toBeTypeOf("number");
+  });
 });
+

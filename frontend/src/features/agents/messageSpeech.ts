@@ -24,6 +24,8 @@ export interface SpeechState {
   status: SpeechStatus;
   error: string | null;
   rate: number;
+  /** Auto-play was rejected by the browser for this message; manual play still works. */
+  blockedMessageId: string | null;
 }
 
 export type SpeechTransport = (
@@ -47,6 +49,7 @@ const INITIAL_STATE: SpeechState = {
   status: "idle",
   error: null,
   rate: DEFAULT_PLAYBACK_RATE,
+  blockedMessageId: null,
 };
 
 const ERROR_TEXT: Record<number, string> = {
@@ -68,12 +71,45 @@ export function describeSpeechError(error: unknown): string {
   return "音声を取得できませんでした";
 }
 
+function errorName(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "name" in error) {
+    const name = (error as { name?: unknown }).name;
+    return typeof name === "string" ? name : null;
+  }
+  return null;
+}
+
+/** The browser refused playback (autoplay policy), not the engine. */
+function isAutoplayBlocked(error: unknown): boolean {
+  return errorName(error) === "NotAllowedError";
+}
+
+/** Auto-play noise: nothing to read, or TTS is turned off. */
+function isSilentSkip(error: unknown): boolean {
+  return (
+    error instanceof ApiError && (error.status === 409 || error.status === 503)
+  );
+}
+
 export class MessageSpeechController {
   private state: SpeechState = { ...INITIAL_STATE, rate: loadPlaybackRate() };
   private listeners = new Set<() => void>();
   private abort: AbortController | null = null;
   private player: SpeechPlayer | null = null;
   private generation = 0;
+  /** Auto-play is attempted at most once per assistant message (SSE may replay). */
+  private autoAttempted = new Set<string>();
+
+  private rememberAttempt(messageId: string): boolean {
+    if (this.autoAttempted.has(messageId)) return false;
+    this.autoAttempted.add(messageId);
+    if (this.autoAttempted.size > 500) {
+      // Insertion order is the iteration order: drop the oldest.
+      const oldest = this.autoAttempted.values().next().value;
+      if (oldest !== undefined) this.autoAttempted.delete(oldest);
+    }
+    return true;
+  }
 
   constructor(
     private readonly transport: SpeechTransport,
@@ -104,12 +140,35 @@ export class MessageSpeechController {
     void this.play(sessionId, messageId);
   }
 
-  async play(sessionId: string, messageId: string): Promise<void> {
+  /**
+   * Start reading automatically, without interrupting anything already playing.
+   *
+   * Each message gets exactly one attempt: a later `done` replay or a session
+   * switch must not make an old reply start speaking. Auto-play failures that
+   * mean "nothing to read" (409, 503) stay silent; a browser block is recorded
+   * so the manual button can explain itself.
+   */
+  playIfIdle(sessionId: string, messageId: string): void {
+    if (!this.rememberAttempt(messageId)) return;
+    if (this.state.status !== "idle") return;
+    void this.play(sessionId, messageId, { auto: true });
+  }
+
+  async play(
+    sessionId: string,
+    messageId: string,
+    options: { auto?: boolean } = {},
+  ): Promise<void> {
     this.stop();
     const generation = ++this.generation;
     const abort = new AbortController();
     this.abort = abort;
-    this.setState({ messageId, status: "connecting", error: null });
+    this.setState({
+      messageId,
+      status: "connecting",
+      error: null,
+      blockedMessageId: null,
+    });
 
     try {
       const stream = await this.transport(sessionId, messageId, abort.signal);
@@ -148,6 +207,13 @@ export class MessageSpeechController {
     } catch (error) {
       if (generation !== this.generation) return; // superseded or stopped
       this.stop();
+      if (options.auto) {
+        if (isAutoplayBlocked(error)) {
+          this.setState({ blockedMessageId: messageId });
+          return;
+        }
+        if (isSilentSkip(error)) return;
+      }
       this.setState({ messageId, status: "error", error: describeSpeechError(error) });
     }
   }
@@ -161,8 +227,17 @@ export class MessageSpeechController {
       this.player.stop();
       this.player = null;
     }
-    if (this.state.status !== "idle" || this.state.error !== null) {
-      this.setState({ messageId: null, status: "idle", error: null });
+    if (
+      this.state.status !== "idle" ||
+      this.state.error !== null ||
+      this.state.blockedMessageId !== null
+    ) {
+      this.setState({
+        messageId: null,
+        status: "idle",
+        error: null,
+        blockedMessageId: null,
+      });
     }
   }
 

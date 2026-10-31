@@ -48,6 +48,31 @@ describe("agent send queue storage", () => {
     expect(restored[0].idempotency_key).toBe(item.idempotency_key);
   });
 
+  it("keeps whether a message came from voice", () => {
+    writeAgentSendQueue("asess_1", [
+      queued("spoken", { voice_origin: true }),
+      queued("typed"),
+    ]);
+
+    expect(readAgentSendQueue("asess_1").map((item) => item.voice_origin)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it("treats queues written before voice_origin as typed", () => {
+    const legacy = queued("old message");
+    delete (legacy as Partial<QueuedAgentMessage>).voice_origin;
+    window.sessionStorage.setItem(
+      buildAgentSendQueueKey("legacy"),
+      JSON.stringify({ version: 1, items: [legacy] }),
+    );
+
+    const restored = readAgentSendQueue("legacy");
+    expect(restored).toHaveLength(1);
+    expect(restored[0].voice_origin).toBe(false);
+  });
+
   it("scopes storage per session", () => {
     writeAgentSendQueue("asess_1", [queued("a")]);
     writeAgentSendQueue("asess_2", [queued("b")]);

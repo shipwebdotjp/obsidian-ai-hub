@@ -36,7 +36,17 @@ function runningRun(): AgentRun {
   } as unknown as AgentRun;
 }
 
-function setup(options: { initialText?: string; runs?: AgentRun[] } = {}) {
+function setup(
+  options: {
+    initialText?: string;
+    runs?: AgentRun[];
+    onAssistantDone?: (info: {
+      sessionId: string;
+      messageId: string;
+      voiceOrigin: boolean;
+    }) => void;
+  } = {},
+) {
   const savePromptDraftFor = vi.fn();
   const removePromptDraftFor = vi.fn();
   const onChatError = vi.fn();
@@ -68,6 +78,7 @@ function setup(options: { initialText?: string; runs?: AgentRun[] } = {}) {
       removePromptDraftFor,
       imageInputRef: { current: null },
       persistDrafts: false,
+      onAssistantDone: options.onAssistantDone,
     });
     return chat;
   });
@@ -191,5 +202,64 @@ describe("submitVoiceTranscript", () => {
     });
 
     expect(mockStartRun).not.toHaveBeenCalled();
+  });
+
+  it("実行中は送信キューへ積み、音声起点も保持する", async () => {
+    const { result } = setup({
+      initialText: "",
+      runs: [runningRun()],
+    });
+
+    await act(async () => {
+      await result.current.submitVoiceTranscript("話した内容", "asess_1");
+    });
+
+    const queue = readAgentSendQueue("asess_1");
+    expect(queue).toHaveLength(1);
+    expect(queue[0].voice_origin).toBe(true);
+  });
+
+  it("音声から始まったRunの完了をvoiceOrigin付きで通知する", async () => {
+    const onAssistantDone = vi.fn();
+    mockSubscribe.mockImplementationOnce(async (_runId, opts) => {
+      const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
+      onEnvelope({
+        eventId: 1,
+        data: { type: "done", message: { message_id: "amsg_voice" }, run: {} },
+      });
+    });
+    const { result } = setup({ initialText: "", onAssistantDone });
+
+    await act(async () => {
+      await result.current.submitVoiceTranscript("話した内容", "asess_1");
+    });
+
+    expect(onAssistantDone).toHaveBeenCalledWith({
+      sessionId: "asess_1",
+      messageId: "amsg_voice",
+      voiceOrigin: true,
+    });
+  });
+
+  it("文字入力のRunの完了はvoiceOrigin=falseで通知する", async () => {
+    const onAssistantDone = vi.fn();
+    mockSubscribe.mockImplementationOnce(async (_runId, opts) => {
+      const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
+      onEnvelope({
+        eventId: 1,
+        data: { type: "done", message: { message_id: "amsg_typed" }, run: {} },
+      });
+    });
+    const { result } = setup({ initialText: "入力した内容", onAssistantDone });
+
+    await act(async () => {
+      await result.current.submitMessageViaRun();
+    });
+
+    expect(onAssistantDone).toHaveBeenCalledWith({
+      sessionId: "asess_1",
+      messageId: "amsg_typed",
+      voiceOrigin: false,
+    });
   });
 });

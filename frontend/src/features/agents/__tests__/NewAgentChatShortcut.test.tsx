@@ -228,6 +228,9 @@ describe("agent shortcut URL", () => {
         shortcutUrlCopied={false}
         isEphemeralSession={false}
         onEndEphemeralSession={() => {}}
+        autoSpeakEnabled={false}
+        autoSpeakAvailable
+        onToggleAutoSpeak={() => {}}
       />,
     );
     await user.click(screen.getByRole("button", { name: "新しい会話URLをコピー" }));
@@ -249,6 +252,9 @@ describe("agent shortcut URL", () => {
         shortcutUrlCopied={false}
         isEphemeralSession
         onEndEphemeralSession={onEnd}
+        autoSpeakEnabled={false}
+        autoSpeakAvailable
+        onToggleAutoSpeak={() => {}}
       />,
     );
     expect(screen.getByText("一時会話")).toBeInTheDocument();

@@ -45,7 +45,7 @@ const trackStop = vi.fn();
 const fakeStream = { getTracks: () => [{ stop: trackStop }] };
 const getUserMedia = vi.fn();
 
-function setup(options: { enabled?: boolean } = {}) {
+function setup(options: { enabled?: boolean; onRecordingStart?: () => void } = {}) {
   const onTranscript = vi.fn(async () => {});
   const onError = vi.fn();
   const hook = renderHook(() =>
@@ -53,6 +53,7 @@ function setup(options: { enabled?: boolean } = {}) {
       sessionId: "asess_1",
       onTranscript,
       onError,
+      onRecordingStart: options.onRecordingStart,
     }),
   );
   return { ...hook, onTranscript, onError };
@@ -104,6 +105,19 @@ describe("useAgentVoiceInput", () => {
     await waitFor(() => expect(result.current.status).toBe("idle"));
     expect(result.current.isBusy).toBe(false);
     expect(trackStop).toHaveBeenCalled();
+  });
+
+  it("録音を始める前に再生を止める（マイクへの回り込み防止）", async () => {
+    const onRecordingStart = vi.fn();
+    const { result } = setup({ onRecordingStart });
+    await waitFor(() => expect(result.current.available).toBe(true));
+
+    await act(async () => {
+      await result.current.start();
+    });
+
+    expect(onRecordingStart).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("recording");
   });
 
   it("録音の破棄では送信も文字起こしもしない", async () => {

@@ -46,6 +46,9 @@ export function PlayMessageButton({
   const isPlaying = isActive && state.status === "playing";
   const isConnecting = isActive && state.status === "connecting";
   const hasError = isActive && state.status === "error";
+  // Auto-play was refused by the browser (not by the engine). The manual
+  // button above is the recovery path, so this is a hint, not an error.
+  const autoPlayBlocked = !isActive && state.blockedMessageId === messageId;
 
   return (
     <span className="inline-flex items-center gap-1.5">
@@ -77,6 +80,11 @@ export function PlayMessageButton({
       {hasError && (
         <span className="text-[10px] text-rose-600" role="status">
           {state.error}
+        </span>
+      )}
+      {autoPlayBlocked && (
+        <span className="text-[10px] text-amber-700" role="status">
+          自動再生がブロックされました。▶で再生できます。
         </span>
       )}
     </span>

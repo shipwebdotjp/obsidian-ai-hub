@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
 import {
   MessageSpeechController,
   type SpeechPlayer,
@@ -156,5 +157,114 @@ describe("cyclePlaybackRate", () => {
 
   it("falls back to the first speed for unknown values", () => {
     expect(cyclePlaybackRate(1.37)).toBe(1);
+  });
+});
+
+class ThrowingPlayer implements SpeechPlayer {
+  stopped = false;
+
+  constructor(private readonly error: unknown) {}
+
+  async append(): Promise<void> {
+    throw this.error;
+  }
+
+  async finish(): Promise<void> {}
+
+  stop(): void {
+    this.stopped = true;
+  }
+
+  setRate(): void {}
+}
+
+describe("MessageSpeechController auto-play", () => {
+  it("starts only when idle and attempts each message once", async () => {
+    const { controller, players } = setup({ chunks: ["a"] });
+    await vi.waitFor(() => expect(controller.getState().status).toBe("idle"));
+
+    controller.playIfIdle("ses_1", "msg_1");
+    await vi.waitFor(() => expect(controller.getState().status).toBe("playing"));
+
+    controller.playIfIdle("ses_1", "msg_2");
+    expect(players).toHaveLength(1);
+
+    controller.stop();
+    controller.playIfIdle("ses_1", "msg_2");
+    expect(players).toHaveLength(1);
+  });
+
+  it("does not retry a message the SSE stream replays", async () => {
+    const transport = vi.fn(
+      (_sessionId: string, _messageId: string, _signal: AbortSignal) =>
+        Promise.reject(new ApiError(409, "no speakable text")),
+    );
+    const controller = new MessageSpeechController(
+      transport,
+      () => new FakePlayer(1),
+    );
+
+    controller.playIfIdle("ses_1", "msg_code");
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+    controller.playIfIdle("ses_1", "msg_code");
+
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays silent when there is nothing to read", async () => {
+    const controller = new MessageSpeechController(
+      () => Promise.reject(new ApiError(409, "no speakable text")),
+      () => new FakePlayer(1),
+    );
+
+    await controller.play("ses_1", "msg_code", { auto: true });
+
+    expect(controller.getState().status).toBe("idle");
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().blockedMessageId).toBeNull();
+  });
+
+  it("stays silent when TTS is disabled", async () => {
+    const controller = new MessageSpeechController(
+      () => Promise.reject(new ApiError(503, "tts is disabled")),
+      () => new FakePlayer(1),
+    );
+
+    await controller.play("ses_1", "msg_1", { auto: true });
+
+    expect(controller.getState().status).toBe("idle");
+    expect(controller.getState().error).toBeNull();
+  });
+
+  it("records a browser block and recovers through the manual button", async () => {
+    const blocked = new DOMException("play() blocked", "NotAllowedError");
+    let players = 0;
+    const controller = new MessageSpeechController(chunkStream(["a"]), (rate) => {
+      players += 1;
+      return players === 1 ? new ThrowingPlayer(blocked) : new FakePlayer(rate);
+    });
+
+    await controller.play("ses_1", "msg_1", { auto: true });
+
+    expect(controller.getState().status).toBe("idle");
+    expect(controller.getState().blockedMessageId).toBe("msg_1");
+    expect(controller.getState().error).toBeNull();
+
+    controller.toggle("ses_1", "msg_1");
+    await vi.waitFor(() => expect(controller.getState().status).toBe("playing"));
+    expect(controller.getState().blockedMessageId).toBeNull();
+    controller.stop();
+  });
+
+  it("keeps reporting manual failures as errors", async () => {
+    const controller = new MessageSpeechController(
+      () => Promise.reject(new ApiError(409, "no speakable text")),
+      () => new FakePlayer(1),
+    );
+
+    await controller.play("ses_1", "msg_code");
+
+    expect(controller.getState().status).toBe("error");
+    expect(controller.getState().error).not.toBeNull();
   });
 });

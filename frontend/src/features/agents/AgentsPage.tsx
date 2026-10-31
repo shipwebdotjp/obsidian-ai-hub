@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { readPromptDraft, useSessionPromptDraft } from "../../hooks/useSessionPromptDraft";
@@ -16,6 +16,8 @@ import { useAgentChat } from "./useAgentChat";
 import { useAgentVoiceInput } from "./useAgentVoiceInput";
 import { useAgentTemplates } from "./useAgentTemplates";
 import { useAgentsUiState } from "./useAgentsUiState";
+import { loadAutoSpeak, saveAutoSpeak, shouldAutoPlayReply } from "./autoSpeak";
+import { useMessageSpeech } from "./useMessageSpeech";
 import { agentNewChatPath } from "../../constants/routes";
 
 export default function AgentsPage() {
@@ -158,6 +160,47 @@ export default function AgentsPage() {
     );
   }, [searchParams, setSearchParams]);
 
+  const speech = useMessageSpeech();
+
+  // --- 応答の自動読み上げ（P0） ---
+  // 設定はセッション単位のブラウザ設定。音声入力由来のRunはトグルに関係なく読む。
+  const [autoSpeakEnabled, setAutoSpeakEnabled] = useState(false);
+  useEffect(() => {
+    setAutoSpeakEnabled(loadAutoSpeak(sessions.selectedSessionId));
+  }, [sessions.selectedSessionId]);
+  const autoSpeakRef = useRef(false);
+  autoSpeakRef.current = autoSpeakEnabled;
+  // 録音・文字起こし中は自動読み上げを試さない（マイクへの回り込みと競合を避ける）。
+  const voiceBusyRef = useRef(false);
+
+  const handleAssistantDone = useCallback(
+    (info: { sessionId: string; messageId: string; voiceOrigin: boolean }) => {
+      const shouldPlay = shouldAutoPlayReply({
+        toggleEnabled: autoSpeakRef.current,
+        voiceOrigin: info.voiceOrigin,
+        sameSession: selectedSessionIdRef.current === info.sessionId,
+        tabVisible:
+          typeof document === "undefined" ||
+          document.visibilityState === "visible",
+        recording: voiceBusyRef.current,
+      });
+      if (!shouldPlay) return;
+      // Never interrupts other audio; once per message (see playIfIdle).
+      speech.playIfIdle(info.sessionId, info.messageId);
+    },
+    [speech.playIfIdle],
+  );
+
+  const handleToggleAutoSpeak = useCallback(() => {
+    const sessionId = sessions.selectedSessionId;
+    if (!sessionId) return;
+    // Derive from the in-memory value: when storage is unavailable the write is
+    // a no-op, and reading it back would pin the toggle to its current value.
+    const next = !autoSpeakRef.current;
+    saveAutoSpeak(sessionId, next);
+    setAutoSpeakEnabled(next);
+  }, [sessions.selectedSessionId]);
+
   const chat = useAgentChat({
     selectedSessionId: sessions.selectedSessionId,
     selectedAgentId: catalog.selectedAgentId,
@@ -178,6 +221,7 @@ export default function AgentsPage() {
     removePromptDraftFor,
     imageInputRef,
     persistDrafts: !sessions.isEphemeralSession,
+    onAssistantDone: handleAssistantDone,
   });
 
   // 録音停止で即送信する。失敗しても composer の内容は変更されない。
@@ -185,7 +229,10 @@ export default function AgentsPage() {
     sessionId: sessions.selectedSessionId,
     onTranscript: chat.submitVoiceTranscript,
     onError: setChatError,
+    // 録音開始前に再生を止め、スピーカー音がマイクに入らないようにする。
+    onRecordingStart: speech.stop,
   });
+  voiceBusyRef.current = voice.status !== "idle";
 
   const templates = useAgentTemplates({
     selectedSessionIdRef,
@@ -464,6 +511,9 @@ export default function AgentsPage() {
               shortcutUrlCopied={shortcutUrlCopied}
               isEphemeralSession={sessions.isEphemeralSession}
               onEndEphemeralSession={handleEndEphemeralSession}
+              autoSpeakEnabled={autoSpeakEnabled}
+              autoSpeakAvailable={sessions.selectedSessionId !== null}
+              onToggleAutoSpeak={handleToggleAutoSpeak}
             />
 
             {/* Chat Messages View */}

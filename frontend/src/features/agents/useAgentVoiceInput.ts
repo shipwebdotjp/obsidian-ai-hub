@@ -13,6 +13,8 @@ interface UseAgentVoiceInputOptions {
    */
   onTranscript: (text: string, recordingSessionId: string) => void | Promise<void>;
   onError: (message: string) => void;
+  /** Called before the mic is opened: stop any read-aloud so it is not recorded. */
+  onRecordingStart?: () => void;
 }
 
 const RECORDER_MIME_CANDIDATES = [
@@ -45,6 +47,7 @@ export function useAgentVoiceInput({
   sessionId,
   onTranscript,
   onError,
+  onRecordingStart,
 }: UseAgentVoiceInputOptions) {
   const [status, setStatus] = useState<VoiceInputStatus>("idle");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -54,6 +57,7 @@ export function useAgentVoiceInput({
   const sessionIdRef = useRef<string | null>(sessionId);
   const onTranscriptRef = useRef(onTranscript);
   const onErrorRef = useRef(onError);
+  const onRecordingStartRef = useRef(onRecordingStart);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -68,6 +72,7 @@ export function useAgentVoiceInput({
   sessionIdRef.current = sessionId;
   onTranscriptRef.current = onTranscript;
   onErrorRef.current = onError;
+  onRecordingStartRef.current = onRecordingStart;
   sttStatusRef.current = sttStatus;
 
   const setVoiceStatus = useCallback((next: VoiceInputStatus) => {
@@ -155,6 +160,9 @@ export function useAgentVoiceInput({
     }
 
     const generation = ++generationRef.current;
+    // Stop read-aloud before opening the mic: speaker output would otherwise
+    // be captured by the recording.
+    onRecordingStartRef.current?.();
     setVoiceStatus("requesting");
 
     let stream: MediaStream;

@@ -20,6 +20,8 @@ export type QueuedAgentMessageStatus = QueuedMessageStatus;
 export interface QueuedAgentMessage extends QueuedMessageBase {
   attachments: AgentMessageAttachment[];
   context_refs: AgentContextRef[];
+  /** The message came from a voice transcription (used for auto read-aloud). */
+  voice_origin: boolean;
 }
 
 export function buildAgentSendQueueKey(sessionId: string): string {
@@ -56,6 +58,8 @@ function normalizeItem(value: unknown): QueuedAgentMessage | null {
     ...base,
     attachments: item.attachments.map((att) => ({ ...att })),
     context_refs: normalizeContextRefs(item.context_refs),
+    // Added after v1 shipped: absent means "typed", so old queues stay valid.
+    voice_origin: item.voice_origin === true,
   };
 }
 
@@ -89,6 +93,7 @@ export interface CreateQueuedMessageInput {
   attachments?: AgentMessageAttachment[];
   slash_invocation?: SlashInvocation | null;
   context_refs?: AgentContextRef[];
+  voice_origin?: boolean;
 }
 
 export function createQueuedMessage(input: CreateQueuedMessageInput): QueuedAgentMessage {
@@ -98,6 +103,7 @@ export function createQueuedMessage(input: CreateQueuedMessageInput): QueuedAgen
     attachments: input.attachments ? input.attachments.map((att) => ({ ...att })) : [],
     slash_invocation: input.slash_invocation ?? null,
     context_refs: input.context_refs ? normalizeContextRefs(input.context_refs) : [],
+    voice_origin: input.voice_origin === true,
     idempotency_key: newId("idem"),
     created_at: new Date().toISOString(),
     status: "pending",

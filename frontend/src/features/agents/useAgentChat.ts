@@ -66,6 +66,8 @@ interface AgentSendSnapshot {
   contextRefDrafts: PendingContextRef[];
   slashInvocation: SlashInvocation | null;
   idempotencyKey: string;
+  /** Started from a voice transcription (drives auto read-aloud). */
+  voiceOrigin: boolean;
 }
 
 interface SendRunOptions {
@@ -117,6 +119,16 @@ interface UseAgentChatOptions {
   imageInputRef: MutableRefObject<HTMLInputElement | null>;
   /** false のとき画像・参照の下書きを storage へ保存・復元しない（一時会話用）。 */
   persistDrafts?: boolean;
+  /**
+   * A run finished with an assistant message. The page decides whether to start
+   * read-aloud (auto-speak); this hook only reports what finished and how it
+   * was sent.
+   */
+  onAssistantDone?: (info: {
+    sessionId: string;
+    messageId: string;
+    voiceOrigin: boolean;
+  }) => void;
 }
 
 /** チャット送信・SSE購読・添付画像・ストリーミング表示状態を管理する。 */
@@ -140,6 +152,7 @@ export function useAgentChat({
   removePromptDraftFor,
   imageInputRef,
   persistDrafts = true,
+  onAssistantDone,
 }: UseAgentChatOptions) {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState("");
@@ -178,6 +191,7 @@ export function useAgentChat({
   const selectedSkillRef = useRef<SlashInvocation | null>(selectedSkill);
   const loadSessionDetailRef = useRef(loadSessionDetail);
   const onChatErrorRef = useRef(onChatError);
+  const onAssistantDoneRef = useRef(onAssistantDone);
   const updateQueueRef = useRef<
     (
       sessionId: string,
@@ -197,6 +211,7 @@ export function useAgentChat({
   selectedSkillRef.current = selectedSkill;
   loadSessionDetailRef.current = loadSessionDetail;
   onChatErrorRef.current = onChatError;
+  onAssistantDoneRef.current = onAssistantDone;
 
   // Reconnectable run subscription state (docs/run-sse).
   // AbortController here aborts only the subscription; it never cancels the run.
@@ -368,6 +383,8 @@ export function useAgentChat({
         finalizeSendSuccess: () => void;
         restoreSendText: () => void;
         removeTempMessage?: () => void;
+        /** The run was started from a voice transcription. */
+        voiceOrigin?: boolean;
       },
     ) => {
       if (!ctx.isCurrentStream()) return;
@@ -394,6 +411,7 @@ export function useAgentChat({
         hitl_run_ids?: string[];
         session_title?: string;
         error_message?: string;
+        message?: { message_id?: unknown };
       };
       const type = String(data.type ?? "");
       if (type === "thinking") {
@@ -531,6 +549,15 @@ export function useAgentChat({
         if (selectedAgentId) void loadSessions(selectedAgentId);
         const hitlIds = Array.isArray(data.hitl_run_ids) ? (data.hitl_run_ids as string[]) : [];
         if (hitlIds.length > 0) setHitlLinks(hitlIds);
+        const doneMessageId =
+          typeof data.message?.message_id === "string" ? data.message.message_id : "";
+        if (doneMessageId) {
+          onAssistantDoneRef.current?.({
+            sessionId: ctx.streamSessionId,
+            messageId: doneMessageId,
+            voiceOrigin: ctx.voiceOrigin === true,
+          });
+        }
       } else if (type === "error") {
         queueBlockedRef.current = false;
         clearQueueRetry();
@@ -573,6 +600,7 @@ export function useAgentChat({
         finalizeSendSuccess: () => void;
         restoreSendText: () => void;
         removeTempMessage?: () => void;
+        voiceOrigin?: boolean;
       },
     ) => {
       lastAppliedEventIdRef.current = fromEventId;
@@ -590,6 +618,7 @@ export function useAgentChat({
               finalizeSendSuccess: ctx.finalizeSendSuccess,
               restoreSendText: ctx.restoreSendText,
               removeTempMessage: ctx.removeTempMessage,
+              voiceOrigin: ctx.voiceOrigin,
             }),
         });
       } catch (err: unknown) {
@@ -732,6 +761,7 @@ export function useAgentChat({
         finalizeSendSuccess,
         restoreSendText,
         removeTempMessage,
+        voiceOrigin: snapshot.voiceOrigin,
       });
       if (isCurrentStream()) {
         // subscribeRunEvents returns after terminal or waiting_user pause.
@@ -791,6 +821,7 @@ export function useAgentChat({
           contextRefDrafts: [],
           slashInvocation: head.slash_invocation,
           idempotencyKey: head.idempotency_key,
+          voiceOrigin: head.voice_origin === true,
         },
         mode: "queue",
         onAccepted: () => {
@@ -844,6 +875,7 @@ export function useAgentChat({
         attachments: snapshot.attachments,
         slash_invocation: snapshot.slashInvocation,
         context_refs: snapshot.contextRefs,
+        voice_origin: snapshot.voiceOrigin,
       });
       const queued = updateQueueRef.current(sessionId, (items) =>
         enqueueAgentMessage(items, item),
@@ -891,6 +923,7 @@ export function useAgentChat({
       contextRefDrafts: pendingContextRefs.map((ref) => ({ ...ref })),
       slashInvocation: selectedSkill,
       idempotencyKey: generateIdempotencyKey(),
+      voiceOrigin: false,
     };
 
     await dispatchSnapshot(sessionId, snapshot);
@@ -925,6 +958,7 @@ export function useAgentChat({
       contextRefDrafts: contextRefs.map((ref) => ({ ...ref })),
       slashInvocation: selectedSkillRef.current,
       idempotencyKey: generateIdempotencyKey(),
+      voiceOrigin: true,
     };
 
     await dispatchSnapshot(sessionId, snapshot);
@@ -1150,6 +1184,7 @@ export function useAgentChat({
               isCurrentStream: isCurrent,
               finalizeSendSuccess: () => {},
               restoreSendText: () => {},
+              voiceOrigin: false,
             }),
         });
       } catch {

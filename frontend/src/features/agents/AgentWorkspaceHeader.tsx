@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { Check, ChevronRight, Link2, Settings, TimerOff } from "lucide-react";
+import { Check, ChevronRight, Link2, Settings, TimerOff, Volume2, VolumeX } from "lucide-react";
 import type { Agent } from "../../api/types";
 
 interface AgentWorkspaceHeaderProps {
@@ -13,6 +13,11 @@ interface AgentWorkspaceHeaderProps {
   shortcutUrlCopied: boolean;
   isEphemeralSession: boolean;
   onEndEphemeralSession: () => void;
+  /** 選択中セッションで、応答完了後に自動で読み上げるか。 */
+  autoSpeakEnabled: boolean;
+  /** セッション未選択時はトグルを無効にする。 */
+  autoSpeakAvailable: boolean;
+  onToggleAutoSpeak: () => void;
 }
 
 /** 作業中エージェントのヘッダー（名称・プロンプト・設定編集）。 */
@@ -27,6 +32,9 @@ export function AgentWorkspaceHeader({
   shortcutUrlCopied,
   isEphemeralSession,
   onEndEphemeralSession,
+  autoSpeakEnabled,
+  autoSpeakAvailable,
+  onToggleAutoSpeak,
 }: AgentWorkspaceHeaderProps) {
   return (
     <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
@@ -69,6 +77,23 @@ export function AgentWorkspaceHeader({
         </div>
       </div>
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onToggleAutoSpeak}
+          disabled={!autoSpeakAvailable}
+          aria-pressed={autoSpeakEnabled}
+          aria-label="応答を自動で読み上げる"
+          title="この会話の応答を、完了した時点で自動的に読み上げます"
+          data-testid="auto-speak-toggle"
+          className={`inline-flex h-8 items-center gap-1 rounded border px-2 text-xs ${
+            autoSpeakEnabled
+              ? "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
+              : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          } ${autoSpeakAvailable ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}
+        >
+          {autoSpeakEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+          <span className="hidden sm:inline">自動読み上げ</span>
+        </button>
         {isEphemeralSession ? (
           <button
             type="button"

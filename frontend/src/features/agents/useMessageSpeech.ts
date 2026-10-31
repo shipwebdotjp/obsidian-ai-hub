@@ -19,6 +19,10 @@ export function useMessageSpeech() {
     messageSpeechController.toggle(sessionId, messageId);
   }, []);
 
+  const playIfIdle = useCallback((sessionId: string, messageId: string) => {
+    messageSpeechController.playIfIdle(sessionId, messageId);
+  }, []);
+
   const stop = useCallback(() => {
     messageSpeechController.stop();
   }, []);
@@ -31,5 +35,5 @@ export function useMessageSpeech() {
     messageSpeechController.setRate(cyclePlaybackRate(state.rate));
   }, [state.rate]);
 
-  return { state, toggle, stop, setRate, cycleRate };
+  return { state, toggle, playIfIdle, stop, setRate, cycleRate };
 }
