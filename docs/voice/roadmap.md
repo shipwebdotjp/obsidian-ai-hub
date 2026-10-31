@@ -202,7 +202,8 @@ P3の実装前に、iPhone Safari で **ManagedMediaSource に `audio/mpeg` を�
 
 1. iPhone の Safari で `https://<host>/tts-probe.html` を開く（先にアプリへログインしてトークンを保存）。
    session は最後に開いた会話が入る。必要なら `?session=asess_...&message=amsg_...` で指定する。
-2. **自動再生（ジェスチャーなし）** を、他のボタンを押す前のまっさらな状態で試す。
+2. **自動再生（ジェスチャーなし）** は `?autoplay=1` を付けて**まっさらな状態で開く**
+   （ページ内のボタンを押すとジェスチャー扱いになり、結果が甘くなる）。
 3. **Managed MSE（一括追記）** と **Managed MSE（再生中の追記）** を試す。`Blob（現行）` は比較用。
 4. 各結果の PASS/FAIL と `events` / `buffered` / `currentTime` / `playbackRate` / `preservesPitch` を
    「結果をコピー」で共有する。

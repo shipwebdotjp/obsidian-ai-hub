@@ -575,6 +575,33 @@
       sessionInput.value = new URLSearchParams(location.search).get("session") || lastSessionId();
       resetAudioButtons(false);
       logLine({ event: "environment", ...environment() });
+
+      // Autoplay policy probe: fetch and play without any user gesture. Open
+      // this page with ?autoplay=1 on a fresh load; do not tap anything first.
+      (async () => {
+        if (new URLSearchParams(location.search).get("autoplay") !== "1") return;
+        try {
+          const { sessionId, messageId, bytes } = await fetchAudio();
+          sessionInput.value = sessionId;
+          resetAudioButtons(true);
+          logLine({
+            event: "audio",
+            sessionId,
+            messageId,
+            bytes: bytes.length,
+            cache: state.cache,
+          });
+          logLine(await runAutoplay());
+          setStatus("自動再生テスト完了（結果をコピー）");
+        } catch (error) {
+          logLine({
+            event: "autoplay",
+            pass: false,
+            error: `${error.name || "Error"}: ${error.message}`,
+          });
+          setStatus("自動再生テスト失敗（結果をコピー）");
+        }
+      })();
     </script>
   </body>
 </html>
