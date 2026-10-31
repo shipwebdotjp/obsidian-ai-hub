@@ -27,6 +27,13 @@ vi.mock("../../../api/client", () => ({
   startAgentRun: vi.fn(),
   cancelAgentRun: vi.fn(),
   subscribeAgentRunEvents: vi.fn(),
+  getSttStatus: vi.fn().mockResolvedValue({
+    enabled: false,
+    provider: "local_whisper",
+    max_upload_bytes: 26214400,
+    max_duration_seconds: 300,
+  }),
+  transcribeAudio: vi.fn(),
   listVaults: vi.fn().mockResolvedValue({
     items: [{ vault_id: "main", display_name: "Personal", is_primary: true }],
     total: 1,

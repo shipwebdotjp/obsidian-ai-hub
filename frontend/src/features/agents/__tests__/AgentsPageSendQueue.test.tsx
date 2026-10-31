@@ -25,6 +25,13 @@ vi.mock("../../../api/client", () => ({
   startAgentRun: vi.fn(),
   cancelAgentRun: vi.fn(),
   subscribeAgentRunEvents: vi.fn(),
+  getSttStatus: vi.fn().mockResolvedValue({
+    enabled: false,
+    provider: "local_whisper",
+    max_upload_bytes: 26214400,
+    max_duration_seconds: 300,
+  }),
+  transcribeAudio: vi.fn(),
   getHitlRun: vi.fn(),
   submitHitlAnswer: vi.fn(),
   cancelHitlRun: vi.fn(),

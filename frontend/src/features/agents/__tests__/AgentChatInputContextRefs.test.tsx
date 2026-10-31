@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState, type ComponentProps } from "react";
 import { describe, it, expect, vi } from "vitest";
 import { AgentChatInput } from "../AgentChatInput";
+import { makeVoiceControls } from "./voiceControls";
 
 type ChatInputProps = ComponentProps<typeof AgentChatInput>;
 
@@ -46,6 +47,7 @@ function baseProps(overrides: Partial<ChatInputProps> = {}): ChatInputProps {
     onFilesSelected: () => {},
     onSend: () => {},
     onCancelRun: () => {},
+    voice: makeVoiceControls(),
     onDismissPalette: () => {},
     onPaste: () => {},
     onFormDragOver: () => {},

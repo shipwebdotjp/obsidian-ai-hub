@@ -43,6 +43,7 @@ import {
   MAX_AGENT_CONTEXT_REFS,
   MAX_AGENT_IMAGES,
   MAX_AGENT_IMAGE_BYTES,
+  combineTranscriptWithDraft,
   matchesLiveToolCall,
   toAgentContextRef,
   type PendingAttachment,
@@ -174,6 +175,7 @@ export function useAgentChat({
   const inputTextRef = useRef(inputText);
   const pendingAttachmentsRef = useRef<PendingAttachment[]>(pendingAttachments);
   const pendingContextRefsRef = useRef<PendingContextRef[]>(pendingContextRefs);
+  const selectedSkillRef = useRef<SlashInvocation | null>(selectedSkill);
   const loadSessionDetailRef = useRef(loadSessionDetail);
   const onChatErrorRef = useRef(onChatError);
   const updateQueueRef = useRef<
@@ -192,6 +194,7 @@ export function useAgentChat({
   inputTextRef.current = inputText;
   pendingAttachmentsRef.current = pendingAttachments;
   pendingContextRefsRef.current = pendingContextRefs;
+  selectedSkillRef.current = selectedSkill;
   loadSessionDetailRef.current = loadSessionDetail;
   onChatErrorRef.current = onChatError;
 
@@ -622,6 +625,12 @@ export function useAgentChat({
       setVaultPickerOpen(false);
       setSelectedSkill(null);
       if (imageInputRef.current) imageInputRef.current.value = "";
+      // Refs only catch up on the next render. A failure that settles before
+      // that render must still see the composer as empty so it restores the
+      // snapshot instead of leaving the box blank.
+      inputTextRef.current = "";
+      pendingAttachmentsRef.current = [];
+      pendingContextRefsRef.current = [];
     }
     onChatError(null);
     setHitlLinks([]);
@@ -820,31 +829,10 @@ export function useAgentChat({
   }, [clearQueueRetry]);
   flushQueueRef.current = flushQueue;
 
-  const submitMessageViaRun = async () => {
-    if (!selectedSessionId) return;
-    if (
-      !inputText.trim() &&
-      pendingAttachments.length === 0 &&
-      pendingContextRefs.length === 0 &&
-      !selectedSkill
-    )
-      return;
-    const sessionId = selectedSessionId;
-    const snapshot: AgentSendSnapshot = {
-      content: inputText.trim(),
-      rawText: inputText,
-      attachments: pendingAttachments.map<AgentMessageAttachment>((att) => ({
-        name: att.name,
-        mime_type: att.mime_type,
-        data: att.data,
-      })),
-      attachmentDrafts: pendingAttachments.map((att) => ({ ...att })),
-      contextRefs: pendingContextRefs.map(toAgentContextRef),
-      contextRefDrafts: pendingContextRefs.map((ref) => ({ ...ref })),
-      slashInvocation: selectedSkill,
-      idempotencyKey: generateIdempotencyKey(),
-    };
-
+  const dispatchSnapshot = async (
+    sessionId: string,
+    snapshot: AgentSendSnapshot,
+  ): Promise<void> => {
     const busy =
       isStreamingRef.current ||
       activeWaitingRunRef.current !== null ||
@@ -878,6 +866,68 @@ export function useAgentChat({
       return;
     }
     await sendRunRef.current({ sessionId, snapshot, mode: "composer" });
+  };
+
+  const submitMessageViaRun = async () => {
+    if (!selectedSessionId) return;
+    if (
+      !inputText.trim() &&
+      pendingAttachments.length === 0 &&
+      pendingContextRefs.length === 0 &&
+      !selectedSkill
+    )
+      return;
+    const sessionId = selectedSessionId;
+    const snapshot: AgentSendSnapshot = {
+      content: inputText.trim(),
+      rawText: inputText,
+      attachments: pendingAttachments.map<AgentMessageAttachment>((att) => ({
+        name: att.name,
+        mime_type: att.mime_type,
+        data: att.data,
+      })),
+      attachmentDrafts: pendingAttachments.map((att) => ({ ...att })),
+      contextRefs: pendingContextRefs.map(toAgentContextRef),
+      contextRefDrafts: pendingContextRefs.map((ref) => ({ ...ref })),
+      slashInvocation: selectedSkill,
+      idempotencyKey: generateIdempotencyKey(),
+    };
+
+    await dispatchSnapshot(sessionId, snapshot);
+  };
+
+  /**
+   * 音声の文字起こしを、その時点の下書き・添付・参照・スキルと一緒に直接送信する。
+   * `recordingSessionId` は録音を開始したセッション。切り替え後は送信しない。
+   * 失敗すると送信されず、composer の内容も変更されない。
+   */
+  const submitVoiceTranscript = async (
+    transcript: string,
+    recordingSessionId: string,
+  ): Promise<void> => {
+    const sessionId = recordingSessionId;
+    if (!sessionId || selectedSessionIdRef.current !== sessionId) return;
+    const combined = combineTranscriptWithDraft(inputTextRef.current, transcript);
+    if (!combined) return;
+
+    const attachments = pendingAttachmentsRef.current;
+    const contextRefs = pendingContextRefsRef.current;
+    const snapshot: AgentSendSnapshot = {
+      content: combined,
+      rawText: combined,
+      attachments: attachments.map<AgentMessageAttachment>((att) => ({
+        name: att.name,
+        mime_type: att.mime_type,
+        data: att.data,
+      })),
+      attachmentDrafts: attachments.map((att) => ({ ...att })),
+      contextRefs: contextRefs.map(toAgentContextRef),
+      contextRefDrafts: contextRefs.map((ref) => ({ ...ref })),
+      slashInvocation: selectedSkillRef.current,
+      idempotencyKey: generateIdempotencyKey(),
+    };
+
+    await dispatchSnapshot(sessionId, snapshot);
   };
 
   const handleRemoveQueuedMessage = useCallback((queueId: string) => {
@@ -1150,6 +1200,7 @@ export function useAgentChat({
     abortSubscriptionAndReset,
     handleRunEnvelope,
     submitMessageViaRun,
+    submitVoiceTranscript,
     handleRemoveQueuedMessage,
     handleRetryQueuedMessage,
     handleCancelAgentRun,

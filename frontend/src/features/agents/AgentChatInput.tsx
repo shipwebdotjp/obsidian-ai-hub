@@ -1,5 +1,15 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
-import { FileText, FolderSearch, Image as ImageIcon, Plus, SendHorizontal, X } from "lucide-react";
+import {
+  FileText,
+  FolderSearch,
+  Image as ImageIcon,
+  Loader2,
+  Mic,
+  Plus,
+  SendHorizontal,
+  Square,
+  X,
+} from "lucide-react";
 import type {
   Agent,
   AgentPromptTemplate,
@@ -13,6 +23,7 @@ import {
   useChatSendMode,
 } from "../settings/chatSendMode";
 import { AgentVaultFilePicker } from "./AgentVaultFilePicker";
+import type { AgentVoiceInputControls, VoiceInputStatus } from "./useAgentVoiceInput";
 import {
   MAX_AGENT_CONTEXT_REFS,
   MAX_AGENT_IMAGES,
@@ -60,6 +71,7 @@ interface AgentChatInputProps {
   onFilesSelected: (files: FileList | File[] | null) => void;
   onSend: () => void;
   onCancelRun: () => void;
+  voice: AgentVoiceInputControls;
   onDismissPalette: () => void;
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
   onFormDragOver: (e: React.DragEvent<HTMLFormElement>) => void;
@@ -67,6 +79,33 @@ interface AgentChatInputProps {
   onFormDrop: (e: React.DragEvent<HTMLFormElement>) => void;
   shouldAutoFocus?: boolean;
   onAutoFocusComplete?: () => void;
+}
+
+function formatRecordingClock(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function renderVoiceIcon(status: VoiceInputStatus) {
+  if (status === "requesting" || status === "transcribing") {
+    return <Loader2 className="h-4 w-4 animate-spin" />;
+  }
+  if (status === "recording") return <Square className="h-3.5 w-3.5" />;
+  return <Mic className="h-4 w-4" />;
+}
+
+function voiceButtonLabel(status: VoiceInputStatus): string {
+  if (status === "recording") return "録音を停止して送信";
+  if (status === "transcribing") return "文字起こしを中止";
+  if (status === "requesting") return "録音の開始を中止";
+  return "音声入力";
+}
+
+function voiceButtonTitle(status: VoiceInputStatus): string {
+  if (status === "recording") return "停止して送信";
+  if (status === "transcribing") return "中止";
+  if (status === "requesting") return "中止";
+  return "録音してそのまま送信";
 }
 
 /** チャット入力フッター（添付・スキルチップ・パレット・送信操作）。 */
@@ -109,6 +148,7 @@ export function AgentChatInput({
   onFilesSelected,
   onSend,
   onCancelRun,
+  voice,
   onDismissPalette,
   onPaste,
   onFormDragOver,
@@ -144,6 +184,7 @@ export function AgentChatInput({
 
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault();
+    if (voice.isBusy) return;
     void onSend();
   };
 
@@ -179,7 +220,7 @@ export function AgentChatInput({
         !isMobileSendButtonOnly()
       ) {
         e.preventDefault();
-        void onSend();
+        if (!voice.isBusy) void onSend();
         return;
       }
       if (e.key === "Enter" && !e.shiftKey) {
@@ -217,7 +258,7 @@ export function AgentChatInput({
 
     if (shouldSendOnEnter(e, chatSendMode)) {
       e.preventDefault();
-      void onSend();
+      if (!voice.isBusy) void onSend();
     }
   };
 
@@ -437,7 +478,7 @@ export function AgentChatInput({
       )}
       {/* Row 2: tools + model + send */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <div ref={plusMenuRef} className="relative">
             <button
               type="button"
@@ -541,39 +582,84 @@ export function AgentChatInput({
             </span>
           )}
         </div>
-        {queuedCount > 0 && (
-          <span
-            className="text-[11px] text-slate-500"
-            data-testid="agent-queued-count"
-          >
-            待機 {queuedCount}件
-          </span>
-        )}
-        {isStreaming && (
+        {/* 送信まわりは右端に寄せ、マイクは送信ボタンの左隣に置く。 */}
+        <div className="flex shrink-0 items-center gap-2">
+          {queuedCount > 0 && (
+            <span
+              className="text-[11px] text-slate-500"
+              data-testid="agent-queued-count"
+            >
+              待機 {queuedCount}件
+            </span>
+          )}
+          {isStreaming && (
+            <button
+              type="button"
+              onClick={onCancelRun}
+              className="inline-flex h-8 items-center rounded-lg bg-rose-600 px-3 text-xs font-medium text-white hover:bg-rose-700 cursor-pointer"
+              aria-label="実行をキャンセル"
+            >
+              キャンセル
+            </button>
+          )}
+          {voice.available && voice.status === "recording" && (
+            <>
+              <span
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 tabular-nums"
+                data-testid="agent-voice-elapsed"
+              >
+                <span className="h-2 w-2 animate-pulse rounded-full bg-rose-600" />
+                {formatRecordingClock(voice.elapsedSeconds)} /{" "}
+                {formatRecordingClock(voice.maxDurationSeconds)}
+              </span>
+              <button
+                type="button"
+                onClick={voice.discard}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                aria-label="録音を破棄"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </>
+          )}
+          {voice.available && (
+            <button
+              type="button"
+              onClick={() => {
+                if (voice.status === "idle") void voice.start();
+                else if (voice.status === "recording") voice.stop();
+                else voice.discard();
+              }}
+              disabled={!selectedSessionId}
+              data-testid="agent-voice-button"
+              aria-label={voiceButtonLabel(voice.status)}
+              title={voiceButtonTitle(voice.status)}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                voice.status === "recording"
+                  ? "bg-rose-600 text-white hover:bg-rose-700"
+                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {renderVoiceIcon(voice.status)}
+            </button>
+          )}
           <button
-            type="button"
-            onClick={onCancelRun}
-            className="inline-flex h-8 items-center rounded-lg bg-rose-600 px-3 text-xs font-medium text-white hover:bg-rose-700 cursor-pointer"
-            aria-label="実行をキャンセル"
+            type="submit"
+            disabled={
+              voice.isBusy ||
+              attachmentReadsPending > 0 ||
+              (!inputText.trim() &&
+                pendingAttachments.length === 0 &&
+                pendingContextRefs.length === 0 &&
+                !selectedSkill) ||
+              !selectedSessionId
+            }
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            aria-label="送信"
           >
-            キャンセル
+            <SendHorizontal className="h-4 w-4" />
           </button>
-        )}
-        <button
-          type="submit"
-          disabled={
-            attachmentReadsPending > 0 ||
-            (!inputText.trim() &&
-              pendingAttachments.length === 0 &&
-              pendingContextRefs.length === 0 &&
-              !selectedSkill) ||
-            !selectedSessionId
-          }
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-          aria-label="送信"
-        >
-          <SendHorizontal className="h-4 w-4" />
-        </button>
+        </div>
       </div>
     </form>
   );

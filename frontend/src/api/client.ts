@@ -73,6 +73,7 @@ import type {
   WorkflowValidationResponse,
   TextTemplatePreviewResponse,
   DesignerComposeResponse,
+  SttStatus,
 } from "./types";
 
 const TOKEN_KEY = "obsidian-ai-hub:api-token";
@@ -216,6 +217,39 @@ export function openMessageSpeech(
       signal,
       headers: { Accept: "audio/mpeg" },
     },
+  );
+}
+
+/** Non-secret voice-input limits; the composer hides the mic when disabled. */
+export function getSttStatus(): Promise<SttStatus> {
+  return request<SttStatus>("/api/v1/stt/status");
+}
+
+/** 録音 Blob の MIME から、サーバーが受け付ける拡張子を決める。 */
+function audioExtensionFor(mimeType: string): string {
+  const type = mimeType.toLowerCase();
+  if (!type) {
+    throw new Error("録音形式を取得できませんでした。対応ブラウザで録音し直してください。");
+  }
+  if (type.includes("mp4")) return "m4a";
+  if (type.includes("webm")) return "webm";
+  if (type.includes("mpeg")) return "mp3";
+  if (type.includes("wav")) return "wav";
+  throw new Error("この音声形式には対応していません。");
+}
+
+/** Transcribe one recording. The server keeps no audio and no transcript. */
+export function transcribeAudio(
+  sessionId: string,
+  blob: Blob,
+  signal?: AbortSignal,
+): Promise<{ text: string }> {
+  const extension = audioExtensionFor(blob.type);
+  const form = new FormData();
+  form.append("audio", blob, `recording.${extension}`);
+  return request<{ text: string }>(
+    `/api/v1/agent-sessions/${encodeURIComponent(sessionId)}/audio-transcriptions`,
+    { method: "POST", body: form, signal },
   );
 }
 

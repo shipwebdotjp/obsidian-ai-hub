@@ -53,6 +53,22 @@ export function contextRefKey(ref: PendingContextRef): string {
   return `${ref.vault_id ?? "main"}:${ref.path}`;
 }
 
+/**
+ * 音声文字起こしを composer の下書きへ結合する。
+ * 下書きが空なら文字起こしだけ、どちらかが空なら他方をそのまま返す。
+ * 前後の空白は1メッセージとして整えるため落とす（内部の改行・字下げは保つ）。
+ */
+export function combineTranscriptWithDraft(
+  draft: string,
+  transcript: string,
+): string {
+  const existing = draft.trim();
+  const spoken = transcript.trim();
+  if (!existing) return spoken;
+  if (!spoken) return existing;
+  return `${existing}\n${spoken}`;
+}
+
 // keep in sync with runtime.py _LIVE_RESULT_MAX_CHARS (DB is 20000)
 export const LIVE_RESULT_MAX_CHARS = 2000;
 

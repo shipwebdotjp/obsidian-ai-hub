@@ -283,3 +283,25 @@ tts:
   # base_url: http://127.0.0.1:8080/v1
   # model: kokoro
   # voice: jf_alpha
+
+# Composer voice input (see docs/stt/specification.md)
+# Default (and the meaning of a missing `provider`): local Whisper inside the
+# Web server. The recording is transcribed and deleted; it is never stored.
+stt:
+  enabled: true
+  provider: local_whisper    # local_whisper | openai_compatible
+  model: medium
+  language: ja
+  local_device: mps          # mps | cpu
+  idle_unload_seconds: 900
+  max_upload_bytes: 26214400
+  max_duration_seconds: 300
+  request_timeout_seconds: 300
+
+  # --- OpenAI-compatible remote provider ---------------------------------
+  # HTTPS is required for non-loopback endpoints. Selecting this provider sends
+  # the recording to that endpoint. Put the key in .env only:
+  #   STT_API_KEY=...
+  # provider: openai_compatible
+  # base_url: https://stt.example.com/v1   # include /v1; /audio/transcriptions is appended
+  # model: whisper-1

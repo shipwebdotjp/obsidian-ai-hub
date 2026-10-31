@@ -1527,3 +1527,10 @@ export interface WebPushSubscriptionMetadata {
   created_at: string;
   updated_at: string;
 }
+
+export interface SttStatus {
+  enabled: boolean;
+  provider: string;
+  max_upload_bytes: number;
+  max_duration_seconds: number;
+}

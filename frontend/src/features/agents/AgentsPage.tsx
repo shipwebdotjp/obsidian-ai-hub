@@ -13,6 +13,7 @@ import { useAgentSessions } from "./useAgentSessions";
 import SplitHandle from "../../components/SplitHandle";
 import { usePaneResize } from "../../hooks/usePaneResize";
 import { useAgentChat } from "./useAgentChat";
+import { useAgentVoiceInput } from "./useAgentVoiceInput";
 import { useAgentTemplates } from "./useAgentTemplates";
 import { useAgentsUiState } from "./useAgentsUiState";
 import { agentNewChatPath } from "../../constants/routes";
@@ -177,6 +178,13 @@ export default function AgentsPage() {
     removePromptDraftFor,
     imageInputRef,
     persistDrafts: !sessions.isEphemeralSession,
+  });
+
+  // 録音停止で即送信する。失敗しても composer の内容は変更されない。
+  const voice = useAgentVoiceInput({
+    sessionId: sessions.selectedSessionId,
+    onTranscript: chat.submitVoiceTranscript,
+    onError: setChatError,
   });
 
   const templates = useAgentTemplates({
@@ -541,6 +549,7 @@ export default function AgentsPage() {
               onFilesSelected={chat.handleFilesSelected}
               onSend={chat.submitMessageViaRun}
               onCancelRun={() => void chat.handleCancelAgentRun()}
+              voice={voice}
               onDismissPalette={() => templates.setIsCommandPaletteDismissed(true)}
               onPaste={chat.handleInputPaste}
               onFormDragOver={chat.handleFormDragOver}

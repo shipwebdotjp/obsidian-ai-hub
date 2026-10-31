@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import NewAgentChatPage from "../NewAgentChatPage";
 import { AgentChatInput } from "../AgentChatInput";
+import { makeVoiceControls } from "./voiceControls";
 import { AgentWorkspaceHeader } from "../AgentWorkspaceHeader";
 import { agentNewChatPath } from "../../../constants/routes";
 import type { ComponentProps } from "react";
@@ -314,6 +315,7 @@ function baseChatProps(overrides: Partial<ChatInputProps> = {}): ChatInputProps 
     onFilesSelected: () => {},
     onSend: () => {},
     onCancelRun: () => {},
+    voice: makeVoiceControls(),
     onDismissPalette: () => {},
     onPaste: () => {},
     onFormDragOver: () => {},

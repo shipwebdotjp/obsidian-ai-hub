@@ -100,6 +100,55 @@ tts:
 非 loopback の HTTP や、`https://user:pass@host/...` のような資格情報入りの URL は
 読み上げ時に拒否されます（設定不正として 503）。
 
+### 音声入力（任意）
+
+エージェント会話の入力欄マイクは、この設定で動きます
+（[AIエージェント](../features/agents.md#音声で入力して送信する)）。
+環境変数 `STT_ENABLED`、`STT_PROVIDER`、`STT_MODEL`、`STT_LANGUAGE`、
+`STT_LOCAL_DEVICE`、`STT_IDLE_UNLOAD_SECONDS`、`STT_MAX_UPLOAD_BYTES`、
+`STT_MAX_DURATION_SECONDS`、`STT_REQUEST_TIMEOUT_SECONDS`、`STT_BASE_URL` は
+YAML より優先されます。`STT_API_KEY` だけは YAML に書かず、`.env` に置きます。
+
+既定（`provider` がない場合も同じ）は Web サーバープロセス内のローカル Whisper です。
+録音は文字起こし後に削除され、保存されません。
+
+```yaml
+stt:
+  enabled: true
+  provider: local_whisper    # local_whisper | openai_compatible
+  model: medium
+  language: ja
+  local_device: mps          # mps | cpu
+  idle_unload_seconds: 900   # 未使用で解放するまで
+  max_upload_bytes: 26214400 # 25 MiB
+  max_duration_seconds: 300  # 5分
+  request_timeout_seconds: 300
+```
+
+- 初回の録音時にモデルを読み込みます。しばらく使わないとメモリから解放されます。
+- `local_device: mps` で失敗した場合、CPU へ自動で切り替えずエラーになります。
+  必要なら `local_device: cpu` を明示してください。
+- 検証には `ffprobe`（ffmpeg）が必要です。無い場合は 503 になります。
+
+**リモートの OpenAI 互換プロバイダ**（HTTPS 必須。録音が接続先へ送られます）:
+
+```yaml
+stt:
+  enabled: true
+  provider: openai_compatible
+  base_url: https://stt.example.com/v1   # /v1 まで。アプリが /audio/transcriptions を付ける
+  model: whisper-1
+  language: ja
+```
+
+```bash
+# .env
+STT_API_KEY=...
+```
+
+非 loopback の HTTP、リダイレクト、資格情報入りの URL は拒否されます。リモートを
+選んだ場合だけ音声が外部へ送られ、ローカルの Whisper へは自動で切り替わりません。
+
 ## `config/config.yml` の構成
 
 `config/config.example.yml` に定義されている主なトップレベルキー:
@@ -182,10 +231,21 @@ tts:
   kokoro_voice: jf_alpha                  # 日本語 voice pack
   cache_dir: /Users/you/.config/obsidian-ai-hub/tts-cache
   cache_max_bytes: 1073741824             # 1 GiB、古い順に削除
+
+stt:
+  enabled: true
+  provider: local_whisper                 # local_whisper | openai_compatible
+  model: medium
+  language: ja
+  local_device: mps                       # mps | cpu
+  idle_unload_seconds: 900
+  max_upload_bytes: 26214400              # 25 MiB
+  max_duration_seconds: 300               # 5分
+  request_timeout_seconds: 300
 ```
 
 OpenAI 互換プロバイダの設定例は
-[読み上げ（任意）](#読み上げ任意)を参照してください。
+[読み上げ（任意）](#読み上げ任意) と [音声入力（任意）](#音声入力任意) を参照してください。
 
 日次・週次・月次の構造化要約には長期記憶を注入しません。既存の `memory.purposes.summarize-day` / `summarize-week` / `summarize-month` の設定は要約生成では参照されないため、削除できます。
 

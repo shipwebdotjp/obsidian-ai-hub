@@ -1,0 +1,279 @@
+"""Speech-to-text engine: lazy load, idle unload, and the remote contract."""
+
+import sys
+import threading
+import types
+from pathlib import Path
+
+import httpx
+import pytest
+
+from obsidian_ai_hub.stt import engine
+from obsidian_ai_hub.utils import config
+
+
+class FakeModel:
+    def __init__(self, text: str = "こんにちは") -> None:
+        self.text = text
+        self.calls: list[dict] = []
+
+    def transcribe(self, path, language=None, verbose=None):
+        self.calls.append({"path": path, "language": language, "verbose": verbose})
+        return {"text": f"  {self.text}  "}
+
+
+def _install_whisper(monkeypatch, load_model):
+    module = types.ModuleType("whisper")
+    module.load_model = load_model
+    monkeypatch.setitem(sys.modules, "whisper", module)
+
+
+def _local(**overrides) -> engine.LocalWhisperTranscriber:
+    values = {"model_name": "medium", "device": "mps", "language": "ja"}
+    values.update(overrides)
+    return engine.LocalWhisperTranscriber(**values)
+
+
+def test_local_whisper_loads_once_and_reuses(monkeypatch):
+    model = FakeModel()
+    loads: list[tuple] = []
+
+    def load_model(name, device=None):
+        loads.append((name, device))
+        return model
+
+    _install_whisper(monkeypatch, load_model)
+    transcriber = _local()
+
+    assert transcriber.transcribe(Path("a.wav"), "audio/wav") == "こんにちは"
+    assert transcriber.transcribe(Path("b.wav"), "audio/wav") == "こんにちは"
+
+    assert loads == [("medium", "mps")]
+    assert [call["language"] for call in model.calls] == ["ja", "ja"]
+
+
+def test_local_whisper_accepts_cpu_device(monkeypatch):
+    _install_whisper(monkeypatch, lambda name, device=None: FakeModel())
+    transcriber = _local(device="cpu")
+    assert transcriber.transcribe(Path("a.wav"), "audio/wav") == "こんにちは"
+
+
+def test_local_whisper_rejects_unknown_device():
+    with pytest.raises(engine.SttConfigError):
+        _local(device="cuda")
+
+
+def test_mps_failure_is_not_retried_on_cpu(monkeypatch):
+    devices: list[str] = []
+
+    def load_model(name, device=None):
+        devices.append(device)
+        raise RuntimeError("mps backend boom")
+
+    _install_whisper(monkeypatch, load_model)
+    transcriber = _local()
+
+    with pytest.raises(engine.SttEngineError):
+        transcriber.transcribe(Path("a.wav"), "audio/wav")
+
+    assert devices == ["mps"]
+    assert transcriber.loaded is False
+
+
+def test_idle_unload_releases_the_model_after_the_threshold(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(engine.time, "monotonic", lambda: clock[0])
+    _install_whisper(monkeypatch, lambda name, device=None: FakeModel())
+    transcriber = _local()
+
+    transcriber.transcribe(Path("a.wav"), "audio/wav")
+    assert transcriber.loaded is True
+
+    clock[0] += 10
+    assert transcriber.unload_if_idle(900) is False
+    assert transcriber.loaded is True
+
+    clock[0] += 900
+    assert transcriber.unload_if_idle(900) is True
+    assert transcriber.loaded is False
+
+
+
+
+def test_idle_unload_is_disabled_for_non_positive_threshold(monkeypatch):
+    _install_whisper(monkeypatch, lambda name, device=None: FakeModel())
+    transcriber = _local()
+    transcriber.transcribe(Path("a.wav"), "audio/wav")
+    assert transcriber.unload_if_idle(0) is False
+    assert transcriber.loaded is True
+
+
+def test_local_transcriber_is_a_process_singleton(monkeypatch):
+    monkeypatch.setattr(config, "STT_PROVIDER", "local_whisper")
+    engine.reset_local_transcriber()
+    try:
+        assert engine.build_transcriber() is engine.build_transcriber()
+    finally:
+        engine.reset_local_transcriber()
+
+
+def test_unknown_provider_is_rejected(monkeypatch):
+    monkeypatch.setattr(config, "STT_PROVIDER", "bogus")
+    with pytest.raises(engine.SttConfigError):
+        engine.build_transcriber()
+
+
+def test_remote_transcriber_sends_multipart_with_bearer_token(tmp_path):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["content_type"] = request.headers.get("content-type", "")
+        seen["body"] = request.content
+        return httpx.Response(200, json={"text": " こんにちは "})
+
+    audio = tmp_path / "a.webm"
+    audio.write_bytes(b"webm-audio-bytes")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://stt.example.com/v1",
+        model="whisper-1",
+        language="ja",
+        api_key="secret",
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert transcriber.transcribe(audio, "audio/webm") == "こんにちは"
+    assert seen["url"] == "https://stt.example.com/v1/audio/transcriptions"
+    assert seen["auth"] == "Bearer secret"
+    assert "multipart/form-data" in seen["content_type"]
+    assert b'name="model"' in seen["body"] and b"whisper-1" in seen["body"]
+    assert b'name="language"' in seen["body"] and b"ja" in seen["body"]
+    assert b'filename="audio.webm"' in seen["body"]
+    assert b"webm-audio-bytes" in seen["body"]
+
+
+def test_remote_transcriber_omits_authorization_without_key(tmp_path):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"text": "ok"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="http://127.0.0.1:8080/v1",
+        model="whisper-1",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+    assert transcriber.transcribe(audio, "audio/wav") == "ok"
+    assert seen["auth"] is None
+
+
+def test_remote_transcriber_does_not_follow_redirects(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(307, headers={"Location": "https://evil.example.com/"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://stt.example.com/v1",
+        model="whisper-1",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(engine.SttEngineError):
+        transcriber.transcribe(audio, "audio/wav")
+
+
+def test_remote_transcriber_maps_timeout(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("slow")
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://stt.example.com/v1",
+        model="whisper-1",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(engine.SttEngineTimeout):
+        transcriber.transcribe(audio, "audio/wav")
+
+
+def test_remote_transcriber_rejects_invalid_json(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="not json")
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://stt.example.com/v1",
+        model="whisper-1",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(engine.SttEngineError):
+        transcriber.transcribe(audio, "audio/wav")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "http://stt.example.com/v1",
+        "ftp://stt.example.com/v1",
+        "https://user:pass@stt.example.com/v1",
+        "https://stt.example.com/v1?key=1",
+        "not-a-url",
+        "",
+    ],
+)
+def test_unsafe_remote_base_urls_are_rejected(monkeypatch, raw):
+    monkeypatch.setattr(config, "STT_PROVIDER", "openai_compatible")
+    monkeypatch.setattr(config, "STT_BASE_URL", raw)
+    with pytest.raises(engine.SttConfigError):
+        engine.build_transcriber()
+
+
+def test_loopback_http_base_url_is_allowed(monkeypatch):
+    monkeypatch.setattr(config, "STT_PROVIDER", "openai_compatible")
+    monkeypatch.setattr(config, "STT_BASE_URL", "http://127.0.0.1:8080/v1")
+    transcriber = engine.build_transcriber()
+    assert isinstance(transcriber, engine.OpenAICompatibleTranscriber)
+
+
+def test_release_if_idle_is_a_noop_for_remote_providers(monkeypatch):
+    monkeypatch.setattr(config, "STT_PROVIDER", "openai_compatible")
+    assert engine.release_if_idle(0) is False
+
+
+def test_idle_unload_skips_while_inference_holds_the_lock(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(engine.time, "monotonic", lambda: clock[0])
+    _install_whisper(monkeypatch, lambda name, device=None: FakeModel())
+    transcriber = _local()
+    transcriber.transcribe(Path("a.wav"), "audio/wav")
+    clock[0] += 10_000
+
+    # Hold the lock from another thread: the reaper must skip without blocking
+    # the event loop instead of unloading a model that is in use.
+    started = threading.Event()
+    finished = threading.Event()
+
+    def hold_lock():
+        with transcriber._lock:
+            started.set()
+            finished.wait(5)
+
+    thread = threading.Thread(target=hold_lock)
+    thread.start()
+    assert started.wait(5)
+    try:
+        assert transcriber.unload_if_idle(900) is False
+        assert transcriber.loaded is True
+    finally:
+        finished.set()
+        thread.join(5)

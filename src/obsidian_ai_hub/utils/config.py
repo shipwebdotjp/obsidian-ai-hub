@@ -101,6 +101,17 @@ _APP_ENV_VARS = [
     "TTS_FIRST_CHUNK_TIMEOUT_SECONDS",
     "TTS_REQUEST_TIMEOUT_SECONDS",
     "TTS_MAX_CHARS",
+    "STT_ENABLED",
+    "STT_PROVIDER",
+    "STT_BASE_URL",
+    "STT_MODEL",
+    "STT_LANGUAGE",
+    "STT_LOCAL_DEVICE",
+    "STT_IDLE_UNLOAD_SECONDS",
+    "STT_MAX_UPLOAD_BYTES",
+    "STT_MAX_DURATION_SECONDS",
+    "STT_REQUEST_TIMEOUT_SECONDS",
+    "STT_API_KEY",
     "WEB_PUSH_VAPID_PUBLIC_KEY",
     "WEB_PUSH_VAPID_PRIVATE_KEY",
     "WEB_PUSH_VAPID_SUBJECT",
@@ -1800,3 +1811,57 @@ else:
         TTS_CACHE_DIR = Path(str(_tts_cache_dir_raw)).expanduser()
     else:
         TTS_CACHE_DIR = Path("~/.config/obsidian-ai-hub/tts-cache").expanduser()
+
+
+# --- Speech-to-text (composer voice input) ----------------------------------
+
+STT_ENABLED = _bool_value(
+    _env_or_config("STT_ENABLED", "stt", "enabled", default=True), True
+)
+# Default (and the meaning of a missing ``provider``): in-process local Whisper.
+# The provider is resolved (and validated) in ``stt.engine``.
+STT_PROVIDER = (
+    str(_env_or_config("STT_PROVIDER", "stt", "provider", default="local_whisper")).strip().lower()
+    or "local_whisper"
+)
+STT_MODEL = (
+    str(_env_or_config("STT_MODEL", "stt", "model", default="medium")).strip() or "medium"
+)
+STT_LANGUAGE = (
+    str(_env_or_config("STT_LANGUAGE", "stt", "language", default="ja")).strip() or "ja"
+)
+# Whisper runs on Apple GPU by default; a failure is never silently retried on
+# CPU because the result would differ in speed and quality.
+STT_LOCAL_DEVICE = (
+    str(_env_or_config("STT_LOCAL_DEVICE", "stt", "local_device", default="mps")).strip().lower()
+    or "mps"
+)
+STT_IDLE_UNLOAD_SECONDS = _positive_int(
+    _env_or_config(
+        "STT_IDLE_UNLOAD_SECONDS", "stt", "idle_unload_seconds", default=900
+    ),
+    900,
+)
+STT_MAX_UPLOAD_BYTES = _positive_int(
+    _env_or_config(
+        "STT_MAX_UPLOAD_BYTES", "stt", "max_upload_bytes", default=25 * 1024 * 1024
+    ),
+    25 * 1024 * 1024,
+)
+STT_MAX_DURATION_SECONDS = _positive_int(
+    _env_or_config("STT_MAX_DURATION_SECONDS", "stt", "max_duration_seconds", default=300),
+    300,
+)
+STT_REQUEST_TIMEOUT_SECONDS = _positive_int(
+    _env_or_config(
+        "STT_REQUEST_TIMEOUT_SECONDS", "stt", "request_timeout_seconds", default=300
+    ),
+    300,
+)
+# Remote OpenAI-compatible endpoints reuse the OpenAI transcription shape.
+STT_BASE_URL = (
+    str(_env_or_config("STT_BASE_URL", "stt", "base_url", default="")).strip()
+)
+# Secrets never come from YAML: this one is read from the environment only.
+STT_API_KEY = os.getenv("STT_API_KEY", "").strip()
+

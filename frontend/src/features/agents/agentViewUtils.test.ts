@@ -3,6 +3,7 @@ import type { AgentLiveToolCall, AgentRun, SlashCandidate } from "../../api/type
 import {
   buildRunsByMessageId,
   buildRunsByUserMessageId,
+  combineTranscriptWithDraft,
   filterSlashCandidates,
   getLiveStatusClass,
   getLiveStatusLabel,
@@ -111,5 +112,27 @@ describe("toClientTemplateCandidates", () => {
     expect(out).toEqual([
       { kind: "template", name: "n1", description: "c1", template_id: "t1", content: "c1" },
     ]);
+  });
+});
+
+describe("combineTranscriptWithDraft", () => {
+  it("下書きの末尾へ改行区切りで文字起こしを足す", () => {
+    expect(combineTranscriptWithDraft("下書き", "話した内容")).toBe(
+      "下書き\n話した内容",
+    );
+  });
+
+  it("下書きが空なら文字起こしだけを返す", () => {
+    expect(combineTranscriptWithDraft("   ", "話した内容")).toBe("話した内容");
+  });
+
+  it("文字起こしが空なら下書きだけを返す", () => {
+    expect(combineTranscriptWithDraft("下書き", "  ")).toBe("下書き");
+  });
+
+  it("下書きの前後の空白は落とす", () => {
+    expect(combineTranscriptWithDraft("  下書き  ", "  話した内容  ")).toBe(
+      "下書き\n話した内容",
+    );
   });
 });

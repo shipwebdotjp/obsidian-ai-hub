@@ -119,8 +119,9 @@ def create_app(
             return
 
         from obsidian_ai_hub.runs.manager import run_worker_lifespan
+        from obsidian_ai_hub.stt.service import reaper_lifespan
 
-        async with run_worker_lifespan():
+        async with run_worker_lifespan(), reaper_lifespan():
             yield
 
     app = FastAPI(
