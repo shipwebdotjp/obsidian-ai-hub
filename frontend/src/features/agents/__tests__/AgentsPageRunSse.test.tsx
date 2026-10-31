@@ -24,6 +24,7 @@ vi.mock("../../../api/client", () => ({
   cancelAgentRun: vi.fn(),
   subscribeAgentRunEvents: vi.fn(),
   openMessageSpeech: vi.fn(),
+  openTtsSpeech: vi.fn(),
   warmUpStt: vi.fn(),
   getSttStatus: vi.fn().mockResolvedValue({
     enabled: false,
@@ -57,6 +58,7 @@ import {
   cancelAgentRun,
   subscribeAgentRunEvents,
   openMessageSpeech,
+  openTtsSpeech,
 } from "../../../api/client";
 import { messageSpeechController } from "../messageSpeech";
 import { loadLastAppliedId, saveLastAppliedId } from "../../../api/runSse";
@@ -70,6 +72,7 @@ const mockStart = vi.mocked(startAgentRun);
 const mockSubscribe = vi.mocked(subscribeAgentRunEvents);
 const mockCancel = vi.mocked(cancelAgentRun);
 const mockOpenSpeech = vi.mocked(openMessageSpeech);
+const mockOpenSegment = vi.mocked(openTtsSpeech);
 
 const agent = {
   agent_id: "agent_123",
@@ -96,6 +99,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   messageSpeechController.stop();
+  mockOpenSegment.mockReset();
   mockListAgents.mockResolvedValue({ agents: [agent] });
   mockListTools.mockResolvedValue({ tools: [] });
   mockListSessions.mockResolvedValue({ sessions: [session] });
@@ -249,17 +253,21 @@ describe("AgentsPage run-SSE", () => {
     expect((call[1] as { lastEventId: number }).lastEventId).toBe(2);
   });
 
-  it("starts read-aloud after done when the session toggle is on", async () => {
+  it("starts progressive read-aloud when the session toggle is on", async () => {
     const user = userEvent.setup();
     window.localStorage.setItem(
       "agent-auto-speak-sessions:v1",
       JSON.stringify({ [session.session_id]: Date.now() }),
     );
-    mockOpenSpeech.mockRejectedValue(new Error("no audio in test"));
+    mockOpenSegment.mockResolvedValue({ body: null } as unknown as Response);
     mockSubscribe.mockImplementationOnce(async (_rid, opts) => {
       const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
       onEnvelope({
         eventId: 1,
+        data: { type: "text_append", delta: "こんにちは。" },
+      });
+      onEnvelope({
+        eventId: 2,
         data: {
           type: "done",
           message: { message_id: "m_auto" },
@@ -277,9 +285,9 @@ describe("AgentsPage run-SSE", () => {
     await user.type(input, "hi");
     await user.click(screen.getByRole("button", { name: "送信" }));
 
-    await waitFor(() => expect(mockOpenSpeech).toHaveBeenCalled());
-    expect(mockOpenSpeech.mock.calls[0][0]).toBe(session.session_id);
-    expect(mockOpenSpeech.mock.calls[0][1]).toBe("m_auto");
+    await waitFor(() => expect(mockOpenSegment).toHaveBeenCalled());
+    expect(mockOpenSegment.mock.calls[0][0]).toBe("こんにちは。");
+    expect(mockOpenSpeech).not.toHaveBeenCalled();
   });
 
   it("does not read typed replies aloud by default", async () => {

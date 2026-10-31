@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createBufferedAudioPlayer,
+  createManagedMediaSourcePlayer,
   createMediaSourcePlayer,
   createSpeechPlayer,
 } from "./messageSpeech";
@@ -14,6 +15,11 @@ import {
 class FakeSourceBuffer extends EventTarget {
   updating = false;
   appended: Uint8Array[] = [];
+  buffered = {
+    length: 0,
+    start: () => 0,
+    end: () => 0,
+  } as unknown as TimeRanges;
 
   appendBuffer(chunk: Uint8Array): void {
     this.appended.push(chunk);
@@ -47,9 +53,24 @@ class FakeMediaSource extends EventTarget {
   }
 }
 
+class FakeManagedMediaSource extends FakeMediaSource {
+  static isTypeSupported = () => true;
+  streaming = false;
+
+  constructor() {
+    super();
+    void Promise.resolve().then(() => {
+      this.streaming = true;
+      this.dispatchEvent(new Event("startstreaming"));
+    });
+  }
+}
+
 class FakeAudio extends EventTarget {
   preload = "";
   src = "";
+  disableRemotePlayback = false;
+  defaultPlaybackRate = 1;
   playbackRate = 1;
   preservesPitch = true;
   paused = true;
@@ -78,8 +99,9 @@ class FakeAudio extends EventTarget {
   load(): void {}
 }
 
-function install(playResult?: Promise<void>) {
+function install(playResult?: Promise<void>, options: { managed?: boolean } = {}) {
   const mediaSources: FakeMediaSource[] = [];
+  const managedSources: FakeManagedMediaSource[] = [];
   const audios: FakeAudio[] = [];
   vi.stubGlobal(
     "MediaSource",
@@ -91,6 +113,17 @@ function install(playResult?: Promise<void>) {
       }
     },
   );
+  if (options.managed) {
+    vi.stubGlobal(
+      "ManagedMediaSource",
+      class extends FakeManagedMediaSource {
+        constructor() {
+          super();
+          managedSources.push(this);
+        }
+      },
+    );
+  }
   vi.stubGlobal(
     "Audio",
     class extends FakeAudio {
@@ -106,7 +139,13 @@ function install(playResult?: Promise<void>) {
     createObjectURL,
     revokeObjectURL,
   }));
-  return { mediaSources, audios, createObjectURL, revokeObjectURL };
+  return {
+    mediaSources,
+    managedSources,
+    audios,
+    createObjectURL,
+    revokeObjectURL,
+  };
 }
 
 const originalObjectUrl = {
@@ -209,5 +248,47 @@ describe("createBufferedAudioPlayer", () => {
 
     await expect(finished).resolves.toBeUndefined();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake");
+  });
+});
+
+describe("createManagedMediaSourcePlayer", () => {
+  it("is chosen when MediaSource is missing but ManagedMediaSource exists", async () => {
+    const { managedSources, audios } = install(Promise.resolve(), {
+      managed: true,
+    });
+    vi.stubGlobal("MediaSource", undefined);
+
+    const player = createSpeechPlayer(1);
+    await player.append(new Uint8Array([1, 2]));
+
+    await vi.waitFor(() =>
+      expect(managedSources[0].sourceBuffer.appended).toHaveLength(1),
+    );
+    expect(audios[0].disableRemotePlayback).toBe(true);
+    player.stop();
+  });
+
+  it("keeps a chunk when the browser reports quota and retries", async () => {
+    const { managedSources } = install(Promise.resolve(), { managed: true });
+    vi.stubGlobal("MediaSource", undefined);
+    const player = createSpeechPlayer(1);
+    const source = managedSources[0];
+    const original = source.sourceBuffer.appendBuffer.bind(source.sourceBuffer);
+    let failures = 1;
+    source.sourceBuffer.appendBuffer = (chunk: Uint8Array) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new DOMException("full", "QuotaExceededError");
+      }
+      original(chunk);
+    };
+
+    await player.append(new Uint8Array([9]));
+
+    await vi.waitFor(
+      () => expect(source.sourceBuffer.appended).toHaveLength(1),
+      { timeout: 3000 },
+    );
+    player.stop();
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { readPromptDraft, useSessionPromptDraft } from "../../hooks/useSessionPromptDraft";
@@ -18,6 +18,7 @@ import { useAgentTemplates } from "./useAgentTemplates";
 import { useAgentsUiState } from "./useAgentsUiState";
 import { loadAutoSpeak, saveAutoSpeak, shouldAutoPlayReply } from "./autoSpeak";
 import { useMessageSpeech } from "./useMessageSpeech";
+import { SentenceSplitter } from "./sentenceStream";
 import { agentNewChatPath } from "../../constants/routes";
 
 export default function AgentsPage() {
@@ -172,23 +173,92 @@ export default function AgentsPage() {
   autoSpeakRef.current = autoSpeakEnabled;
   // 録音・文字起こし中は自動読み上げを試さない（マイクへの回り込みと競合を避ける）。
   const voiceBusyRef = useRef(false);
+  const splitter = useMemo(() => new SentenceSplitter(), []);
+  const progressiveRef = useRef<{ sessionId: string; runId: string } | null>(null);
 
-  const handleAssistantDone = useCallback(
-    (info: { sessionId: string; messageId: string; voiceOrigin: boolean }) => {
-      const shouldPlay = shouldAutoPlayReply({
+  const shouldAutoSpeak = useCallback(
+    (sessionId: string, voiceOrigin: boolean) =>
+      shouldAutoPlayReply({
         toggleEnabled: autoSpeakRef.current,
-        voiceOrigin: info.voiceOrigin,
-        sameSession: selectedSessionIdRef.current === info.sessionId,
+        voiceOrigin,
+        sameSession: selectedSessionIdRef.current === sessionId,
         tabVisible:
           typeof document === "undefined" ||
           document.visibilityState === "visible",
         recording: voiceBusyRef.current,
-      });
-      if (!shouldPlay) return;
+      }),
+    [],
+  );
+
+  const handleAssistantStart = useCallback(
+    (info: { sessionId: string; runId: string; voiceOrigin: boolean }) => {
+      // A new run ends whatever was playing (message or previous reply).
+      speech.stop();
+      splitter.reset();
+      progressiveRef.current = null;
+      if (!shouldAutoSpeak(info.sessionId, info.voiceOrigin)) return;
+      if (!speech.startStreaming(info.sessionId)) return;
+      progressiveRef.current = { sessionId: info.sessionId, runId: info.runId };
+    },
+    [shouldAutoSpeak, splitter, speech.startStreaming, speech.stop],
+  );
+
+  const handleAssistantDelta = useCallback(
+    (delta: string, sessionId: string, runId: string) => {
+      const progressive = progressiveRef.current;
+      if (
+        !progressive ||
+        progressive.sessionId !== sessionId ||
+        progressive.runId !== runId
+      ) {
+        return;
+      }
+      for (const candidate of splitter.push(delta)) {
+        speech.enqueueSegment(candidate);
+      }
+    },
+    [splitter, speech.enqueueSegment],
+  );
+
+  const handleAssistantStopped = useCallback(() => {
+    if (!progressiveRef.current) return;
+    progressiveRef.current = null;
+    splitter.reset();
+    speech.stop();
+  }, [splitter, speech.stop]);
+
+  const handleAssistantDone = useCallback(
+    (info: {
+      sessionId: string;
+      messageId: string;
+      runId: string;
+      voiceOrigin: boolean;
+    }) => {
+      const progressive = progressiveRef.current;
+      if (
+        progressive &&
+        progressive.sessionId === info.sessionId &&
+        progressive.runId === info.runId
+      ) {
+        // Progressive playback owns this reply; suppress the done-time start.
+        progressiveRef.current = null;
+        for (const candidate of splitter.flush()) {
+          speech.enqueueSegment(candidate);
+        }
+        speech.finishStreaming(info.messageId);
+        return;
+      }
+      if (!shouldAutoSpeak(info.sessionId, info.voiceOrigin)) return;
       // Never interrupts other audio; once per message (see playIfIdle).
       speech.playIfIdle(info.sessionId, info.messageId);
     },
-    [speech.playIfIdle],
+    [
+      shouldAutoSpeak,
+      splitter,
+      speech.enqueueSegment,
+      speech.finishStreaming,
+      speech.playIfIdle,
+    ],
   );
 
   const handleToggleAutoSpeak = useCallback(() => {
@@ -222,6 +292,9 @@ export default function AgentsPage() {
     imageInputRef,
     persistDrafts: !sessions.isEphemeralSession,
     onAssistantDone: handleAssistantDone,
+    onAssistantStart: handleAssistantStart,
+    onAssistantDelta: handleAssistantDelta,
+    onAssistantStopped: handleAssistantStopped,
   });
 
   // 録音停止で即送信する。失敗しても composer の内容は変更されない。
@@ -538,6 +611,7 @@ export default function AgentsPage() {
               onRetryQueuedMessage={chat.handleRetryQueuedMessage}
               messageRefs={sessions.messageElementRefs}
               messagesEndRef={ui.messagesEndRef}
+              onStopStreaming={handleAssistantStopped}
             />
 
             {/* Input Footer */}

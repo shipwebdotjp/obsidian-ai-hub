@@ -45,6 +45,13 @@ function setup(
       messageId: string;
       voiceOrigin: boolean;
     }) => void;
+    onAssistantStart?: (info: {
+      sessionId: string;
+      runId: string;
+      voiceOrigin: boolean;
+    }) => void;
+    onAssistantDelta?: (delta: string) => void;
+    onAssistantStopped?: (sessionId: string) => void;
   } = {},
 ) {
   const savePromptDraftFor = vi.fn();
@@ -79,6 +86,9 @@ function setup(
       imageInputRef: { current: null },
       persistDrafts: false,
       onAssistantDone: options.onAssistantDone,
+      onAssistantStart: options.onAssistantStart,
+      onAssistantDelta: options.onAssistantDelta,
+      onAssistantStopped: options.onAssistantStopped,
     });
     return chat;
   });
@@ -237,6 +247,7 @@ describe("submitVoiceTranscript", () => {
     expect(onAssistantDone).toHaveBeenCalledWith({
       sessionId: "asess_1",
       messageId: "amsg_voice",
+      runId: "arun_1",
       voiceOrigin: true,
     });
   });
@@ -259,7 +270,80 @@ describe("submitVoiceTranscript", () => {
     expect(onAssistantDone).toHaveBeenCalledWith({
       sessionId: "asess_1",
       messageId: "amsg_typed",
+      runId: "arun_1",
       voiceOrigin: false,
     });
+  });
+
+  it("逐次再生用にRun開始・差分・停止を通知する", async () => {
+    const onAssistantStart = vi.fn();
+    const onAssistantDelta = vi.fn();
+    const onAssistantStopped = vi.fn();
+    mockSubscribe.mockImplementationOnce(async (_runId, opts) => {
+      const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
+      onEnvelope({
+        eventId: 1,
+        data: { type: "text_append", delta: "こんにちは。" },
+      });
+      onEnvelope({
+        eventId: 2,
+        data: { type: "done", message: { message_id: "amsg_stream" }, run: {} },
+      });
+    });
+    const { result } = setup({
+      initialText: "",
+      onAssistantStart,
+      onAssistantDelta,
+      onAssistantStopped,
+    });
+
+    await act(async () => {
+      await result.current.submitVoiceTranscript("話した内容", "asess_1");
+    });
+
+    expect(onAssistantStart).toHaveBeenCalledWith({
+      sessionId: "asess_1",
+      runId: "arun_1",
+      voiceOrigin: true,
+    });
+    expect(onAssistantDelta).toHaveBeenCalledWith(
+      "こんにちは。",
+      "asess_1",
+      "arun_1",
+    );
+    expect(onAssistantStopped).not.toHaveBeenCalled();
+  });
+
+  it("Runがエラーになったら逐次再生を停止する", async () => {
+    const onAssistantStopped = vi.fn();
+    mockSubscribe.mockImplementationOnce(async (_runId, opts) => {
+      const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
+      onEnvelope({ eventId: 1, data: { type: "error", error: "boom" } });
+    });
+    const { result } = setup({ initialText: "", onAssistantStopped });
+
+    await act(async () => {
+      await result.current.submitVoiceTranscript("話した内容", "asess_1");
+    });
+
+    expect(onAssistantStopped).toHaveBeenCalledWith("asess_1");
+  });
+
+  it("完了イベントにメッセージが無ければ逐次再生を止める", async () => {
+    const onAssistantStopped = vi.fn();
+    mockSubscribe.mockImplementationOnce(async (_runId, opts) => {
+      const onEnvelope = (opts as { onEnvelope: (e: unknown) => void }).onEnvelope;
+      onEnvelope({
+        eventId: 1,
+        data: { type: "done", message: null, run: {} },
+      });
+    });
+    const { result } = setup({ initialText: "", onAssistantStopped });
+
+    await act(async () => {
+      await result.current.submitVoiceTranscript("話した内容", "asess_1");
+    });
+
+    expect(onAssistantStopped).toHaveBeenCalledWith("asess_1");
   });
 });

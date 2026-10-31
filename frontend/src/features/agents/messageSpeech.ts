@@ -9,7 +9,11 @@
  * are injectable so the arbitration rules can be tested without real audio.
  */
 
-import { ApiError, openMessageSpeech } from "../../api/client";
+import {
+  ApiError,
+  openMessageSpeech,
+  openTtsSpeech,
+} from "../../api/client";
 import {
   DEFAULT_PLAYBACK_RATE,
   PLAYBACK_RATES,
@@ -18,6 +22,7 @@ import {
 } from "./playbackRate";
 
 export type SpeechStatus = "idle" | "connecting" | "playing" | "error";
+export type SpeechMode = "message" | "stream" | null;
 
 export interface SpeechState {
   messageId: string | null;
@@ -26,7 +31,14 @@ export interface SpeechState {
   rate: number;
   /** Auto-play was rejected by the browser for this message; manual play still works. */
   blockedMessageId: string | null;
+  /** "stream" while a run's sentences are read progressively. */
+  mode: SpeechMode;
 }
+
+export type SegmentTransport = (
+  text: string,
+  signal: AbortSignal,
+) => Promise<ReadableStream<Uint8Array>>;
 
 export type SpeechTransport = (
   sessionId: string,
@@ -50,7 +62,12 @@ const INITIAL_STATE: SpeechState = {
   error: null,
   rate: DEFAULT_PLAYBACK_RATE,
   blockedMessageId: null,
+  mode: null,
 };
+
+const PREFETCH_SEGMENTS = 2;
+const MAX_STREAM_SEGMENTS = 200;
+const MAX_STREAM_CHARS = 12_000;
 
 const ERROR_TEXT: Record<number, string> = {
   400: "このメッセージは読み上げできません",
@@ -95,6 +112,44 @@ function isSilentSkip(error: unknown): boolean {
   );
 }
 
+interface Wake {
+  wait: () => Promise<void>;
+  signal: () => void;
+}
+
+function makeWake(): Wake {
+  let resolve: (() => void) | null = null;
+  let promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return {
+    wait: () => promise,
+    signal: () => {
+      const current = resolve;
+      promise = new Promise<void>((r) => {
+        resolve = r;
+      });
+      current?.();
+    },
+  };
+}
+
+interface StreamSession {
+  sessionId: string;
+  generation: number;
+  abort: AbortController;
+  queue: string[];
+  pending: Map<number, Promise<Uint8Array>>;
+  nextFetch: number;
+  nextDeliver: number;
+  finished: boolean;
+  messageId: string | null;
+  started: boolean;
+  blocked: boolean;
+  chars: number;
+  wake: Wake;
+}
+
 export class MessageSpeechController {
   private state: SpeechState = { ...INITIAL_STATE, rate: loadPlaybackRate() };
   private listeners = new Set<() => void>();
@@ -103,6 +158,7 @@ export class MessageSpeechController {
   private generation = 0;
   /** Auto-play is attempted at most once per assistant message (SSE may replay). */
   private autoAttempted = new Set<string>();
+  private streamSession: StreamSession | null = null;
 
   private rememberAttempt(messageId: string): boolean {
     if (this.autoAttempted.has(messageId)) return false;
@@ -118,6 +174,7 @@ export class MessageSpeechController {
   constructor(
     private readonly transport: SpeechTransport,
     private readonly createPlayer: SpeechPlayerFactory,
+    private readonly segmentTransport: SegmentTransport = fetchSegmentStream,
   ) {}
 
   getState = (): SpeechState => this.state;
@@ -154,8 +211,244 @@ export class MessageSpeechController {
    */
   playIfIdle(sessionId: string, messageId: string): void {
     if (!this.rememberAttempt(messageId)) return;
-    if (this.state.status !== "idle") return;
+    if (this.streamSession?.blocked) this.stop();
+    if (this.state.status !== "idle" || this.streamSession !== null) return;
     void this.play(sessionId, messageId, { auto: true });
+  }
+
+  /**
+   * Start reading a run's sentences as they arrive.
+   *
+   * Returns false when another playback owns the player or the browser cannot
+   * create one; the caller can then fall back to the done-time auto-play.
+   */
+  startStreaming(sessionId: string): boolean {
+    if (this.streamSession?.blocked) this.stop();
+    if (this.state.status !== "idle" || this.streamSession !== null) return false;
+    this.stop();
+    let player: SpeechPlayer;
+    try {
+      player = this.createPlayer(this.state.rate);
+    } catch {
+      return false;
+    }
+    const generation = ++this.generation;
+    const abort = new AbortController();
+    this.player = player;
+    this.abort = abort;
+    this.streamSession = {
+      sessionId,
+      generation,
+      abort,
+      queue: [],
+      pending: new Map(),
+      nextFetch: 0,
+      nextDeliver: 0,
+      finished: false,
+      messageId: null,
+      started: false,
+      blocked: false,
+      chars: 0,
+      wake: makeWake(),
+    };
+    this.setState({
+      mode: "stream",
+      messageId: null,
+      status: "connecting",
+      error: null,
+      blockedMessageId: null,
+    });
+    void this.runStream(this.streamSession);
+    return true;
+  }
+
+  /** Queue one sentence candidate; order is preserved, two are prefetched. */
+  enqueueSegment(text: string): void {
+    const session = this.streamSession;
+    if (!session || session.finished || session.blocked) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (session.chars + trimmed.length > MAX_STREAM_CHARS) return;
+    if (session.nextFetch >= MAX_STREAM_SEGMENTS) return;
+    if (session.queue.length + session.pending.size >= MAX_STREAM_SEGMENTS) return;
+    session.chars += trimmed.length;
+    session.queue.push(trimmed);
+    session.wake.signal();
+  }
+
+  /** Mark the run's text complete; playback ends after the queue drains. */
+  finishStreaming(messageId?: string | null): void {
+    const session = this.streamSession;
+    if (!session) return;
+    if (messageId) {
+      session.messageId = messageId;
+      if (session.started) this.setState({ messageId });
+    }
+    if (session.blocked) {
+      this.streamSession = null;
+      this.setState({
+        mode: null,
+        messageId: null,
+        status: "idle",
+        error: null,
+        blockedMessageId: session.messageId,
+      });
+      return;
+    }
+    session.finished = true;
+    session.wake.signal();
+  }
+
+  private fillFetches(session: StreamSession): void {
+    while (
+      session.queue.length > 0 &&
+      session.pending.size < PREFETCH_SEGMENTS
+    ) {
+      const text = session.queue.shift();
+      if (text === undefined) break;
+      const seq = session.nextFetch;
+      session.nextFetch += 1;
+      const promise = this.readSegment(text, session.abort.signal);
+      session.pending.set(seq, promise);
+      void promise.then(
+        () => session.wake.signal(),
+        () => session.wake.signal(),
+      );
+    }
+  }
+
+  private async readSegment(
+    text: string,
+    signal: AbortSignal,
+  ): Promise<Uint8Array> {
+    const stream = await this.segmentTransport(text, signal);
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          total += value.byteLength;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  }
+
+  private blockStream(session: StreamSession): void {
+    session.blocked = true;
+    session.queue.length = 0;
+    session.pending.clear();
+    session.abort.abort();
+    this.player?.stop();
+    this.player = null;
+    this.abort = null;
+    if (session.finished && session.messageId) {
+      // The run already finished: attach the hint now, nothing else will call
+      // finishStreaming for this session.
+      this.streamSession = null;
+      this.setState({
+        mode: null,
+        messageId: null,
+        status: "idle",
+        error: null,
+        blockedMessageId: session.messageId,
+      });
+      return;
+    }
+    this.setState({
+      mode: null,
+      messageId: null,
+      status: "idle",
+      error: null,
+    });
+    // Keep the session until `finishStreaming(messageId)` so the done-time
+    // hint can point at the message that failed to start.
+  }
+
+  private async runStream(session: StreamSession): Promise<void> {
+    const generation = session.generation;
+    try {
+      for (;;) {
+        if (generation !== this.generation) return;
+        this.fillFetches(session);
+        if (session.pending.has(session.nextDeliver)) {
+          const promise = session.pending.get(session.nextDeliver);
+          let bytes: Uint8Array | null = null;
+          try {
+            bytes = await promise ?? null;
+          } catch {
+            bytes = null; // one failed sentence must not stop the reply
+          }
+          if (generation !== this.generation) return;
+          session.pending.delete(session.nextDeliver);
+          session.nextDeliver += 1;
+          if (bytes && bytes.byteLength > 0) {
+            try {
+              await this.player?.append(bytes);
+            } catch (error) {
+              if (generation !== this.generation) return;
+              if (isAutoplayBlocked(error)) {
+                this.blockStream(session);
+                return;
+              }
+              throw error;
+            }
+            if (!session.started) {
+              session.started = true;
+              // The run may have finished before the first audio arrived.
+              this.setState({
+                status: "playing",
+                ...(session.messageId ? { messageId: session.messageId } : {}),
+              });
+            }
+          }
+          continue;
+        }
+        if (
+          session.finished &&
+          session.queue.length === 0 &&
+          session.pending.size === 0
+        ) {
+          break;
+        }
+        await session.wake.wait();
+      }
+      if (session.started) {
+        // A run with nothing speakable must not wait on the player watchdog.
+        await this.player?.finish();
+      }
+      if (generation !== this.generation) return;
+      this.player?.stop();
+      this.player = null;
+      this.abort = null;
+      this.streamSession = null;
+      this.setState({ mode: null, messageId: null, status: "idle", error: null });
+    } catch (error) {
+      if (generation !== this.generation) return;
+      session.abort.abort();
+      this.player?.stop();
+      this.player = null;
+      this.abort = null;
+      this.streamSession = null;
+      this.setState({
+        mode: null,
+        messageId: session.messageId,
+        status: "error",
+        error: describeSpeechError(error),
+      });
+    }
   }
 
   async play(
@@ -172,6 +465,7 @@ export class MessageSpeechController {
       status: "connecting",
       error: null,
       blockedMessageId: null,
+      mode: "message",
     });
 
     try {
@@ -207,7 +501,12 @@ export class MessageSpeechController {
       if (generation !== this.generation) return;
       this.player = null;
       this.abort = null;
-      this.setState({ messageId: null, status: "idle", error: null });
+      this.setState({
+        messageId: null,
+        status: "idle",
+        error: null,
+        mode: null,
+      });
     } catch (error) {
       if (generation !== this.generation) return; // superseded or stopped
       this.stop();
@@ -224,6 +523,14 @@ export class MessageSpeechController {
 
   stop(): void {
     this.generation += 1;
+    const session = this.streamSession;
+    this.streamSession = null;
+    if (session) {
+      session.abort.abort();
+      // Wake a runStream parked on the wake promise so it can observe the
+      // generation change and return instead of leaking.
+      session.wake.signal();
+    }
     const abort = this.abort;
     this.abort = null;
     if (abort) abort.abort();
@@ -234,13 +541,15 @@ export class MessageSpeechController {
     if (
       this.state.status !== "idle" ||
       this.state.error !== null ||
-      this.state.blockedMessageId !== null
+      this.state.blockedMessageId !== null ||
+      this.state.mode !== null
     ) {
       this.setState({
         messageId: null,
         status: "idle",
         error: null,
         blockedMessageId: null,
+        mode: null,
       });
     }
   }
@@ -252,6 +561,17 @@ export class MessageSpeechController {
     this.player?.setRate(rate);
     this.setState({ rate });
   }
+}
+
+async function fetchSegmentStream(
+  text: string,
+  signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array>> {
+  const response = await openTtsSpeech(text, signal);
+  if (!response.body) {
+    throw new Error("音声を取得できませんでした");
+  }
+  return response.body;
 }
 
 async function fetchSpeechStream(
@@ -406,6 +726,13 @@ export function createMediaSourcePlayer(rate: number): SpeechPlayer {
     async append(chunk: Uint8Array): Promise<void> {
       await opened;
       if (appendError) throw appendError;
+      // Backpressure: do not let a fast network outrun playback and grow the
+      // queue without bound.
+      while (!stopped && queue.length >= 64) {
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 100);
+        });
+      }
       if (stopped) return;
       queue.push(chunk);
       void pump();
@@ -417,6 +744,10 @@ export function createMediaSourcePlayer(rate: number): SpeechPlayer {
       finished = true;
       void pump();
       await new Promise<void>((resolve) => {
+        if (audio.ended) {
+          resolve();
+          return;
+        }
         const done = () => {
           window.clearTimeout(timer);
           if (settle === done) settle = null;
@@ -467,14 +798,278 @@ export function createMediaSourcePlayer(rate: number): SpeechPlayer {
   };
 }
 
+interface ManagedMediaSourceLike extends MediaSource {
+  streaming: boolean;
+}
+
+interface ManagedMediaSourceCtor {
+  new (): ManagedMediaSourceLike;
+  isTypeSupported(type: string): boolean;
+}
+
+const MANAGED_WINDOW_SECONDS = 15;
+const MANAGED_RETRY_MS = 300;
+
+function managedMediaSourceCtor(): ManagedMediaSourceCtor | null {
+  const candidate = (
+    globalThis as unknown as { ManagedMediaSource?: ManagedMediaSourceCtor }
+  ).ManagedMediaSource;
+  if (!candidate) return null;
+  try {
+    return candidate.isTypeSupported("audio/mpeg") ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function isQuotaError(error: unknown): boolean {
+  return errorName(error) === "QuotaExceededError";
+}
+
+/**
+ * ManagedMediaSource player for iPhone Safari.
+ *
+ * The browser decides when it wants more data (`startstreaming` /
+ * `endstreaming`) and evicts its own buffers, so the pump only appends while
+ * streaming and keeps roughly 15 seconds ahead of the playhead. Appending the
+ * whole response would hit the quota (verified on iOS); this window is the
+ * supported pattern.
+ */
+export function createManagedMediaSourcePlayer(
+  rate: number,
+  Ctor: ManagedMediaSourceCtor | null = managedMediaSourceCtor(),
+): SpeechPlayer {
+  if (!Ctor) {
+    throw new Error("このブラウザは音声のストリーミング再生に対応していません");
+  }
+  const mediaSource = new Ctor();
+  const objectUrl = URL.createObjectURL(mediaSource);
+  const audio = new Audio();
+  audio.preload = "auto";
+  audio.disableRemotePlayback = true;
+  audio.src = objectUrl;
+  audio.playbackRate = rate;
+  audio.preservesPitch = true;
+
+  const queue: Uint8Array[] = [];
+  let sourceBuffer: SourceBuffer | null = null;
+  let pumping = false;
+  let stopped = false;
+  let finished = false;
+  let started = false;
+  let settle: (() => void) | null = null;
+  let appendError: Error | null = null;
+  let retryTimer: number | null = null;
+  let endedHandler: (() => void) | null = null;
+
+  const fail = (error: unknown) => {
+    if (appendError === null) {
+      appendError = error instanceof Error ? error : new Error(String(error));
+    }
+    stopped = true;
+    settle?.();
+    settle = null;
+  };
+
+  const bufferedAhead = (): number => {
+    if (!sourceBuffer) return 0;
+    const buffered = sourceBuffer.buffered;
+    for (let i = 0; i < buffered.length; i += 1) {
+      if (
+        audio.currentTime >= buffered.start(i) &&
+        audio.currentTime <= buffered.end(i)
+      ) {
+        return buffered.end(i) - audio.currentTime;
+      }
+    }
+    return buffered.length
+      ? buffered.end(buffered.length - 1) - audio.currentTime
+      : 0;
+  };
+
+  const scheduleRetry = () => {
+    if (stopped || retryTimer !== null) return;
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      void pump();
+    }, MANAGED_RETRY_MS);
+  };
+
+  const opened = new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(
+      () => reject(new Error("音声の初期化に失敗しました")),
+      10000,
+    );
+    mediaSource.addEventListener(
+      "sourceopen",
+      () => {
+        window.clearTimeout(timer);
+        try {
+          sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
+          sourceBuffer.addEventListener("error", () => {
+            fail(new Error("音声の再生に失敗しました"));
+          });
+          sourceBuffer.addEventListener("bufferedchange", () => {
+            void pump();
+          });
+          audio.defaultPlaybackRate = rate;
+          audio.playbackRate = rate;
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      },
+      { once: true },
+    );
+  });
+
+  async function pump(): Promise<void> {
+    if (pumping || stopped || !sourceBuffer) return;
+    pumping = true;
+    try {
+      for (;;) {
+        if (stopped) return;
+        if (!mediaSource.streaming) return;
+        if (sourceBuffer.updating) {
+          await once(sourceBuffer, "updateend");
+          continue;
+        }
+        if (bufferedAhead() >= MANAGED_WINDOW_SECONDS) return;
+        const chunk = queue[0];
+        if (!chunk) break;
+        if (!started) {
+          started = true;
+          audio.play().catch((error: unknown) => {
+            if (!stopped) fail(error);
+          });
+        }
+        try {
+          sourceBuffer.appendBuffer(chunk as BufferSource);
+        } catch (error) {
+          if (isQuotaError(error)) {
+            if (bufferedAhead() >= MANAGED_WINDOW_SECONDS) return;
+            scheduleRetry();
+            return;
+          }
+          fail(error);
+          return;
+        }
+        queue.shift();
+        await once(sourceBuffer, "updateend");
+      }
+      if (
+        !stopped &&
+        finished &&
+        queue.length === 0 &&
+        !sourceBuffer.updating &&
+        mediaSource.readyState === "open"
+      ) {
+        try {
+          mediaSource.endOfStream();
+        } catch {
+          // Already closed; nothing else to do.
+        }
+      }
+    } catch (error) {
+      fail(error);
+    } finally {
+      pumping = false;
+    }
+  }
+
+  mediaSource.addEventListener("startstreaming", () => {
+    void pump();
+  });
+  mediaSource.addEventListener("endstreaming", () => {
+    // The browser has enough data; the next startstreaming resumes the pump.
+  });
+  audio.addEventListener("timeupdate", () => {
+    void pump();
+  });
+
+  return {
+    async append(chunk: Uint8Array): Promise<void> {
+      await opened;
+      if (appendError) throw appendError;
+      // Backpressure: do not let a fast network outrun playback and grow the
+      // queue without bound.
+      while (!stopped && queue.length >= 64) {
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 100);
+        });
+      }
+      if (stopped) return;
+      queue.push(chunk);
+      void pump();
+    },
+    async finish(): Promise<void> {
+      await opened;
+      if (appendError) throw appendError;
+      if (stopped) return;
+      finished = true;
+      void pump();
+      await new Promise<void>((resolve) => {
+        if (audio.ended) {
+          resolve();
+          return;
+        }
+        const done = () => {
+          window.clearTimeout(timer);
+          if (settle === done) settle = null;
+          resolve();
+        };
+        endedHandler = done;
+        audio.addEventListener("ended", done, { once: true });
+        const timer = window.setTimeout(done, 5 * 60 * 1000);
+        settle = done;
+      });
+      if (appendError) throw appendError;
+    },
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      queue.length = 0;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      settle?.();
+      settle = null;
+      try {
+        audio.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        if (mediaSource.readyState === "open") mediaSource.endOfStream();
+      } catch {
+        // ignore
+      }
+      if (endedHandler) {
+        audio.removeEventListener("ended", endedHandler);
+        endedHandler = null;
+      }
+      audio.removeAttribute("src");
+      try {
+        audio.load();
+      } catch {
+        // ignore
+      }
+      URL.revokeObjectURL(objectUrl);
+    },
+    setRate(nextRate: number): void {
+      audio.playbackRate = nextRate;
+    },
+  };
+}
+
 /**
  * Choose the playback transport for this browser.
  *
- * Chrome and macOS Safari support MSE with `audio/mpeg`, which starts playing
- * after the first sentence. iPhone Safari has no `MediaSource` (only
- * `ManagedMediaSource`, which is meant for remote sources), so fall back to
- * buffering the whole response and playing it as a Blob. The trade-off is a
- * later start, not a broken button.
+ * Chrome and macOS Safari support MSE with `audio/mpeg`. iPhone Safari has no
+ * `MediaSource`, but has `ManagedMediaSource` (iOS 17.1+), which needs the
+ * managed append window above. Only browsers with neither fall back to
+ * buffering the whole response as a Blob.
  */
 export function createSpeechPlayer(rate: number): SpeechPlayer {
   if (
@@ -482,6 +1077,10 @@ export function createSpeechPlayer(rate: number): SpeechPlayer {
     MediaSource.isTypeSupported("audio/mpeg")
   ) {
     return createMediaSourcePlayer(rate);
+  }
+  const managed = managedMediaSourceCtor();
+  if (managed) {
+    return createManagedMediaSourcePlayer(rate, managed);
   }
   return createBufferedAudioPlayer(rate);
 }
@@ -529,6 +1128,10 @@ export function createBufferedAudioPlayer(rate: number): SpeechPlayer {
       objectUrl = URL.createObjectURL(new Blob(chunks as unknown as BlobPart[], { type: "audio/mpeg" }));
       audio.src = objectUrl;
       await new Promise<void>((resolve, reject) => {
+        if (audio.ended) {
+          resolve();
+          return;
+        }
         let settled = false;
         const cleanup = () => {
           window.clearTimeout(timer);
@@ -581,4 +1184,5 @@ export function createBufferedAudioPlayer(rate: number): SpeechPlayer {
 export const messageSpeechController = new MessageSpeechController(
   fetchSpeechStream,
   createSpeechPlayer,
+  fetchSegmentStream,
 );

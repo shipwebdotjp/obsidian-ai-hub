@@ -57,6 +57,8 @@ interface AgentMessageListProps {
   onRetryQueuedMessage: (queueId: string) => void;
   messageRefs: MutableRefObject<Map<string, HTMLDivElement>>;
   messagesEndRef: RefObject<HTMLDivElement>;
+  /** Stop progressive read-aloud and clear the page's sentence buffer. */
+  onStopStreaming?: () => void;
 }
 
 /** 会話メッセージ一覧とストリーミング・待機中質問・リンク・エラー表示。 */
@@ -111,6 +113,7 @@ export function AgentMessageList({
   onRetryQueuedMessage,
   messageRefs,
   messagesEndRef,
+  onStopStreaming,
 }: AgentMessageListProps) {
   const speech = useMessageSpeech();
   const sessionKey = messages.length > 0 ? messages[0].session_id : null;
@@ -347,6 +350,21 @@ export function AgentMessageList({
       {/* Live Streaming Response Chunk */}
       {isStreaming && (
         <div className="space-y-3">
+          {speech.state.mode === "stream" &&
+            (speech.state.status === "connecting" ||
+              speech.state.status === "playing") && (
+              <div className="flex justify-start">
+                <button
+                  type="button"
+                  onClick={onStopStreaming ?? speech.stop}
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  aria-label="読み上げを停止"
+                  data-testid="streaming-speech-stop"
+                >
+                  読み上げを停止
+                </button>
+              </div>
+            )}
           {(displayedStreamingPhase || streamingToolCalls.length > 0) && (
             <div className="flex justify-start">
               <div className="max-w-xl w-full space-y-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">

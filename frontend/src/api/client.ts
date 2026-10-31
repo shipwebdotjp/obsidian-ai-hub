@@ -193,6 +193,24 @@ async function requestBlob(path: string): Promise<Blob> {
   return await res.blob();
 }
 
+/**
+ * Open speech for one text candidate (progressive playback).
+ *
+ * The server normalizes/segments the text and shares the segment cache with
+ * message playback; the body is an mp3 stream.
+ */
+export function openTtsSpeech(
+  text: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  return sendRequest("/api/v1/tts/speech", {
+    method: "POST",
+    body: JSON.stringify({ text }),
+    signal,
+    headers: { Accept: "audio/mpeg" },
+  });
+}
+
 /** Authenticated fetch of a generated media artifact as a Blob. */
 export function getMediaBlob(mediaId: string): Promise<Blob> {
   return requestBlob(`/api/v1/media/${encodeURIComponent(mediaId)}`);

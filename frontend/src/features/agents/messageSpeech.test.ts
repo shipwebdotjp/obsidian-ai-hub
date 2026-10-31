@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
 import {
   MessageSpeechController,
+  type SegmentTransport,
   type SpeechPlayer,
   type SpeechPlayerFactory,
 } from "./messageSpeech";
@@ -266,5 +267,146 @@ describe("MessageSpeechController auto-play", () => {
 
     expect(controller.getState().status).toBe("error");
     expect(controller.getState().error).not.toBeNull();
+  });
+});
+
+function byteStream(values: number[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(values));
+      controller.close();
+    },
+  });
+}
+
+function streamingController(
+  transport: SegmentTransport,
+  playerFactory?: SpeechPlayerFactory,
+) {
+  const players: FakePlayer[] = [];
+  const controller = new MessageSpeechController(
+    () => Promise.reject(new Error("message transport unused")),
+    playerFactory ??
+      ((rate) => {
+        const player = new FakePlayer(rate);
+        players.push(player);
+        return player;
+      }),
+    transport,
+  );
+  return { controller, players };
+}
+
+describe("MessageSpeechController progressive playback", () => {
+  it("reads queued segments in order and finishes", async () => {
+    const seen: string[] = [];
+    const { controller, players } = streamingController((text) => {
+      seen.push(text);
+      return Promise.resolve(byteStream([text.length]));
+    });
+
+    expect(controller.startStreaming("ses_1")).toBe(true);
+    controller.enqueueSegment("一つ目。");
+    controller.enqueueSegment("二つ目。");
+    controller.finishStreaming("msg_1");
+
+    await vi.waitFor(() => expect(players[0].appended).toHaveLength(2));
+    expect(seen).toEqual(["一つ目。", "二つ目。"]);
+    expect(controller.getState().mode).toBe("stream");
+    expect(controller.getState().messageId).toBe("msg_1");
+
+    players[0].complete();
+    await vi.waitFor(() => expect(controller.getState().status).toBe("idle"));
+    expect(controller.getState().mode).toBeNull();
+  });
+
+  it("prefetches at most two segments and appends them in order", async () => {
+    const pending = new Map<
+      string,
+      (stream: ReadableStream<Uint8Array>) => void
+    >();
+    const { controller, players } = streamingController(
+      (text) =>
+        new Promise((resolve) => {
+          pending.set(text, resolve);
+        }),
+    );
+
+    controller.startStreaming("ses_1");
+    controller.enqueueSegment("A");
+    controller.enqueueSegment("B");
+    controller.enqueueSegment("C");
+
+    await vi.waitFor(() => expect(pending.size).toBe(2));
+    pending.get("B")?.(byteStream([2]));
+    pending.get("A")?.(byteStream([1]));
+
+    await vi.waitFor(() => expect(players[0].appended).toHaveLength(2));
+    expect(Array.from(players[0].appended[0])).toEqual([1]);
+    expect(Array.from(players[0].appended[1])).toEqual([2]);
+    controller.stop();
+  });
+
+  it("skips a failed sentence and keeps the rest", async () => {
+    const { controller, players } = streamingController((text) =>
+      text === "A"
+        ? Promise.reject(new Error("boom"))
+        : Promise.resolve(byteStream([7])),
+    );
+
+    controller.startStreaming("ses_1");
+    controller.enqueueSegment("A");
+    controller.enqueueSegment("B");
+    controller.finishStreaming("msg_1");
+
+    await vi.waitFor(() => expect(players[0].appended).toHaveLength(1));
+    expect(Array.from(players[0].appended[0])).toEqual([7]);
+    players[0].complete();
+    await vi.waitFor(() => expect(controller.getState().status).toBe("idle"));
+  });
+
+  it("records an autoplay block for the finished message", async () => {
+    const blocked = new DOMException("blocked", "NotAllowedError");
+    const controller = new MessageSpeechController(
+      () => Promise.reject(new Error("unused")),
+      () => new ThrowingPlayer(blocked),
+      () => Promise.resolve(byteStream([1])),
+    );
+
+    expect(controller.startStreaming("ses_1")).toBe(true);
+    controller.enqueueSegment("A");
+    await vi.waitFor(() => expect(controller.getState().status).toBe("idle"));
+
+    controller.finishStreaming("msg_block");
+
+    expect(controller.getState().blockedMessageId).toBe("msg_block");
+    expect(controller.getState().mode).toBeNull();
+  });
+
+  it("stop cancels in-flight fetches and the player", async () => {
+    const signals: AbortSignal[] = [];
+    const { controller, players } = streamingController((_text, signal) => {
+      signals.push(signal);
+      return new Promise<ReadableStream<Uint8Array>>(() => undefined);
+    });
+
+    controller.startStreaming("ses_1");
+    controller.enqueueSegment("A");
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    controller.stop();
+
+    expect(signals[0].aborted).toBe(true);
+    expect(players[0].stopped).toBe(true);
+    expect(controller.getState().mode).toBeNull();
+    expect(controller.getState().status).toBe("idle");
+  });
+
+  it("does not start while another playback owns the player", () => {
+    const { controller } = setup({ chunks: ["a"] });
+    controller.toggle("ses_1", "msg_1");
+
+    expect(controller.startStreaming("ses_1")).toBe(false);
+    controller.stop();
   });
 });

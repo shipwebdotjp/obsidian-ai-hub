@@ -127,8 +127,19 @@ interface UseAgentChatOptions {
   onAssistantDone?: (info: {
     sessionId: string;
     messageId: string;
+    runId: string;
     voiceOrigin: boolean;
   }) => void;
+  /** A run was accepted and will stream assistant text. */
+  onAssistantStart?: (info: {
+    sessionId: string;
+    runId: string;
+    voiceOrigin: boolean;
+  }) => void;
+  /** Incremental assistant text, before rendering is throttled. */
+  onAssistantDelta?: (delta: string, sessionId: string, runId: string) => void;
+  /** The run paused or failed without a completed assistant message. */
+  onAssistantStopped?: (sessionId: string) => void;
 }
 
 /** チャット送信・SSE購読・添付画像・ストリーミング表示状態を管理する。 */
@@ -153,6 +164,9 @@ export function useAgentChat({
   imageInputRef,
   persistDrafts = true,
   onAssistantDone,
+  onAssistantStart,
+  onAssistantDelta,
+  onAssistantStopped,
 }: UseAgentChatOptions) {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState("");
@@ -192,6 +206,9 @@ export function useAgentChat({
   const loadSessionDetailRef = useRef(loadSessionDetail);
   const onChatErrorRef = useRef(onChatError);
   const onAssistantDoneRef = useRef(onAssistantDone);
+  const onAssistantStartRef = useRef(onAssistantStart);
+  const onAssistantDeltaRef = useRef(onAssistantDelta);
+  const onAssistantStoppedRef = useRef(onAssistantStopped);
   const updateQueueRef = useRef<
     (
       sessionId: string,
@@ -212,6 +229,9 @@ export function useAgentChat({
   loadSessionDetailRef.current = loadSessionDetail;
   onChatErrorRef.current = onChatError;
   onAssistantDoneRef.current = onAssistantDone;
+  onAssistantStartRef.current = onAssistantStart;
+  onAssistantDeltaRef.current = onAssistantDelta;
+  onAssistantStoppedRef.current = onAssistantStopped;
 
   // Reconnectable run subscription state (docs/run-sse).
   // AbortController here aborts only the subscription; it never cancels the run.
@@ -517,9 +537,16 @@ export function useAgentChat({
         });
         setStreamingPhase("thinking");
       } else if (type === "text_append") {
-        enqueueStreamingText(String(data.delta ?? ""), ctx.streamGeneration);
+        const delta = String(data.delta ?? "");
+        onAssistantDeltaRef.current?.(
+          delta,
+          ctx.streamSessionId,
+          runId ?? "",
+        );
+        enqueueStreamingText(delta, ctx.streamGeneration);
         setStreamingPhase(null);
       } else if (type === "user_question") {
+        onAssistantStoppedRef.current?.(ctx.streamSessionId);
         ctx.finalizeSendSuccess();
         resetStreamingState();
         abortControllerRef.current = null;
@@ -555,10 +582,16 @@ export function useAgentChat({
           onAssistantDoneRef.current?.({
             sessionId: ctx.streamSessionId,
             messageId: doneMessageId,
+            runId: runId ?? "",
             voiceOrigin: ctx.voiceOrigin === true,
           });
+        } else {
+          // No message means there is nothing for done-time playback to read;
+          // stop progressive work instead of leaving it parked.
+          onAssistantStoppedRef.current?.(ctx.streamSessionId);
         }
       } else if (type === "error") {
+        onAssistantStoppedRef.current?.(ctx.streamSessionId);
         queueBlockedRef.current = false;
         clearQueueRetry();
         ctx.restoreSendText();
@@ -569,6 +602,7 @@ export function useAgentChat({
         onChatError(String(data.error ?? data.error_message ?? "エラーが発生しました。"));
         void loadSessionDetail(ctx.streamSessionId, { preserveChatError: true });
       } else if (type === "cancelled") {
+        onAssistantStoppedRef.current?.(ctx.streamSessionId);
         queueBlockedRef.current = false;
         clearQueueRetry();
         ctx.restoreSendText();
@@ -732,6 +766,11 @@ export function useAgentChat({
       }
       runId = started.run.run_id;
       onAccepted?.();
+      onAssistantStartRef.current?.({
+        sessionId,
+        runId,
+        voiceOrigin: snapshot.voiceOrigin === true,
+      });
     } catch (err: unknown) {
       if (!isCurrentStream()) {
         removeTempMessage();
@@ -1172,6 +1211,8 @@ export function useAgentChat({
       sessionIdAtResume === selectedSessionId;
     lastAppliedEventIdRef.current = cached;
     activeRunIdRef.current = runId;
+    // A resumed run is not read progressively: the page missed the beginning
+    // of the reply, so done-time playback is the correct entry point.
     void (async () => {
       try {
         await subscribeAgentRunEvents(runId, {

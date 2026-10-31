@@ -83,7 +83,7 @@ export function AgentWorkspaceHeader({
           disabled={!autoSpeakAvailable}
           aria-pressed={autoSpeakEnabled}
           aria-label="応答を自動で読み上げる"
-          title="この会話の応答を、完了した時点で自動的に読み上げます"
+          title="この会話の応答を、文が揃うたびに自動で読み上げます"
           data-testid="auto-speak-toggle"
           className={`inline-flex h-8 items-center gap-1 rounded border px-2 text-xs ${
             autoSpeakEnabled

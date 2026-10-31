@@ -23,6 +23,18 @@ export function useMessageSpeech() {
     messageSpeechController.playIfIdle(sessionId, messageId);
   }, []);
 
+  const startStreaming = useCallback((sessionId: string) => {
+    return messageSpeechController.startStreaming(sessionId);
+  }, []);
+
+  const enqueueSegment = useCallback((text: string) => {
+    messageSpeechController.enqueueSegment(text);
+  }, []);
+
+  const finishStreaming = useCallback((messageId?: string | null) => {
+    messageSpeechController.finishStreaming(messageId);
+  }, []);
+
   const stop = useCallback(() => {
     messageSpeechController.stop();
   }, []);
@@ -35,5 +47,15 @@ export function useMessageSpeech() {
     messageSpeechController.setRate(cyclePlaybackRate(state.rate));
   }, [state.rate]);
 
-  return { state, toggle, playIfIdle, stop, setRate, cycleRate };
+  return {
+    state,
+    toggle,
+    playIfIdle,
+    startStreaming,
+    enqueueSegment,
+    finishStreaming,
+    stop,
+    setRate,
+    cycleRate,
+  };
 }
