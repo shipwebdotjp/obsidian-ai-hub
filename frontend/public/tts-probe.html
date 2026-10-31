@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TTS 再生方式プローブ</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --fg: #0f172a;
+        --muted: #475569;
+        --line: #cbd5e1;
+        --ok: #047857;
+        --ng: #be123c;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+        color: var(--fg);
+        background: #f8fafc;
+        line-height: 1.5;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0 0 4px;
+      }
+      p.note {
+        color: var(--muted);
+        font-size: 12px;
+        margin: 0 0 16px;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        font-size: 14px;
+        padding: 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: #fff;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 12px 0;
+      }
+      button {
+        font-size: 14px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: #fff;
+        cursor: pointer;
+      }
+      button.primary {
+        background: #1d4ed8;
+        border-color: #1d4ed8;
+        color: #fff;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      #status {
+        font-size: 13px;
+        margin: 8px 0;
+      }
+      #log {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: #0f172a;
+        color: #e2e8f0;
+        padding: 12px;
+        border-radius: 8px;
+        min-height: 200px;
+        max-height: 60vh;
+        overflow: auto;
+      }
+      .pass {
+        color: var(--ok);
+        font-weight: 700;
+      }
+      .fail {
+        color: var(--ng);
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>TTS 再生方式プローブ</h1>
+    <p class="note">
+      iPhone / iPad / Mac の Safari と Chrome で、どの再生方式が使えるかを確認する手動診断です。
+      アプリと同じオリジンで開いてください（先にアプリへログインしてトークンを保存しておく）。
+      結果は「結果をコピー」で共有できます。
+    </p>
+
+    <label for="session">session id（空なら最後に開いた会話）</label>
+    <input id="session" placeholder="asess_..." autocomplete="off" />
+    <div class="row">
+      <button id="load" class="primary">音声を取得</button>
+      <button id="copy">結果をコピー</button>
+      <button id="clear">ログを消す</button>
+    </div>
+
+    <div id="status">待機中</div>
+
+    <div class="row">
+      <button id="run-managed" disabled>Managed MSE（一括追記）</button>
+      <button id="run-managed-append" disabled>Managed MSE（再生中の追記）</button>
+      <button id="run-mse" disabled>MediaSource（比較）</button>
+      <button id="run-blob" disabled>Blob（現行 iPhone）</button>
+      <button id="run-autoplay" disabled>自動再生（ジェスチャーなし）</button>
+    </div>
+
+    <pre id="log"></pre>
+
+    <script>
+      const TOKEN_KEY = "obsidian-ai-hub:api-token";
+      const LAST_SESSION_KEY = "obsidian-ai-hub:agents-last-viewed-session:v1";
+      const SAMPLE_RATE_PROBE = 16000;
+
+      const logEl = document.getElementById("log");
+      const statusEl = document.getElementById("status");
+      const sessionInput = document.getElementById("session");
+
+      const state = {
+        bytes: null,
+        messageId: null,
+        cache: null,
+      };
+
+      function logLine(value) {
+        const text = typeof value === "string" ? value : JSON.stringify(value);
+        logEl.textContent += text + "\n";
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      function token() {
+        try {
+          return localStorage.getItem(TOKEN_KEY) || "";
+        } catch {
+          return "";
+        }
+      }
+
+      function lastSessionId() {
+        try {
+          const raw = localStorage.getItem(LAST_SESSION_KEY);
+          if (!raw) return "";
+          const parsed = JSON.parse(raw);
+          return typeof parsed?.session_id === "string" ? parsed.session_id : "";
+        } catch {
+          return "";
+        }
+      }
+
+      function sleep(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      }
+
+      function once(target, type, timeoutMs) {
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error(`timeout waiting for ${type}`));
+          }, timeoutMs);
+          const onEvent = (event) => {
+            cleanup();
+            resolve(event);
+          };
+          const onError = () => {
+            cleanup();
+            reject(new Error(`error while waiting for ${type}`));
+          };
+          function cleanup() {
+            clearTimeout(timer);
+            target.removeEventListener(type, onEvent);
+            target.removeEventListener("error", onError);
+          }
+          target.addEventListener(type, onEvent);
+          target.addEventListener("error", onError);
+        });
+      }
+
+      function ranges(buffered) {
+        const out = [];
+        for (let i = 0; i < buffered.length; i += 1) {
+          out.push([Number(buffered.start(i).toFixed(2)), Number(buffered.end(i).toFixed(2))]);
+        }
+        return out;
+      }
+
+      function isTypeSupported(Ctor, type) {
+        if (typeof Ctor === "undefined") return "unavailable";
+        try {
+          return Ctor.isTypeSupported(type);
+        } catch (error) {
+          return `throw:${error.name}`;
+        }
+      }
+
+      function environment() {
+        let contextRate = "unavailable";
+        if (typeof AudioContext !== "undefined") {
+          try {
+            const context = new AudioContext({ sampleRate: SAMPLE_RATE_PROBE });
+            contextRate = context.sampleRate;
+            void context.close().catch(() => {});
+          } catch (error) {
+            contextRate = `throw:${error.name}`;
+          }
+        }
+        return {
+          ua: navigator.userAgent,
+          MediaSource: typeof window.MediaSource,
+          ManagedMediaSource: typeof window.ManagedMediaSource,
+          mse_audio_mpeg: isTypeSupported(window.MediaSource, "audio/mpeg"),
+          mms_audio_mpeg: isTypeSupported(window.ManagedMediaSource, "audio/mpeg"),
+          mms_mpeg_codecs: isTypeSupported(
+            window.ManagedMediaSource,
+            'audio/mpeg; codecs="mp3"',
+          ),
+          mse_mp4: isTypeSupported(window.MediaSource, 'audio/mp4; codecs="mp4a.40.2"'),
+          AudioContext: typeof AudioContext,
+          audioContext_16k: contextRate,
+          audioWorklet: typeof AudioWorkletNode,
+          preservesPitch: "preservesPitch" in HTMLMediaElement.prototype,
+          secureContext: window.isSecureContext,
+          localStorageToken: Boolean(token()),
+          sessionFromStorage: Boolean(lastSessionId()),
+        };
+      }
+
+      function resetAudioButtons(enabled) {
+        for (const id of [
+          "run-managed",
+          "run-managed-append",
+          "run-mse",
+          "run-blob",
+          "run-autoplay",
+        ]) {
+          document.getElementById(id).disabled = !enabled;
+        }
+      }
+
+      async function fetchAudio() {
+        const bearer = token();
+        if (!bearer) {
+          throw new Error("API トークンがありません。先にアプリへログインしてください。");
+        }
+        const sessionId = sessionInput.value.trim() || lastSessionId();
+        if (!sessionId) {
+          throw new Error("session id を入力してください。");
+        }
+        const params = new URLSearchParams(location.search);
+        let messageId = params.get("message") || "";
+
+        if (!messageId) {
+          const detailRes = await fetch(
+            `/api/v1/agent-sessions/${encodeURIComponent(sessionId)}`,
+            { headers: { Authorization: `Bearer ${bearer}` } },
+          );
+          if (!detailRes.ok) {
+            throw new Error(`session detail ${detailRes.status}`);
+          }
+          const detail = await detailRes.json();
+          const messages = Array.isArray(detail.messages) ? detail.messages : [];
+          const assistant = [...messages]
+            .reverse()
+            .find((m) => m.role === "assistant" && typeof m.content === "string" && m.content.trim());
+          if (!assistant) {
+            throw new Error("この会話に読み上げ可能な assistant メッセージがありません。");
+          }
+          messageId = assistant.message_id;
+        }
+
+        const res = await fetch(
+          `/api/v1/agent-sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/speech`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${bearer}`,
+              "Content-Type": "application/json",
+              Accept: "audio/mpeg",
+            },
+            body: "{}",
+          },
+        );
+        if (!res.ok) {
+          throw new Error(`speech ${res.status}: ${(await res.text()).slice(0, 120)}`);
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        state.bytes = bytes;
+        state.messageId = messageId;
+        state.cache = res.headers.get("x-tts-cache");
+        return { sessionId, messageId, bytes };
+      }
+
+      async function appendAll(sourceBuffer, bytes, chunkSize) {
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+          const chunk = bytes.subarray(offset, offset + chunkSize);
+          sourceBuffer.appendBuffer(chunk);
+          await once(sourceBuffer, "updateend", 8000);
+        }
+      }
+
+      function measure(audio) {
+        return {
+          paused: audio.paused,
+          currentTime: Number(audio.currentTime.toFixed(2)),
+          readyState: audio.readyState,
+          networkState: audio.networkState,
+          duration: String(audio.duration),
+          playbackRate: audio.playbackRate,
+          defaultPlaybackRate: audio.defaultPlaybackRate,
+          preservesPitch: audio.preservesPitch,
+          error: audio.error ? { code: audio.error.code, message: audio.error.message } : null,
+        };
+      }
+
+      function summarize(result, beforeTime) {
+        const advanced = result.currentTime - beforeTime;
+        const pass =
+          !result.paused &&
+          !result.error &&
+          advanced > 0.4 &&
+          result.readyState >= 2;
+        return { pass, advanced: Number(advanced.toFixed(2)) };
+      }
+
+      async function runMse(kind, appendDuringPlayback) {
+        const params = new URLSearchParams(location.search);
+        const Ctor =
+          kind === "managed" ? window.ManagedMediaSource : window.MediaSource;
+        if (typeof Ctor === "undefined") {
+          return { mode: kind, pass: false, reason: `${kind} is unavailable` };
+        }
+        const modeLabel = appendDuringPlayback
+          ? `${kind}-append-during-playback`
+          : kind;
+        const events = [];
+        const mediaSource = new Ctor();
+        const url = URL.createObjectURL(mediaSource);
+        const audio = new Audio();
+        audio.preload = "auto";
+        audio.disableRemotePlayback = true;
+        audio.src = url;
+        for (const type of ["error", "playing", "waiting", "pause", "ended", "loadedmetadata"]) {
+          audio.addEventListener(type, () => events.push(`audio:${type}`));
+        }
+        for (const type of ["sourceopen", "sourceended", "sourceclose", "startstreaming", "endstreaming", "bufferedchange"]) {
+          mediaSource.addEventListener(type, () => events.push(`ms:${type}`));
+        }
+        try {
+          audio.load();
+          await once(mediaSource, "sourceopen", 8000);
+          const sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
+          // ManagedMediaSource may only want data after it starts streaming.
+          // Wait briefly (the events log shows whether this happens).
+          if ("streaming" in mediaSource && !mediaSource.streaming) {
+            await Promise.race([
+              once(mediaSource, "startstreaming", 2000).catch(() => undefined),
+              sleep(2000),
+            ]);
+          }
+          const split = appendDuringPlayback
+            ? Math.floor(state.bytes.length * 0.55)
+            : state.bytes.length;
+          await appendAll(sourceBuffer, state.bytes.subarray(0, split), 65536);
+          // load() resets playbackRate, so set both after the media is ready.
+          audio.defaultPlaybackRate = 1.5;
+          audio.playbackRate = 1.5;
+          audio.preservesPitch = true;
+          let playError = null;
+          try {
+            await audio.play();
+          } catch (error) {
+            playError = `${error.name}:${error.message}`;
+          }
+          const startTime = audio.currentTime;
+          await sleep(800);
+          let appendDuring = null;
+          if (appendDuringPlayback) {
+            const before = audio.currentTime;
+            await appendAll(sourceBuffer, state.bytes.subarray(split), 65536);
+            await sleep(1200);
+            appendDuring = {
+              appendedBytes: state.bytes.length - split,
+              before: Number(before.toFixed(2)),
+              after: Number(audio.currentTime.toFixed(2)),
+              buffered: ranges(sourceBuffer.buffered),
+            };
+          } else {
+            await sleep(1500);
+          }
+          const result = {
+            mode: modeLabel,
+            playError,
+            events,
+            buffered: ranges(sourceBuffer.buffered),
+            streaming: "streaming" in mediaSource ? mediaSource.streaming : "n/a",
+            managed: "prefersManagedMediaSource" in audio ? audio.prefersManagedMediaSource : "n/a",
+            ...measure(audio),
+            appendDuring,
+          };
+          const verdict = summarize(result, startTime);
+          const finalResult = { ...result, ...verdict };
+          audio.pause();
+          try {
+            if (mediaSource.readyState === "open") mediaSource.endOfStream();
+          } catch {
+            /* ignore */
+          }
+          audio.removeAttribute("src");
+          URL.revokeObjectURL(url);
+          return finalResult;
+        } catch (error) {
+          try {
+            audio.pause();
+            audio.removeAttribute("src");
+          } catch {
+            /* ignore */
+          }
+          URL.revokeObjectURL(url);
+          return {
+            mode: modeLabel,
+            pass: false,
+            error: `${error.name || "Error"}: ${error.message || String(error)}`,
+            events,
+          };
+        }
+      }
+
+      async function runBlob() {
+        const url = URL.createObjectURL(
+          new Blob([state.bytes], { type: "audio/mpeg" }),
+        );
+        const audio = new Audio(url);
+        audio.preload = "auto";
+        audio.playbackRate = 1.5;
+        audio.preservesPitch = true;
+        let playError = null;
+        const events = [];
+        for (const type of ["error", "playing", "waiting", "ended"]) {
+          audio.addEventListener(type, () => events.push(`audio:${type}`));
+        }
+        try {
+          await once(audio, "loadedmetadata", 8000);
+          const startTime = audio.currentTime;
+          try {
+            await audio.play();
+          } catch (error) {
+            playError = `${error.name}:${error.message}`;
+          }
+          await sleep(2000);
+          const result = { ...measure(audio), playError, events, buffered: null };
+          const verdict = summarize(result, startTime);
+          audio.pause();
+          audio.removeAttribute("src");
+          URL.revokeObjectURL(url);
+          return { mode: "blob", ...result, ...verdict };
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          return { mode: "blob", pass: false, error: `${error.name}: ${error.message}`, events };
+        }
+      }
+
+      /**
+       * Informational: try to play without a user gesture. A previous tap on this
+       * page can grant sticky activation, so run it on a fresh page load to be
+       * meaningful.
+       */
+      async function runAutoplay() {
+        const url = URL.createObjectURL(
+          new Blob([state.bytes], { type: "audio/mpeg" }),
+        );
+        const audio = new Audio(url);
+        audio.preload = "auto";
+        try {
+          await sleep(2500);
+          await audio.play();
+          const result = { mode: "autoplay-no-gesture", pass: true, ...measure(audio) };
+          audio.pause();
+          URL.revokeObjectURL(url);
+          return result;
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          return {
+            mode: "autoplay-no-gesture",
+            pass: false,
+            error: `${error.name}: ${error.message}`,
+          };
+        }
+      }
+
+      async function showResult(promise) {
+        try {
+          setStatus("実行中…");
+          const result = await promise;
+          logLine(result);
+          setStatus(result.pass ? "PASS（結果をコピーして共有）" : "FAIL（結果をコピーして共有）");
+          statusEl.className = result.pass ? "pass" : "fail";
+        } catch (error) {
+          logLine({ pass: false, error: `${error.name || "Error"}: ${error.message}` });
+          statusEl.textContent = "FAIL";
+          statusEl.className = "fail";
+        }
+      }
+
+      document.getElementById("load").addEventListener("click", async () => {
+        setStatus("音声を取得中…");
+        try {
+          const { sessionId, messageId, bytes } = await fetchAudio();
+          sessionInput.value = sessionId;
+          resetAudioButtons(true);
+          setStatus(`取得済み ${bytes.length} bytes（${messageId}）`);
+          logLine({
+            event: "audio",
+            sessionId,
+            messageId,
+            bytes: bytes.length,
+            cache: state.cache,
+          });
+        } catch (error) {
+          setStatus("取得に失敗");
+          statusEl.className = "fail";
+          logLine({ pass: false, error: `${error.name || "Error"}: ${error.message}` });
+        }
+      });
+
+      document.getElementById("run-managed").addEventListener("click", () =>
+        showResult(runMse("managed", false)),
+      );
+      document.getElementById("run-managed-append").addEventListener("click", () =>
+        showResult(runMse("managed", true)),
+      );
+      document.getElementById("run-mse").addEventListener("click", () =>
+        showResult(runMse("mse", false)),
+      );
+      document.getElementById("run-blob").addEventListener("click", () =>
+        showResult(runBlob()),
+      );
+      document.getElementById("run-autoplay").addEventListener("click", () =>
+        showResult(runAutoplay()),
+      );
+
+      document.getElementById("copy").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(logEl.textContent);
+          setStatus("コピーしました");
+        } catch {
+          setStatus("コピーできませんでした（ログを選択してコピーしてください）");
+        }
+      });
+
+      document.getElementById("clear").addEventListener("click", () => {
+        logEl.textContent = "";
+        setStatus("待機中");
+        statusEl.className = "";
+      });
+
+      sessionInput.value = new URLSearchParams(location.search).get("session") || lastSessionId();
+      resetAudioButtons(false);
+      logLine({ event: "environment", ...environment() });
+    </script>
+  </body>
+</html>

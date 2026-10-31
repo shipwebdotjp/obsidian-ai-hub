@@ -195,6 +195,29 @@ tail 失敗時の `partial`、フロントのフォールバック送信。
 
 ### P3. 文単位TTSと逐次再生
 
+**実機判定（最初のステップ・未完了）**
+
+P3の実装前に、iPhone Safari で **ManagedMediaSource に `audio/mpeg` を追記再生できるか** を実機で確認する。
+判定用のページを `frontend/public/tts-probe.html` に置いた（アプリのUIからはリンクしない手動診断）。
+
+1. iPhone の Safari で `https://<host>/tts-probe.html` を開く（先にアプリへログインしてトークンを保存）。
+   session は最後に開いた会話が入る。必要なら `?session=asess_...&message=amsg_...` で指定する。
+2. **自動再生（ジェスチャーなし）** を、他のボタンを押す前のまっさらな状態で試す。
+3. **Managed MSE（一括追記）** と **Managed MSE（再生中の追記）** を試す。`Blob（現行）` は比較用。
+4. 各結果の PASS/FAIL と `events` / `buffered` / `currentTime` / `playbackRate` / `preservesPitch` を
+   「結果をコピー」で共有する。
+
+判定:
+
+| 結果 | 採用する再生方式 |
+| --- | --- |
+| ManagedMediaSource で追記再生・1.5x・音程維持が安定 | iPhone も MSE 系プレイヤーに統一（最良） |
+| 追記は動くが不安定（eviction等） | iPhone だけ Web Audio の文単位デコード予約再生（1.5xの音程維持は別途） |
+| 低遅延が必須でない / 不安定 | iPhone は現状の全文バッファのまま、P3はデスクトップ優先 |
+
+方式が決まるまで、P3の再生トランスポート実装には着手しない。**サーバー正本のセグメント・キャッシュ設計
+（次のステップ）は方式に依存しない**ため、判定と並行して進めてよい。
+
 **目的**: LLMの `text_append` に追従して、文が揃った時点で読み始める。
 
 **サーバー**
