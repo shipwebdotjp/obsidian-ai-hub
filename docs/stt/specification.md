@@ -49,6 +49,43 @@ Bearer 認証必須。秘密情報を含まない。
 `enabled=false` のとき composer はマイクを表示しない。取得に失敗した場合も
 マイクを出さず、通常の入力・送信はそのまま使える。
 
+### `POST /api/v1/stt/warmup`
+
+Bearer 認証必須。マイクを開いた時点でフロントが投げる（応答は待たない）。
+
+- ローカルの文字起こしモデルを読み込むだけで、音声は送らない。何も永続化しない。
+- `openai_compatible` では何もしない（ロードするものがない）。
+- 応答: `200 {"ready": true}`。STT 無効・設定不正は 503、ロード失敗は 502。
+  失敗しても録音は続行し、実際の文字起こしリクエストでエラーを報告する。
+- 目的: 既定の `local_whisper` は15分未使用でモデルを解放するため、久しぶりの音声入力では
+  停止後に数秒のロード待ちが発生する。マイク押下時に読み込みを始め、発話中に隠す。
+
+### 逐次文字起こし（P2）
+
+録音中に PCM を送り、無音区間で区切って文字起こしを進める。停止時は末尾（tail）だけを処理する。
+音声も文字起こしも保存しない（メモリのみ、TTL 60秒）。
+
+```
+POST   /api/v1/stt/streams                        {"session_id": "asess_..."}
+POST   /api/v1/stt/streams/{stream_id}/chunks     application/octet-stream（16kHz mono s16le）
+POST   /api/v1/stt/streams/{stream_id}/finish
+DELETE /api/v1/stt/streams/{stream_id}
+```
+
+| 項目 | 内容 |
+| --- | --- |
+| create | 201 `{stream_id, expires_at, sample_rate}`。セッション不存在は 404、同時4本を超えると 429 |
+| chunks | 200 `{text, revision}`。累積テキストと単調増加の revision。未知 404 / 期限切れ 410 / 上限超過 413（ストリームは破棄） / 1リクエスト1MB超 413 |
+| finish | 200 `{text, revision, final}`。tail を処理してストリームを破棄。本文が無ければ 422 |
+| delete | 204（存在しなくても 204） |
+
+- **VAD**: 20ms フレームの RMS が 250 以上を発話とし、350ms の無音で区切る。区間が6秒を超えたら強制分割。
+  1区間だけ文字起こしし、直前までの確定テキストを `initial_prompt` として渡す。
+- **tail 失敗**: `final=false` と確定済みテキストを返し、ストリームは破棄する。クライアントは送信せず、一括経路へ戻る。
+- **期限・上限**: 最終操作から60秒、同時4ストリーム、録音は `stt.max_duration_seconds` まで。
+  期限切れは 410 で、クライアントは録音ファイルの一括送信へフォールバックする。
+- **未処理の音声**: `finish` まで残る。部分結果は表示専用で、確定テキストは `finish` の戻り値だけ。
+
 ### `POST /api/v1/agent-sessions/{session_id}/audio-transcriptions`
 
 Bearer 認証必須。`multipart/form-data` の `audio` フィールドに録音を入れる。
@@ -118,6 +155,11 @@ stt:
 
 - マイクは `GET /stt/status` が `enabled` のときだけ表示する。
 - タップで録音開始、もう一度タップで停止して送信。録音中は経過時間と **破棄** を出す。
+- 録音開始時に `POST /stt/warmup` を投げ、モデルのロードを発話と重ねる（結果は待たない）。
+- 16kHz の `AudioContext` と AudioWorklet が使えるときは、250ms ごとの PCM を逐次送る。
+  部分結果は入力欄の上に淡色で表示し、停止時は `finish` の確定テキストを送信する。
+- PCM 経路が使えない（AudioWorklet 非対応、16kHz 非対応、チャンク失敗、期限切れ、tail 失敗）場合は、
+  従来どおり `MediaRecorder` の録音ファイルを一括送信する。部分結果は表示専用で、送信の正本にしない。
 - 最大録音時間はクライアント側でも自動停止する。`max_upload_bytes` を超える録音は
   送信せずにエラーにする。
 - **録音中・文字起こし中は通常の送信を無効化** する。テキスト入力・画像・Vault 参照・
@@ -143,6 +185,7 @@ stt:
 | 一時化 | 検証済みストリーム | サーバー生成名 | 一時ファイル | ffprobe | `finally` で必ず削除 | 一時ファイル書込み・削除 |
 | 長さ・デコード | 一時ファイル | — | なし | 文字起こし | 5 分超過・デコード不能は provider 前に停止 | なし |
 | 文字起こし | 一時ファイル + サーバー設定 | — | なし | 応答 | 空・timeout・上流失敗ではテキストを返さない | remote 選択時のみ音声送信 |
+| 逐次受信 | 16kHz PCM チャンク | `stream_id` | メモリのみ（TTL 60秒） | VAD / 文字起こし | 期限切れ・上限・チャンク失敗は破棄し、一括経路へ | remote 選択時のみ音声送信 |
 | 送信 | 結合テキスト + 選択中の添付・参照・スキル | `Idempotency-Key` | `agent_messages` / `agent_runs` | Agent Worker | 失敗時は下書きを復元 | SQLite 書込み・LLM 呼び出し |
 | 取消 | 送信待ちバブル or 実行キャンセル | `queue_id` / `run_id` | 既存契約に従う | ワーカー | 実行済みの副作用は戻さない | 既存と同じ |
 

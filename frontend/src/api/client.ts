@@ -220,9 +220,67 @@ export function openMessageSpeech(
   );
 }
 
+/**
+ * Ask the server to load the local STT model now (fire-and-forget).
+ *
+ * Called when the mic opens so the model load overlaps with speech instead of
+ * delaying the transcript after the user stops. No audio is sent.
+ */
+export function warmUpStt(): Promise<{ ready: boolean }> {
+  return request<{ ready: boolean }>("/api/v1/stt/warmup", { method: "POST" });
+}
+
 /** Non-secret voice-input limits; the composer hides the mic when disabled. */
 export function getSttStatus(): Promise<SttStatus> {
   return request<SttStatus>("/api/v1/stt/status");
+}
+
+/** Progressive transcription: create a per-recording stream (P2). */
+export interface SttStreamInfo {
+  stream_id: string;
+  expires_at: number;
+  sample_rate: number;
+}
+
+export function createSttStream(sessionId: string): Promise<SttStreamInfo> {
+  return request<SttStreamInfo>("/api/v1/stt/streams", {
+    method: "POST",
+    body: JSON.stringify({ session_id: sessionId }),
+  });
+}
+
+/** Send one PCM chunk (16 kHz mono s16le) and get the cumulative text. */
+export function appendSttChunk(
+  streamId: string,
+  chunk: Uint8Array,
+  signal?: AbortSignal,
+): Promise<{ text: string; revision: number }> {
+  return request<{ text: string; revision: number }>(
+    `/api/v1/stt/streams/${encodeURIComponent(streamId)}/chunks`,
+    {
+      method: "POST",
+      body: chunk as unknown as BodyInit,
+      signal,
+      headers: { "Content-Type": "application/octet-stream" },
+    },
+  );
+}
+
+/** Transcribe the remaining tail and close the stream. */
+export function finishSttStream(
+  streamId: string,
+): Promise<{ text: string; revision: number; final: boolean }> {
+  return request<{ text: string; revision: number; final: boolean }>(
+    `/api/v1/stt/streams/${encodeURIComponent(streamId)}/finish`,
+    { method: "POST" },
+  );
+}
+
+/** Drop a recording without transcribing it (best-effort). */
+export function discardSttStream(streamId: string): Promise<void> {
+  return request<void>(`/api/v1/stt/streams/${encodeURIComponent(streamId)}`, {
+    method: "DELETE",
+  });
 }
 
 /** 録音 Blob の MIME から、サーバーが受け付ける拡張子を決める。 */

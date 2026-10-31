@@ -2,15 +2,23 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../api/client", () => ({
+  warmUpStt: vi.fn(),
   getSttStatus: vi.fn(),
   transcribeAudio: vi.fn(),
 }));
 
-import { getSttStatus, transcribeAudio } from "../../../api/client";
+vi.mock("../pcmStream", () => ({
+  startPcmCapture: vi.fn(),
+}));
+
+import { getSttStatus, transcribeAudio, warmUpStt } from "../../../api/client";
+import { startPcmCapture, type PcmCaptureOptions } from "../pcmStream";
 import { useAgentVoiceInput } from "../useAgentVoiceInput";
 
 const mockGetSttStatus = vi.mocked(getSttStatus);
 const mockTranscribe = vi.mocked(transcribeAudio);
+const mockWarmUp = vi.mocked(warmUpStt);
+const mockStartPcm = vi.mocked(startPcmCapture);
 
 class FakeMediaRecorder {
   static isTypeSupported = vi.fn(() => true);
@@ -71,6 +79,11 @@ beforeEach(() => {
     max_duration_seconds: 300,
   });
   mockTranscribe.mockResolvedValue({ text: "話した内容" });
+  mockWarmUp.mockResolvedValue({ ready: true });
+  mockStartPcm.mockReset();
+  // Progressive capture is opt-in per test; the default exercises the
+  // MediaRecorder fallback that every existing test relies on.
+  mockStartPcm.mockRejectedValue(new Error("pcm unavailable"));
   getUserMedia.mockResolvedValue(fakeStream);
   Object.defineProperty(globalThis, "MediaRecorder", {
     configurable: true,
@@ -117,6 +130,7 @@ describe("useAgentVoiceInput", () => {
     });
 
     expect(onRecordingStart).toHaveBeenCalledTimes(1);
+    expect(mockWarmUp).toHaveBeenCalledTimes(1);
     expect(result.current.status).toBe("recording");
   });
 
@@ -336,5 +350,74 @@ describe("useAgentVoiceInput", () => {
     });
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(result.current.status).toBe("idle");
+  });
+
+  it("逐次文字起こしが使えるときは停止時に最終テキストを使う", async () => {
+    const finish = vi.fn(async () => ({ text: "進んだ文字起こし", final: true }));
+    const discard = vi.fn(async () => {});
+    mockStartPcm.mockResolvedValue({ finish, discard });
+    const { result, onTranscript } = setup();
+    await waitFor(() => expect(result.current.available).toBe(true));
+
+    await act(async () => {
+      await result.current.start();
+    });
+    const recorder = FakeMediaRecorder.instances[0];
+    act(() => recorder.emit(new Blob(["audio"], { type: "audio/webm" })));
+    act(() => result.current.stop());
+
+    await waitFor(() =>
+      expect(onTranscript).toHaveBeenCalledWith("進んだ文字起こし", "asess_1"),
+    );
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(mockTranscribe).not.toHaveBeenCalled();
+    await waitFor(() => expect(result.current.status).toBe("idle"));
+  });
+
+  it("逐次文字起こしが失敗したら一括アップロードへ戻る", async () => {
+    mockStartPcm.mockResolvedValue({
+      finish: vi.fn(async () => {
+        throw new Error("expired");
+      }),
+      discard: vi.fn(async () => {}),
+    });
+    const { result, onTranscript } = setup();
+    await waitFor(() => expect(result.current.available).toBe(true));
+
+    await act(async () => {
+      await result.current.start();
+    });
+    const recorder = FakeMediaRecorder.instances[0];
+    act(() => recorder.emit(new Blob(["audio"], { type: "audio/webm" })));
+    act(() => result.current.stop());
+
+    await waitFor(() => expect(mockTranscribe).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(onTranscript).toHaveBeenCalledWith("話した内容", "asess_1"),
+    );
+  });
+
+  it("録音中は部分結果を出し、破棄でストリームも捨てる", async () => {
+    let captured: PcmCaptureOptions | undefined;
+    const discard = vi.fn(async () => {});
+    mockStartPcm.mockImplementation(async (options) => {
+      captured = options;
+      return { finish: vi.fn(async () => ({ text: "", final: true })), discard };
+    });
+    const { result } = setup();
+    await waitFor(() => expect(result.current.available).toBe(true));
+
+    await act(async () => {
+      await result.current.start();
+    });
+    await waitFor(() => expect(captured).toBeDefined());
+
+    act(() => captured?.onPartial("今日は"));
+    expect(result.current.partialText).toBe("今日は");
+
+    act(() => result.current.discard());
+
+    await waitFor(() => expect(discard).toHaveBeenCalledTimes(1));
+    expect(result.current.partialText).toBe("");
   });
 });

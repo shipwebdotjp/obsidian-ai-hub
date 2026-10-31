@@ -17,8 +17,15 @@ class FakeModel:
         self.text = text
         self.calls: list[dict] = []
 
-    def transcribe(self, path, language=None, verbose=None):
-        self.calls.append({"path": path, "language": language, "verbose": verbose})
+    def transcribe(self, path, language=None, verbose=None, initial_prompt=None):
+        self.calls.append(
+            {
+                "path": path,
+                "language": language,
+                "verbose": verbose,
+                "initial_prompt": initial_prompt,
+            }
+        )
         return {"text": f"  {self.text}  "}
 
 
@@ -50,6 +57,16 @@ def test_local_whisper_loads_once_and_reuses(monkeypatch):
 
     assert loads == [("medium", "mps")]
     assert [call["language"] for call in model.calls] == ["ja", "ja"]
+
+
+def test_local_whisper_forwards_the_prompt(monkeypatch):
+    model = FakeModel()
+    _install_whisper(monkeypatch, lambda name, device=None: model)
+    transcriber = _local()
+
+    transcriber.transcribe(Path("a.wav"), "audio/wav", prompt="前の文")
+
+    assert model.calls[0]["initial_prompt"] == "前の文"
 
 
 def test_local_whisper_accepts_cpu_device(monkeypatch):
@@ -151,6 +168,28 @@ def test_remote_transcriber_sends_multipart_with_bearer_token(tmp_path):
     assert b'name="language"' in seen["body"] and b"ja" in seen["body"]
     assert b'filename="audio.webm"' in seen["body"]
     assert b"webm-audio-bytes" in seen["body"]
+
+
+def test_remote_transcriber_sends_the_prompt(tmp_path):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return httpx.Response(200, json={"text": "ok"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://stt.example.com/v1",
+        model="whisper-1",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+
+    transcriber.transcribe(audio, "audio/wav", prompt="前の文")
+
+    assert b'name="prompt"' in seen["body"]
+    assert "前の文".encode() in seen["body"]
 
 
 def test_remote_transcriber_omits_authorization_without_key(tmp_path):

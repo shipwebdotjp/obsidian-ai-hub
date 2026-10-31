@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getErrorMessage } from "../../utils/error";
-import { getSttStatus, transcribeAudio } from "../../api/client";
+import { getSttStatus, transcribeAudio, warmUpStt } from "../../api/client";
+import { startPcmCapture, type PcmCapture } from "./pcmStream";
 import type { SttStatus } from "../../api/types";
 
 export type VoiceInputStatus = "idle" | "requesting" | "recording" | "transcribing";
@@ -51,6 +52,7 @@ export function useAgentVoiceInput({
 }: UseAgentVoiceInputOptions) {
   const [status, setStatus] = useState<VoiceInputStatus>("idle");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [partialText, setPartialText] = useState("");
   const [sttStatus, setSttStatus] = useState<SttStatus | null>(null);
 
   const statusRef = useRef<VoiceInputStatus>("idle");
@@ -66,6 +68,8 @@ export function useAgentVoiceInput({
   const timerRef = useRef<number | null>(null);
   const tickRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const pcmRef = useRef<PcmCapture | null>(null);
+  const captureWantedRef = useRef(false);
   const sttStatusRef = useRef<SttStatus | null>(null);
   const stopRef = useRef<() => void>(() => {});
 
@@ -163,6 +167,9 @@ export function useAgentVoiceInput({
     // Stop read-aloud before opening the mic: speaker output would otherwise
     // be captured by the recording.
     onRecordingStartRef.current?.();
+    // Load the local model while the user speaks. Best-effort: a failure is
+    // reported by the transcription request itself, not here.
+    void warmUpStt().catch(() => undefined);
     setVoiceStatus("requesting");
 
     let stream: MediaStream;
@@ -197,6 +204,10 @@ export function useAgentVoiceInput({
       if (event.data && event.data.size > 0) chunksRef.current.push(event.data);
     };
     recorder.onstop = () => {
+      captureWantedRef.current = false;
+      const capture = pcmRef.current;
+      pcmRef.current = null;
+      const generationAtStop = generationRef.current;
       stopStream(streamRef.current);
       streamRef.current = null;
       recorderRef.current = null;
@@ -206,6 +217,8 @@ export function useAgentVoiceInput({
       const discarded = discardRef.current;
       discardRef.current = false;
       if (discarded) {
+        if (capture) void capture.discard();
+        setPartialText("");
         setVoiceStatus("idle");
         return;
       }
@@ -213,19 +226,52 @@ export function useAgentVoiceInput({
         type: recorder.mimeType || mimeType,
       });
       if (blob.size === 0) {
+        if (capture) void capture.discard();
         setVoiceStatus("idle");
         onErrorRef.current("録音が空でした。");
         return;
       }
       const maxBytes = sttStatusRef.current?.max_upload_bytes ?? 0;
       if (maxBytes > 0 && blob.size > maxBytes) {
+        if (capture) void capture.discard();
         setVoiceStatus("idle");
         onErrorRef.current("録音が大きすぎます。短く録音し直してください。");
         return;
       }
-      void uploadBlob(blob, targetSessionId);
+      if (!capture) {
+        void uploadBlob(blob, targetSessionId);
+        return;
+      }
+      // Progressive transcription is ready: only the tail is left. If anything
+      // is off, the full recording above is uploaded instead.
+      setVoiceStatus("transcribing");
+      void (async () => {
+        let result: { text: string; final: boolean } | null = null;
+        try {
+          result = await capture.finish();
+        } catch {
+          result = null;
+        }
+        if (generationAtStop !== generationRef.current) return;
+        const text = result?.text.trim() ?? "";
+        if (result?.final && text) {
+          setPartialText("");
+          setVoiceStatus("idle");
+          try {
+            await onTranscriptRef.current(text, targetSessionId);
+          } catch (err) {
+            onErrorRef.current(
+              getErrorMessage(err, "音声の文字起こしに失敗しました。"),
+            );
+          }
+          return;
+        }
+        setPartialText("");
+        void uploadBlob(blob, targetSessionId);
+      })();
     };
 
+    setPartialText("");
     try {
       recorder.start();
     } catch {
@@ -236,6 +282,25 @@ export function useAgentVoiceInput({
       onErrorRef.current("録音を開始できませんでした。");
       return;
     }
+
+    // Progressive capture is optional: setup failures silently fall back to
+    // the MediaRecorder file uploaded on stop.
+    captureWantedRef.current = true;
+    void startPcmCapture({
+      sessionId: targetSessionId,
+      stream,
+      onPartial: (text) => {
+        if (generation === generationRef.current) setPartialText(text);
+      },
+    })
+      .then((capture) => {
+        if (!captureWantedRef.current || generation !== generationRef.current) {
+          void capture.discard();
+          return;
+        }
+        pcmRef.current = capture;
+      })
+      .catch(() => undefined);
 
     const maxSeconds = Math.max(
       1,
@@ -261,6 +326,11 @@ export function useAgentVoiceInput({
 
   const discard = useCallback(() => {
     generationRef.current += 1;
+    captureWantedRef.current = false;
+    const capture = pcmRef.current;
+    pcmRef.current = null;
+    if (capture) void capture.discard();
+    setPartialText("");
     clearTimers();
     abortRef.current?.abort();
     abortRef.current = null;
@@ -301,6 +371,7 @@ export function useAgentVoiceInput({
     status,
     isBusy,
     elapsedSeconds,
+    partialText,
     maxDurationSeconds,
     start,
     stop,

@@ -455,6 +455,16 @@ export function AgentChatInput({
           )}
         </div>
       )}
+      {/* Progressive transcript while recording (best-effort preview). */}
+      {voice.available && voice.status === "recording" && voice.partialText && (
+        <p
+          data-testid="agent-voice-partial"
+          aria-live="polite"
+          className="mb-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500"
+        >
+          {voice.partialText}
+        </p>
+      )}
       {/* Row 1: textarea */}
       <textarea
         ref={chatInputRef}

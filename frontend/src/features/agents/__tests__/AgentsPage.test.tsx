@@ -27,6 +27,7 @@ vi.mock("../../../api/client", () => ({
   startAgentRun: vi.fn(),
   cancelAgentRun: vi.fn(),
   subscribeAgentRunEvents: vi.fn(),
+  warmUpStt: vi.fn(),
   getSttStatus: vi.fn().mockResolvedValue({
     enabled: false,
     provider: "local_whisper",

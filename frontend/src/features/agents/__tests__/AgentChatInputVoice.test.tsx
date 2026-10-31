@@ -112,6 +112,25 @@ describe("AgentChatInput voice input", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("録音中は暫定の文字起こしを表示する", () => {
+    render(
+      <AgentChatInput
+        {...baseProps({
+          voice: makeVoiceControls({
+            available: true,
+            status: "recording",
+            isBusy: true,
+            partialText: "今日は良い天気",
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId("agent-voice-partial").textContent).toContain(
+      "今日は良い天気",
+    );
+  });
+
   it("文字起こし中も送信を無効化する", () => {
     render(
       <AgentChatInput

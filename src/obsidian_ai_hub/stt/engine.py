@@ -63,8 +63,14 @@ class SttEngineTimeout(SttEngineError):
 
 @runtime_checkable
 class Transcriber(Protocol):
-    def transcribe(self, audio_path: Path, mime_type: str) -> str:
-        """Return the transcript for *audio_path*, or raise on failure."""
+    def transcribe(
+        self, audio_path: Path, mime_type: str, prompt: Optional[str] = None
+    ) -> str:
+        """Return the transcript for *audio_path*, or raise on failure.
+
+        *prompt* is previous text used as context for the next window; it is
+        only a hint and never stored.
+        """
         ...
 
 
@@ -113,13 +119,21 @@ class LocalWhisperTranscriber:
         self._last_used = time.monotonic()
         return self._model
 
-    def transcribe(self, audio_path: Path, mime_type: str) -> str:
+    def warm_up(self) -> None:
+        """Load the model now so the next transcription starts immediately."""
+        with self._lock:
+            self._load_model()
+
+    def transcribe(
+        self, audio_path: Path, mime_type: str, prompt: Optional[str] = None
+    ) -> str:
         with self._lock:
             model = self._load_model()
             try:
                 result = model.transcribe(
                     str(audio_path),
                     language=self.language,
+                    initial_prompt=prompt or None,
                     # ``None`` (not ``False``): whisper disables its tqdm bar
                     # only when verbose is not literally False.
                     verbose=None,
@@ -197,10 +211,14 @@ class OpenAICompatibleTranscriber:
             return None
         return {"Authorization": f"Bearer {self._api_key}"}
 
-    def transcribe(self, audio_path: Path, mime_type: str) -> str:
+    def transcribe(
+        self, audio_path: Path, mime_type: str, prompt: Optional[str] = None
+    ) -> str:
         data = {"model": self._model}
         if self._language:
             data["language"] = self._language
+        if prompt:
+            data["prompt"] = prompt
         filename = f"audio{MIME_EXTENSIONS.get(mime_type, '.bin')}"
         timeout = httpx.Timeout(self._request_timeout, connect=min(10.0, self._request_timeout))
         try:
@@ -317,6 +335,17 @@ def build_transcriber() -> Transcriber:
             request_timeout=float(config.STT_REQUEST_TIMEOUT_SECONDS),
         )
     return local_transcriber()
+
+
+def warm_up() -> None:
+    """Prepare the configured transcriber ahead of the first request.
+
+    Only the local provider has anything to load; remote providers are a no-op.
+    Raises SttConfigError / SttEngineError like a transcription would.
+    """
+    if configured_provider() != PROVIDER_LOCAL_WHISPER:
+        return
+    local_transcriber().warm_up()
 
 
 def release_if_idle(idle_seconds: int) -> bool:

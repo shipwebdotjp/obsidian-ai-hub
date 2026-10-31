@@ -9,6 +9,7 @@ export function makeVoiceControls(
     status: "idle",
     isBusy: false,
     elapsedSeconds: 0,
+    partialText: "",
     maxDurationSeconds: 300,
     start: async () => {},
     stop: () => {},

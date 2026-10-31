@@ -38,6 +38,7 @@ from obsidian_ai_hub.stt.engine import (
     SttEngineTimeout,
     build_transcriber,
     release_if_idle,
+    warm_up as warm_up_engine,
 )
 from obsidian_ai_hub.utils import config
 
@@ -139,6 +140,13 @@ def save_upload(stream: BinaryIO, mime_type: str, max_bytes: int) -> Path:
     return path
 
 
+def warm_up() -> None:
+    """Prepare the STT engine (local model load) without sending any audio."""
+    if not config.STT_ENABLED:
+        raise SttDisabled("stt is disabled")
+    warm_up_engine()
+
+
 def transcribe_upload(stream: BinaryIO, content_type: Optional[str]) -> str:
     """Validate one upload and return its transcript. Never persists audio."""
     if not config.STT_ENABLED:
@@ -190,6 +198,12 @@ async def _reaper_loop() -> None:
             )
         except Exception:  # noqa: BLE001 - the reaper must outlive one failure
             logger.warning("STT idle unload failed", exc_info=True)
+        try:
+            from obsidian_ai_hub.stt import streams
+
+            streams.purge_expired()
+        except Exception:  # noqa: BLE001 - never stop the reaper for this
+            logger.warning("STT stream purge failed", exc_info=True)
 
 
 @asynccontextmanager
@@ -216,4 +230,5 @@ __all__ = [
     "reaper_lifespan",
     "save_upload",
     "transcribe_upload",
+    "warm_up",
 ]

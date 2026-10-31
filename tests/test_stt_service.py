@@ -206,3 +206,22 @@ def test_disabled_stt_does_not_touch_the_disk(monkeypatch, temp_dir):
         stt_service.transcribe_upload(io.BytesIO(_wav_bytes(0.2)), "audio/wav")
     assert transcriber.calls == []
     assert list(temp_dir.iterdir()) == []
+
+
+def test_warm_up_delegates_to_the_engine(monkeypatch):
+    calls: list[bool] = []
+    monkeypatch.setattr(config, "STT_ENABLED", True)
+    monkeypatch.setattr(
+        "obsidian_ai_hub.stt.service.warm_up_engine", lambda: calls.append(True)
+    )
+
+    stt_service.warm_up()
+
+    assert calls == [True]
+
+
+def test_warm_up_is_disabled_with_stt(monkeypatch):
+    monkeypatch.setattr(config, "STT_ENABLED", False)
+
+    with pytest.raises(stt_service.SttDisabled):
+        stt_service.warm_up()

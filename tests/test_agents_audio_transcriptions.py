@@ -292,3 +292,26 @@ def test_transcript_and_draft_become_the_only_stored_message(
     assert [m["content"] for m in messages] == [combined]
     assert messages[0]["attachments"] in (None, [])
     assert list(temp_dir.iterdir()) == []
+
+
+def test_warmup_prepares_the_provider_without_audio(
+    client, auth_headers, monkeypatch
+):
+    calls: list[bool] = []
+    monkeypatch.setattr(stt_service, "warm_up", lambda: calls.append(True))
+
+    res = client.post("/api/v1/stt/warmup", headers=auth_headers)
+
+    assert res.status_code == 200
+    assert res.json() == {"ready": True}
+    assert calls == [True]
+
+
+def test_warmup_requires_a_bearer_token(client, monkeypatch):
+    calls: list[bool] = []
+    monkeypatch.setattr(stt_service, "warm_up", lambda: calls.append(True))
+
+    res = client.post("/api/v1/stt/warmup")
+
+    assert res.status_code == 401
+    assert calls == []
