@@ -44,6 +44,9 @@ DROP_EVIDENCE_MISSING = "evidence_missing"
 DROP_REF_NOT_FOUND = "ref_not_found"
 DROP_DUPLICATE_ACTIVE = "duplicate_active"
 DROP_PAST_ANCHOR = "past_anchor"
+DROP_RATIONALE_HAS_REF = "rationale_has_ref"
+
+_RATIONALE_REF_RE = re.compile(r"\bE\d+\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,11 @@ def _validate_candidate(
         return None, DROP_MISSING_FIELD
     if len(title) > MAX_TITLE_LENGTH or len(rationale) > MAX_RATIONALE_LENGTH:
         return None, DROP_TOO_LONG
+    # Internal evidence IDs (E#) belong in evidence.ref only. A title or
+    # rationale that leaks an internal ID violates the natural-language rule:
+    # drop without saving.
+    if _RATIONALE_REF_RE.search(rationale) or _RATIONALE_REF_RE.search(title):
+        return None, DROP_RATIONALE_HAS_REF
 
     evidence_line = _resolve_evidence_ref(item, evidence_index)
     if evidence_line is None:

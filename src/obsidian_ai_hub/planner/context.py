@@ -4,15 +4,19 @@ The planner may only propose items the person explicitly wrote down, so the
 context is deliberately narrow:
 
 - citable evidence lines from the last few daily notes (the only allowed
-  source of a proposal),
+  source of a proposal), each keeping its originating section kind
+  (goal / task / memo / reflection),
 - long-term memory (background only, never citable),
 - the authoritative upcoming schedule (duplicate avoidance),
 - pending Inbox approvals and past proposals (rendered separately).
 
 Activity logs, day/week summaries, research themes and active projects are
 excluded on purpose: inferring "what to do next" from work records is the
-noise this design removes. Each block degrades gracefully to an empty string
-when its source fails.
+noise this design removes. Reflection lines are included, but only explicit
+future matters, deadlines, or unfinished items in them may become candidates;
+past activity and completion reports must never be turned into speculative
+tasks. Each block degrades gracefully to an empty string when its source
+fails.
 """
 
 from __future__ import annotations
@@ -42,13 +46,17 @@ def _build_evidence_block(evidence_lines: list[notes.EvidenceLine]) -> str:
     lines = [
         "## ユーザーが自分で書いた用件（候補の根拠にできる唯一の材料）",
         "evidence.ref には各行頭の [E番号] をそのまま使う。",
+        "行末の [目標] / [タスク] / [メモ] / [振り返り] は元のセクション種別。",
+        "振り返りは未完了・期限・未来の明記がある行だけが候補化対象で、",
+        "過去・完了の記録（受け取った・返信した・準備を進めた等）は根拠にしない。",
     ]
     current_day: date | None = None
     for line in evidence_lines:
         if line.date != current_day:
             current_day = line.date
             lines.append(f"### {current_day.isoformat()}")
-        lines.append(f"[{line.ref}] {line.text}")
+        section = getattr(line, "section", "") or notes.SECTION_MEMO
+        lines.append(f"[{line.ref}] {line.text} [{notes.section_label(section)}]")
     return "\n".join(lines)
 
 

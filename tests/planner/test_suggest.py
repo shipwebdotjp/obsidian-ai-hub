@@ -142,14 +142,14 @@ def test_generate_proposals_creates_and_persists_candidates():
                     "start_time": "2099-08-26T10:00:00",
                     "end_time": "2099-08-26T10:30:00",
                     "location": "駅前クリニック",
-                    "rationale": "E2 に予約することが書かれているため",
+                    "rationale": "歯科検診の予約が必要なため",
                     "evidence": {"ref": "E2"},
                 },
                 {
                     "kind": "reminder",
                     "title": "本を返却する",
                     "due_date": "2099-08-20",
-                    "rationale": "E1 に返却期限が書かれているため",
+                    "rationale": "返却期限が明記されているため",
                     "evidence": {"ref": "E1"},
                 },
             ]
@@ -286,7 +286,7 @@ def test_quoted_evidence_is_resolved_as_a_rescue_path():
                     "kind": "reminder",
                     "title": "本を返却する",
                     "due_date": "2099-08-20",
-                    "rationale": "E1 に返却期限が書かれているため",
+                    "rationale": "返却期限が明記されているため",
                     "evidence": {"quote": "本を図書館に返す"},
                 }
             ]
@@ -663,3 +663,124 @@ def test_reminder_without_due_date_is_still_allowed():
 
     assert len(result.created) == 1
     assert result.created[0]["due_date"] is None
+
+
+def test_rationale_with_internal_id_is_dropped():
+    llm_response = json.dumps(
+        {
+            "candidates": [
+                {
+                    "kind": "reminder",
+                    "title": "本を返却する",
+                    "due_date": "2099-08-20",
+                    "rationale": "E1 に返却期限が書かれているため",
+                    "evidence": {"ref": "E1"},
+                },
+                {
+                    "kind": "reminder",
+                    "title": "歯科検診の予約",
+                    "due_date": "2099-08-20",
+                    "rationale": "予約が必要なため",
+                    "evidence": {"ref": "E2"},
+                },
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    result, _ = _generate(llm_response)
+
+    assert len(result.created) == 1
+    assert result.created[0]["title"] == "歯科検診の予約"
+    assert result.dropped == {suggest.DROP_RATIONALE_HAS_REF: 1}
+    assert "E1" not in result.created[0]["rationale"]
+    assert "[E" not in result.created[0]["rationale"]
+
+
+def test_bracketed_internal_id_in_rationale_is_dropped():
+    llm_response = json.dumps(
+        {
+            "candidates": [
+                {
+                    "kind": "reminder",
+                    "title": "本を返却する",
+                    "due_date": "2099-08-20",
+                    "rationale": "[E1] の行が根拠",
+                    "evidence": {"ref": "E1"},
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    result, _ = _generate(llm_response)
+
+    assert result.created == []
+    assert result.dropped == {suggest.DROP_RATIONALE_HAS_REF: 1}
+
+
+def test_reflection_unfinished_evidence_creates_proposal():
+    reflection_lines = [
+        notes.EvidenceLine(
+            ref="E1",
+            date=date(2026, 10, 29),
+            text="返信がまだ必要",
+            section=notes.SECTION_REFLECTION,
+        ),
+    ]
+    llm_response = json.dumps(
+        {
+            "candidates": [
+                {
+                    "kind": "reminder",
+                    "title": "返信する",
+                    "due_date": "2099-08-20",
+                    "rationale": "未完了の返信が明記されているため",
+                    "evidence": {"ref": "E1"},
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+    with (
+        patch.object(
+            suggest.notes, "collect_citable_lines", return_value=reflection_lines
+        ),
+        patch.object(
+            suggest.context,
+            "build_planner_context_pack",
+            return_value="MARKER_CONTEXT_PACK",
+        ),
+        patch.object(
+            suggest.llm_client, "generate_llm_response", return_value=llm_response
+        ),
+    ):
+        result = suggest.run_generation()
+
+    assert len(result.created) == 1
+    assert result.created[0]["title"] == "返信する"
+    assert store.list_proposals(status="proposed") != []
+
+
+def test_evidence_block_keeps_section_kind():
+    pack = context.build_planner_context_pack(
+        [
+            notes.EvidenceLine(
+                ref="E1",
+                date=date(2026, 10, 29),
+                text="返信がまだ必要",
+                section=notes.SECTION_REFLECTION,
+            ),
+            notes.EvidenceLine(
+                ref="E2",
+                date=date(2026, 10, 29),
+                text="本を図書館に返す",
+                section=notes.SECTION_TASK,
+            ),
+        ]
+    )
+
+    assert "[E1] 返信がまだ必要" in pack
+    assert "振り返り" in pack
+    assert "[E2] 本を図書館に返す" in pack
