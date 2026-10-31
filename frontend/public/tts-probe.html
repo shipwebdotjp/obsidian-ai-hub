@@ -114,8 +114,9 @@
     <div id="status">待機中</div>
 
     <div class="row">
-      <button id="run-managed" disabled>Managed MSE（一括追記）</button>
-      <button id="run-managed-append" disabled>Managed MSE（再生中の追記）</button>
+      <button id="run-managed-stream" disabled>Managed MSE（管理モード / P3想定）</button>
+      <button id="run-managed" disabled>Managed MSE（一括追記・参考）</button>
+      <button id="run-managed-append" disabled>Managed MSE（一括+再生中追記・参考）</button>
       <button id="run-mse" disabled>MediaSource（比較）</button>
       <button id="run-blob" disabled>Blob（現行 iPhone）</button>
       <button id="run-autoplay" disabled>自動再生（ジェスチャーなし）</button>
@@ -246,6 +247,7 @@
 
       function resetAudioButtons(enabled) {
         for (const id of [
+          "run-managed-stream",
           "run-managed",
           "run-managed-append",
           "run-mse",
@@ -444,6 +446,144 @@
         }
       }
 
+
+      /**
+       * P3 想定: ManagedMediaSource の streaming 状態に従い、再生位置の少し先
+       * だけを追記する。endstreaming で止まり、startstreaming で再開する。
+       * 一括追記は quota に当たるため、この管理方法が実用可否の判定になる。
+       */
+      async function runManagedStreaming() {
+        const Ctor = window.ManagedMediaSource;
+        if (typeof Ctor === "undefined") {
+          return { mode: "managed-stream", pass: false, reason: "ManagedMediaSource is unavailable" };
+        }
+        // Keep the probe bounded: about 90 seconds of the loaded audio.
+        const bytes = state.bytes.subarray(0, Math.min(state.bytes.length, 1_500_000));
+        const events = [];
+        const mediaSource = new Ctor();
+        const url = URL.createObjectURL(mediaSource);
+        const audio = new Audio();
+        audio.preload = "auto";
+        audio.disableRemotePlayback = true;
+        audio.src = url;
+        for (const type of ["error", "playing", "waiting", "pause", "ended", "loadedmetadata"]) {
+          audio.addEventListener(type, () => events.push(`audio:${type}`));
+        }
+        for (const type of ["sourceopen", "sourceended", "sourceclose", "startstreaming", "endstreaming"]) {
+          mediaSource.addEventListener(type, () => events.push(`ms:${type}`));
+        }
+        let pumping = false;
+        let offset = 0;
+        let quotaErrors = 0;
+        let appendedBytes = 0;
+        let sourceBuffer = null;
+
+        const bufferedAhead = () => {
+          if (!sourceBuffer) return 0;
+          const buffered = sourceBuffer.buffered;
+          for (let i = 0; i < buffered.length; i += 1) {
+            if (audio.currentTime >= buffered.start(i) && audio.currentTime <= buffered.end(i)) {
+              return buffered.end(i) - audio.currentTime;
+            }
+          }
+          return buffered.length ? buffered.end(buffered.length - 1) - audio.currentTime : 0;
+        };
+
+        async function pump() {
+          if (pumping || !sourceBuffer || !mediaSource.streaming) return;
+          pumping = true;
+          try {
+            while (
+              mediaSource.streaming &&
+              offset < bytes.length &&
+              bufferedAhead() < 15
+            ) {
+              const chunk = bytes.subarray(offset, offset + 32768);
+              try {
+                sourceBuffer.appendBuffer(chunk);
+              } catch (error) {
+                if (error.name === "QuotaExceededError") {
+                  quotaErrors += 1;
+                  return;
+                }
+                throw error;
+              }
+              offset += chunk.length;
+              appendedBytes += chunk.length;
+              await once(sourceBuffer, "updateend", 5000);
+            }
+          } finally {
+            pumping = false;
+          }
+        }
+
+        try {
+          audio.load();
+          await once(mediaSource, "sourceopen", 8000);
+          sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
+          sourceBuffer.addEventListener("bufferedchange", () => void pump());
+          mediaSource.addEventListener("startstreaming", () => void pump());
+          audio.defaultPlaybackRate = 1.5;
+          audio.playbackRate = 1.5;
+          audio.preservesPitch = true;
+
+          // Give the browser a moment to start streaming, then prime and play.
+          await Promise.race([
+            once(mediaSource, "startstreaming", 2000).catch(() => undefined),
+            sleep(2000),
+          ]);
+          await pump();
+          let playError = null;
+          try {
+            await audio.play();
+          } catch (error) {
+            playError = `${error.name}:${error.message}`;
+          }
+          const startTime = audio.currentTime;
+          const started = Date.now();
+          while (Date.now() - started < 6000) {
+            await pump();
+            await sleep(100);
+          }
+          const result = {
+            mode: "managed-stream",
+            playError,
+            quotaErrors,
+            appendedBytes,
+            events,
+            buffered: ranges(sourceBuffer.buffered),
+            streaming: mediaSource.streaming,
+            ...measure(audio),
+          };
+          const verdict = summarize(result, startTime);
+          audio.pause();
+          try {
+            if (mediaSource.readyState === "open") mediaSource.endOfStream();
+          } catch {
+            /* ignore */
+          }
+          audio.removeAttribute("src");
+          URL.revokeObjectURL(url);
+          return { ...result, ...verdict };
+        } catch (error) {
+          try {
+            audio.pause();
+            audio.removeAttribute("src");
+          } catch {
+            /* ignore */
+          }
+          URL.revokeObjectURL(url);
+          return {
+            mode: "managed-stream",
+            pass: false,
+            quotaErrors,
+            appendedBytes,
+            error: `${error.name || "Error"}: ${error.message || String(error)}`,
+            events,
+          };
+        }
+      }
+
       async function runBlob() {
         const url = URL.createObjectURL(
           new Blob([state.bytes], { type: "audio/mpeg" }),
@@ -547,6 +687,9 @@
         }
       });
 
+      document.getElementById("run-managed-stream").addEventListener("click", () =>
+        showResult(runManagedStreaming()),
+      );
       document.getElementById("run-managed").addEventListener("click", () =>
         showResult(runMse("managed", false)),
       );

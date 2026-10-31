@@ -219,6 +219,25 @@ P3の実装前に、iPhone Safari で **ManagedMediaSource に `audio/mpeg` を�
 方式が決まるまで、P3の再生トランスポート実装には着手しない。**サーバー正本のセグメント・キャッシュ設計
 （次のステップ）は方式に依存しない**ため、判定と並行して進めてよい。
 
+**実機結果（2026-10-31、iPhone Safari / iOS 18.7）**
+
+| 項目 | 結果 |
+| --- | --- |
+| `MediaSource` / `ManagedMediaSource` | undefined / function |
+| `audio/mpeg`（Managed） | 対応（`codecs="mp3"` も可） |
+| 16kHz AudioContext / AudioWorklet / preservesPitch | すべて利用可 |
+| ジェスチャーなし自動再生（`?autoplay=1`） | **NotAllowedError（ブロック）** |
+| Managed MSE 一括追記 | `sourceopen` → `startstreaming` → `loadedmetadata` → `endstreaming` の後 **QuotaExceededError** |
+| Blob（現行） | PASS（456秒・7.3MB、1.5x、音程維持） |
+
+- 一括追記の QuotaExceeded は**想定内**。ManagedMediaSource はバッファをブラウザが管理し、
+  `endstreaming`（もう送るな）を無視して積むと quota に当たる。P3想定の
+  「`startstreaming` で再開し、再生位置の少し先だけ追記する」管理モードで再判定する。
+  プローブに **Managed MSE（管理モード / P3想定）** を追加した。
+- **ジェスチャーなし自動再生は iPhone ではブロックされる。** P0 の `blocked` 表示と手動再生は
+  この前提どおり。P3でも「Run完了後に自動で喋り出す」は iPhone では成立しないため、
+  手動開始、またはトグル操作時に音声要素をアンロックする（無音を一度再生する）案を別途判断する。
+
 **目的**: LLMの `text_append` に追従して、文が揃った時点で読み始める。
 
 **サーバー**
