@@ -290,14 +290,15 @@ export function createMediaSourcePlayer(rate: number): SpeechPlayer {
         if (!chunk) break;
         if (!started) {
           started = true;
-          try {
-            await audio.play();
-          } catch (error) {
+          // Ask for playback but keep appending: with MediaSource nothing is
+          // buffered yet, so `play()` stays pending until the first append.
+          // Awaiting it here would stall the pump and append nothing at all,
+          // leaving the UI in "playing" with silence forever.
+          audio.play().catch((error: unknown) => {
             // Blocked autoplay or a decoder failure: report it instead of
             // staying in "playing" with silence until the watchdog fires.
-            fail(error);
-            return;
-          }
+            if (!stopped) fail(error);
+          });
         }
         sourceBuffer.appendBuffer(chunk as BufferSource);
         await once(sourceBuffer, "updateend");
