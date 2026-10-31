@@ -59,7 +59,7 @@
 - [一覧のページングはページ送りを標準、会話履歴のみ逆方向キーセット](10-Decisions-Web.md#一覧のページングはページ送りを標準会話履歴のみ逆方向キーセット)（2026-09-19）
 - [Agent Skills 明示呼び出しの Per-Run 文脈注入設計](../docs/adr/agent-skills-explicit-per-run-context-injection.md)（ADR）
 - [Agent 会話の Vault ファイル参照（Per-Turn 文脈注入設計）](../docs/adr/agent-vault-context-refs.md)（ADR）
-- [エージェント応答の読み上げをローカル TTS + BFF 構成にする](../docs/tts/adr/local-tts-architecture.md)（ADR、2026-10-30。仕様は [docs/tts/specification.md](../docs/tts/specification.md)）
+- [エージェント応答の読み上げを BFF + 設定可能な TTS プロバイダにする](../docs/tts/adr/local-tts-architecture.md)（ADR、2026-10-30。2026-10-31 に `openai_compatible` を追加。仕様は [docs/tts/specification.md](../docs/tts/specification.md)）
 - [Task Agent MVP 仕様](../docs/task-agent/specification.md)（2026-09-14）。文書群の入口は [docs/task-agent/README.md](../docs/task-agent/README.md)。判断記録は [docs/task-agent/adr/](../docs/task-agent/adr/) 配下:
   - [SQLiteをTask状態の正本とする](../docs/task-agent/adr/sqlite-as-task-state-source-of-truth.md)
   - [CLI投入・WebUI操作・Webサーバー同居worker](../docs/task-agent/adr/cli-intake-webui-hitl-resident-worker.md)

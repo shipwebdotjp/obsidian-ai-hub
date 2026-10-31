@@ -11,8 +11,9 @@ Operation-scenario contract (see ``docs/development-quality-playbook.md``):
 | --- | --- | --- | --- | --- | --- | --- |
 | 要求 | `session_id` + `message_id`。本文の正本は `agent_messages.content` | `message_id` | なし | 応答 | 不正は例外（route が 400/404） | なし |
 | 正規化 | DB の Markdown | `NORM_VERSION` + テキスト | なし | 合成 | 空なら `MessageNotSpeakable`（409） | なし |
-| 照会 | キー | sha256 | 既存ファイル | 応答 | 破損は miss 扱い | なし |
-| 合成 | 正規化テキスト | — | 一時ファイル | 応答 | 初回チャンクの失敗は 502/504 | なし |
+| プロバイダ解決 | サーバー設定の provider / base_url / model / voice | `EngineIdentity`（秘密を含まない） | なし | 照会 | 未知 provider・不正 URL は `TtsConfigError`（503） | なし |
+| 照会 | キー | sha256 | 既存ファイル | 応答 | 破損は miss 扱い。hit なら上流へ送らない | なし |
+| 合成 | 正規化テキスト + `EngineIdentity` | — | 一時ファイル | 応答 | 初回チャンクの失敗は 502/504。自動リトライしない | 外部プロバイダでは本文の送信 |
 | 確定 | 完成した音声 | キー | `<cache>/<xx>/<key>.mp3` | 次回の照会 | 途中終了では `abort()`（残さない） | アプリ外ファイル書込み |
 """
 
@@ -93,13 +94,12 @@ def prepare(session_id: str, message_id: str) -> SpeechPlan:
     identity = engine_identity()
     key = cache.cache_key(
         norm_version=NORM_VERSION,
+        provider=identity.provider,
         engine=identity.engine,
+        endpoint=identity.endpoint,
         model=identity.model,
         voice=identity.voice,
-        lang_code=(
-            str(config.TTS_KOKORO_LANG_CODE) if identity.engine == "kokoro" else ""
-        ),
-        ref_text=str(config.TTS_IRODORI_REF_TEXT or "") if identity.engine == "irodori" else "",
+        settings=identity.settings,
         speed=GENERATION_SPEED,
         text=text,
     )

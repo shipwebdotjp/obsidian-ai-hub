@@ -12,26 +12,34 @@ Web サーバーは job_runner・hitl-worker と同様に LaunchAgent で常駐�
 
 ```bash
 make start / make stop    # job_runner
-make restart              # job_runner + Web サーバー + hitl-worker + 読み上げエンジンを再起動
+make restart              # job_runner + Web サーバー + hitl-worker を再起動
 make restart-web          # Web サーバーのみ再起動（コード変更時）
 make status-web           # Web サーバーの状態
 make logs-web / make errorlogs-web
 make reload-web           # plist 再読み込み（設定変更時）
 ```
 
-メッセージの読み上げを使う場合のみ、ローカル音声エンジンも常駐させます
+メッセージの読み上げで **ローカルの MLX エンジン（`tts.provider: mlx_audio`）** を
+使う場合だけ、音声エンジンも常駐させます
 （[AIエージェント](features/agents.md#応答を読み上げる)）。
+`openai_compatible` を使う場合、MLX のセットアップと LaunchAgent は不要です。
+`make install-all` と通常の `make restart` は MLX LaunchAgent を登録・再起動しません。
 
 ```bash
-make install-tts          # 初回登録（mlx-audio が必要）
+make setup-tts            # 初回のみ（mlx-audio の venv・辞書）
+make install-tts          # MLX を使う場合の初回登録
 make restart-tts          # モデル・設定変更時
 make status-tts           # 状態
 make logs-tts / make errorlogs-tts
 ```
 
-音声エンジンは `127.0.0.1:8768` でのみ待ち受け、認証を持ちません。tailnet や
+MLX の音声エンジンは `127.0.0.1:8768` でのみ待ち受け、認証を持ちません。tailnet や
 リバースプロキシの背後に置かないでください。停止していても Web サーバーは動作し、
 読み上げボタンを押したときだけエラーになります。
+
+OpenAI 互換プロバイダを使う場合は、接続先・model・voice を
+[設定](settings/configuration.md#読み上げ任意)の YAML に、`TTS_API_KEY` を `.env` に
+置きます。非 loopback は HTTPS が必須です。
 
 フロントエンドを変更した場合は `make npm-build` で `dist` を更新してから
 `make restart-web` を実行します。

@@ -61,9 +61,44 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 
 ### 読み上げ（任意）
 
-`TTS_ENABLED`、`TTS_BASE_URL`、`TTS_ENGINE`、`TTS_KOKORO_MODEL`、`TTS_KOKORO_VOICE`、
-`TTS_CACHE_DIR`、`TTS_CACHE_MAX_BYTES`、`TTS_MAX_CHARS`。設定すると YAML より優先されます
+`TTS_ENABLED`、`TTS_PROVIDER`、`TTS_BASE_URL`、`TTS_MODEL`、`TTS_VOICE`、`TTS_ENGINE`、
+`TTS_KOKORO_MODEL`、`TTS_KOKORO_VOICE`、`TTS_CACHE_DIR`、`TTS_CACHE_MAX_BYTES`、
+`TTS_MAX_CHARS`。設定すると YAML より優先されます
 （[AIエージェント](../features/agents.md#応答を読み上げる)）。
+
+接続先は YAML の `tts.provider` で選びます。`provider` がない既存の設定は
+`mlx_audio`（ローカルの MLX）として扱われます。`TTS_API_KEY` だけは YAML に
+書かず、`.env` に置きます。
+
+**リモートの OpenAI 互換プロバイダ**（HTTPS 必須。正規化した本文が接続先へ送られます）:
+
+```yaml
+tts:
+  enabled: true
+  provider: openai_compatible
+  base_url: https://tts.example.com/v1   # /v1 まで。アプリが /audio/speech を付ける
+  model: gpt-4o-mini-tts
+  voice: alloy
+```
+
+```bash
+# .env
+TTS_API_KEY=...
+```
+
+**ローカルの認証なし OpenAI 互換サーバー**（loopback の HTTP は許可。キー不要）:
+
+```yaml
+tts:
+  enabled: true
+  provider: openai_compatible
+  base_url: http://127.0.0.1:8080/v1
+  model: kokoro
+  voice: jf_alpha
+```
+
+非 loopback の HTTP や、`https://user:pass@host/...` のような資格情報入りの URL は
+読み上げ時に拒否されます（設定不正として 503）。
 
 ## `config/config.yml` の構成
 
@@ -140,6 +175,7 @@ healthcare:
 
 tts:
   enabled: true
+  provider: mlx_audio                     # mlx_audio | openai_compatible
   base_url: http://127.0.0.1:8768
   engine: kokoro                          # kokoro | irodori
   kokoro_model: mlx-community/Kokoro-82M-bf16
@@ -147,6 +183,9 @@ tts:
   cache_dir: /Users/you/.config/obsidian-ai-hub/tts-cache
   cache_max_bytes: 1073741824             # 1 GiB、古い順に削除
 ```
+
+OpenAI 互換プロバイダの設定例は
+[読み上げ（任意）](#読み上げ任意)を参照してください。
 
 日次・週次・月次の構造化要約には長期記憶を注入しません。既存の `memory.purposes.summarize-day` / `summarize-week` / `summarize-month` の設定は要約生成では参照されないため、削除できます。
 

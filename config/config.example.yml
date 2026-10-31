@@ -247,10 +247,12 @@ review_draft:
   max_goals: 5
   max_focuses_per_goal: 3
 
-# Agent message text-to-speech (local mlx_audio.server, see docs/tts/specification.md)
+# Agent message text-to-speech (see docs/tts/specification.md)
+# Default (and the meaning of a missing `provider`): local MLX engine.
+# The MLX server is unauthenticated: keep it on loopback only.
 tts:
   enabled: true
-  # The engine server is unauthenticated: keep it on loopback only.
+  provider: mlx_audio         # mlx_audio | openai_compatible
   base_url: http://127.0.0.1:8768
   engine: kokoro              # kokoro | irodori
   kokoro_model: mlx-community/Kokoro-82M-bf16
@@ -265,3 +267,19 @@ tts:
   first_chunk_timeout_seconds: 10
   request_timeout_seconds: 120
   max_chars: 12000
+
+  # --- OpenAI-compatible remote provider ---------------------------------
+  # HTTPS is required for non-loopback endpoints. The normalized message
+  # text is sent to this endpoint. Put the key in .env only:
+  #   TTS_API_KEY=...
+  # provider: openai_compatible
+  # base_url: https://tts.example.com/v1   # include /v1; /audio/speech is appended
+  # model: gpt-4o-mini-tts
+  # voice: alloy
+
+  # --- Local OpenAI-compatible server without authentication -------------
+  # Loopback HTTP is allowed. Leave TTS_API_KEY unset when the server has no auth.
+  # provider: openai_compatible
+  # base_url: http://127.0.0.1:8080/v1
+  # model: kokoro
+  # voice: jf_alpha

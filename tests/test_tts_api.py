@@ -1,5 +1,8 @@
+import json
+import logging
 import uuid
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -7,8 +10,11 @@ from obsidian_ai_hub.agents import store
 from obsidian_ai_hub.tts import service as tts_service
 from obsidian_ai_hub.tts.engine import (
     EngineIdentity,
+    MlxAudioEngine,
+    OpenAICompatibleEngine,
     TtsEngineError,
     TtsEngineTimeout,
+    engine_identity,
 )
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.web.app import create_app
@@ -62,6 +68,30 @@ def engine(monkeypatch):
     fake = FakeEngine()
     monkeypatch.setattr("obsidian_ai_hub.web.routes.tts.build_engine", lambda: fake)
     return fake
+
+
+def _install_openai_engine(
+    monkeypatch,
+    handler,
+    *,
+    api_key: str = "test-api-key",
+    base_url: str = "https://tts.example.com/v1",
+):
+    monkeypatch.setattr(config, "TTS_PROVIDER", "openai_compatible")
+    monkeypatch.setattr(config, "TTS_BASE_URL", base_url)
+    monkeypatch.setattr(config, "TTS_MODEL", "gpt-4o-mini-tts")
+    monkeypatch.setattr(config, "TTS_VOICE", "alloy")
+    monkeypatch.setattr(config, "TTS_API_KEY", api_key)
+    engine = OpenAICompatibleEngine(
+        base_url=base_url.rstrip("/"),
+        identity=engine_identity(),
+        api_key=api_key,
+        transport=httpx.MockTransport(handler),
+    )
+    monkeypatch.setattr(
+        "obsidian_ai_hub.web.routes.tts.build_engine", lambda: engine
+    )
+    return engine
 
 
 def _create_message(content: str, role: str = "assistant"):
@@ -196,6 +226,7 @@ def test_status_reports_enabled_and_norm_version(client, auth_headers):
     assert res.status_code == 200
     body = res.json()
     assert body["enabled"] is True
+    assert body["provider"] == "mlx_audio"
     assert body["norm_version"] == "v1"
 
 
@@ -230,3 +261,262 @@ def test_missing_cache_file_falls_back_to_synthesis(
     assert res.status_code == 200
     assert res.content == b"ID3-audio-1-audio-2"
     assert engine.calls == 1
+
+
+def test_openai_compatible_sends_standard_payload_once_and_caches(
+    client, auth_headers, tts_env, monkeypatch
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=b"ID3-openai-audio")
+
+    _install_openai_engine(monkeypatch, handler)
+    session_id, message = _create_message("## 見出し\n\n本文です。")
+
+    first = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+    second = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert first.status_code == 200
+    assert first.content == b"ID3-openai-audio"
+    assert first.headers["x-tts-cache"] == "miss"
+    assert second.status_code == 200
+    assert second.headers["x-tts-cache"] == "hit"
+    # A cache hit must not call the external provider again.
+    assert len(requests) == 1
+
+    request = requests[0]
+    assert str(request.url) == "https://tts.example.com/v1/audio/speech"
+    assert request.headers["authorization"] == "Bearer test-api-key"
+    body = json.loads(request.content)
+    assert body == {
+        "model": "gpt-4o-mini-tts",
+        "input": body["input"],
+        "voice": "alloy",
+        "response_format": "mp3",
+    }
+    assert "#" not in body["input"]
+    assert "本文です。" in body["input"]
+    for mlx_only in ("lang_code", "speed", "stream", "ref_audio", "ref_text"):
+        assert mlx_only not in body
+    assert len(list(tts_env.rglob("*.mp3"))) == 1
+
+
+def test_openai_compatible_allows_missing_key_for_local_server(
+    client, auth_headers, tts_env, monkeypatch
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=b"ID3-local")
+
+    _install_openai_engine(
+        monkeypatch,
+        handler,
+        api_key="",
+        base_url="http://127.0.0.1:8080/v1",
+    )
+    session_id, message = _create_message("ローカル互換サーバーです。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert res.status_code == 200
+    assert len(requests) == 1
+    assert "authorization" not in requests[0].headers
+
+
+def test_mlx_provider_keeps_legacy_payload_and_no_auth(
+    client, auth_headers, tts_env, monkeypatch
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=b"ID3-mlx")
+
+    monkeypatch.setattr(config, "TTS_PROVIDER", "mlx_audio")
+    monkeypatch.setattr(config, "TTS_BASE_URL", "http://127.0.0.1:8768")
+    monkeypatch.setattr(config, "TTS_ENGINE", "kokoro")
+    monkeypatch.setattr(config, "TTS_KOKORO_MODEL", "mlx-community/Kokoro-82M-bf16")
+    monkeypatch.setattr(config, "TTS_KOKORO_VOICE", "jf_alpha")
+    monkeypatch.setattr(config, "TTS_KOKORO_LANG_CODE", "j")
+    monkeypatch.setattr(config, "TTS_API_KEY", "must-not-be-sent")
+    engine = MlxAudioEngine(
+        base_url="http://127.0.0.1:8768",
+        identity=engine_identity(),
+        lang_code="j",
+        transport=httpx.MockTransport(handler),
+    )
+    monkeypatch.setattr(
+        "obsidian_ai_hub.web.routes.tts.build_engine", lambda: engine
+    )
+    session_id, message = _create_message("MLX の本文です。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert res.status_code == 200
+    assert len(requests) == 1
+    request = requests[0]
+    assert str(request.url) == "http://127.0.0.1:8768/v1/audio/speech"
+    assert "authorization" not in request.headers
+    body = json.loads(request.content)
+    assert body["model"] == "mlx-community/Kokoro-82M-bf16"
+    assert body["voice"] == "jf_alpha"
+    assert body["lang_code"] == "j"
+    assert body["speed"] == 1.0
+    assert body["stream"] is True
+    assert body["response_format"] == "mp3"
+
+
+def test_cache_key_separates_provider_and_endpoint_and_ignores_key(
+    tts_env, monkeypatch
+):
+    session_id, message = _create_message("キャッシュ識別の本文です。")
+
+    def plan_key(provider: str, endpoint: str, api_key: str) -> str:
+        monkeypatch.setattr(config, "TTS_PROVIDER", provider)
+        monkeypatch.setattr(config, "TTS_BASE_URL", endpoint)
+        monkeypatch.setattr(config, "TTS_API_KEY", api_key)
+        return tts_service.prepare(session_id, message["message_id"]).key
+
+    endpoint_a = "https://tts-a.example.com/v1"
+    endpoint_b = "https://tts-b.example.com/v1"
+    base = plan_key("openai_compatible", endpoint_a, "key-a")
+    assert plan_key("openai_compatible", endpoint_a, "key-b") == base
+    assert plan_key("openai_compatible", endpoint_b, "key-a") != base
+    assert plan_key("mlx_audio", endpoint_a, "key-a") != base
+
+
+@pytest.mark.parametrize(
+    "provider,endpoint",
+    [
+        ("bogus", "https://tts.example.com/v1"),
+        ("openai_compatible", "http://tts.example.com/v1"),
+        ("openai_compatible", "https://user:pass@tts.example.com/v1"),
+        ("openai_compatible", "not-a-url"),
+    ],
+)
+def test_invalid_provider_configuration_is_503_without_upstream(
+    client, auth_headers, tts_env, monkeypatch, provider, endpoint
+):
+    monkeypatch.setattr(config, "TTS_PROVIDER", provider)
+    monkeypatch.setattr(config, "TTS_BASE_URL", endpoint)
+    monkeypatch.setattr(
+        "obsidian_ai_hub.web.routes.tts.build_engine",
+        lambda: pytest.fail("build_engine must not run for invalid config"),
+    )
+    session_id, message = _create_message("設定不正の本文です。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert res.status_code == 503
+    assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []
+
+
+def test_openai_connection_failure_is_502_without_cache(
+    client, auth_headers, tts_env, monkeypatch
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        raise httpx.ConnectError("connection refused")
+
+    _install_openai_engine(monkeypatch, handler)
+    session_id, message = _create_message("接続できない本文です。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert res.status_code == 502
+    assert len(requests) == 1
+    assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []
+
+
+def test_openai_upstream_error_does_not_leak_key_or_body(
+    client, auth_headers, tts_env, monkeypatch, caplog
+):
+    caplog.set_level(logging.WARNING)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(500, content=b"upstream-secret-body")
+
+    _install_openai_engine(monkeypatch, handler)
+    session_id, message = _create_message("上流エラーの本文です。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert res.status_code == 502
+    assert len(requests) == 1  # no automatic retry
+    assert "test-api-key" not in res.text
+    assert "upstream-secret-body" not in res.text
+    assert "test-api-key" not in caplog.text
+    assert "upstream-secret-body" not in caplog.text
+    assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []
+
+
+def test_openai_redirect_is_not_followed(
+    client, auth_headers, tts_env, monkeypatch
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            302, headers={"location": "https://elsewhere.example.com/audio"}
+        )
+
+    _install_openai_engine(monkeypatch, handler)
+    session_id, message = _create_message("リダイレクトの本文です。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert res.status_code == 502
+    assert len(requests) == 1
+    assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []
+
+
+class FailingAfterFirstChunkEngine:
+    identity = EngineIdentity(
+        engine="kokoro", model="mlx-community/Kokoro-82M-bf16", voice="jf_alpha"
+    )
+
+    def stream(self, text):
+        async def gen():
+            yield b"ID3-first"
+            raise TtsEngineError("upstream stream broke")
+
+        return gen()
+
+
+@pytest.mark.anyio
+async def test_upstream_failure_after_first_chunk_leaves_no_cache(tts_env):
+    session_id, message = _create_message("途中で切れる本文です。")
+    plan = tts_service.prepare(session_id, message["message_id"])
+    stream = tts_service.SpeechStream(plan, FailingAfterFirstChunkEngine())
+
+    await stream.start()
+    with pytest.raises(TtsEngineError):
+        async for _chunk in stream.chunks():
+            pass
+
+    assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []

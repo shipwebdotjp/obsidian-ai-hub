@@ -94,6 +94,19 @@ class TestIsolation:
         )
         assert out == "DELETED DELETED DELETED"
 
+    def test_tts_api_key_deleted(self):
+        """ENV=test → TTS_API_KEY from the parent environment is removed"""
+        out, _ = _run(
+            "from obsidian_ai_hub.utils import config; "
+            "import os; print(os.environ.get('TTS_API_KEY', 'DELETED'))",
+            extra_env={
+                "ENV": "test",
+                "OAIHUB_SKIP_DOTENV": "1",
+                "TTS_API_KEY": "should_be_deleted",
+            },
+        )
+        assert out == "DELETED"
+
     def test_allow_external_default_false(self):
         """ENV=test → ALLOW_EXTERNAL_IN_TEST == False"""
         out, _ = _run(

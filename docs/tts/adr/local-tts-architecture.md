@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted（2026-10-30）。仕様は [../specification.md](../specification.md)。
+Accepted（2026-10-30、2026-10-31 に「設定可能な TTS プロバイダ」へ amendment）。仕様は [../specification.md](../specification.md)。
 
 ## Context
 
@@ -46,9 +46,60 @@ Accepted（2026-10-30）。仕様は [../specification.md](../specification.md)�
 | 確定 | 完成した音声 | キャッシュキー | `<cache_dir>/<xx>/<key>.mp3` | 次回の照会 | 途中終了では削除し、キャッシュに残さない | アプリ外ファイル書込み |
 | 上限超過 | 総バイト数 | mtime | 古い順に削除 | — | 削除失敗はログのみ | アプリ外ファイル削除 |
 
+## Amendment（2026-10-31）: 設定可能な TTS プロバイダ
+
+### Context
+
+ローカル専用の決定は、Mac の起動状態に読み上げが依存し、Irodori-TTS のように
+`stream=True` を持たないモデルでは鳴り始めが遅いという制約を残した。一方で、
+OpenAI 互換の音声合成 API を運用者が用意できる環境では、接続先を設定するだけで
+同じ BFF・キャッシュ・再生 UI を使いたいという要求がある。
+
+### Decision
+
+1. **「ローカル専用」を「設定可能な TTS プロバイダ」に更新する**
+   - `tts.provider` は `mlx_audio`（既定）と `openai_compatible` を取る。
+   - `tts.provider` がない既存設定は `mlx_audio` として解釈し、既存利用者の
+     挙動を変えない。
+   - **BFF 構成とサーバー側キャッシュは維持する。** ブラウザは引き続き
+     Web アプリの Bearer 認証済みエンドポイントだけを呼ぶ。
+   - Web UI から接続先を編集する機能は作らない。接続先・model・voice は
+     YAML、`TTS_API_KEY` は ENV のみを正本とする運用者設定である。
+
+2. **外部送信を明示的な運用選択にする**
+   - `openai_compatible` を選ぶと、正規化済みのメッセージ本文が接続先へ送られる。
+   - `TTS_API_KEY` は YAML に対応させない。ローカルの認証なし互換サーバーでは
+     未設定を許可する。
+   - 非 loopback の HTTP、資格情報を含む URL、未知プロバイダは外部送信前に
+     設定エラー（503）として拒否する。リダイレクトは追従しない。
+   - 従量課金されうるため自動リトライしない。タイムアウト・4xx/5xx・切断では
+     キャッシュを確定しない。
+
+3. **キャッシュ識別子にプロバイダ境界を含める**
+   - `provider`・接続先・model・voice・音声に影響する追加設定をキーに含める。
+     同じ model / voice 名でも別事業者・別サーバーの音声を取り違えない。
+   - API キーはキーにもログにも含めない。キーを変えてもキャッシュは変わらない。
+
+4. **MLX の運用を任意化する**
+   - `make install-tts` / `make setup-tts` / `make restart-tts` は MLX 選択時だけ
+     必要とする。`make install-all` と通常の `make restart` はアプリ本体の
+     常駐サービス（job_runner・hitl-worker・Web）に絞る。
+
+### Operation-scenario contract
+
+| 段階 | 正本・入力 | 停止時 | 外部操作 |
+| --- | --- | --- | --- |
+| 要求・正規化 | DB の assistant message | 不正な message / 空本文なら送信しない | なし |
+| プロバイダ解決 | サーバー設定の provider・base URL・model・voice、ENV のキー | 未知 provider・不正 URL なら送信しない | なし |
+| キャッシュ照会 | provider を含む音声識別子 | hit なら上流へ送らない | なし |
+| 合成 | OpenAI 互換の `POST {base_url}/audio/speech` | タイムアウト・4xx/5xx・切断ではキャッシュを残さない | 正規化済み本文の送信 |
+| 確定 | 完成 MP3 | 中断時は一時ファイルを削除 | ローカルキャッシュ書込み |
+
 ## Consequences
 
-- 音声は端末外に出ない。コストは従量ゼロで、代わりに Mac が起動している必要がある。
+- `mlx_audio` を選ぶ限り、音声は端末外に出ない。コストは従量ゼロで、代わりに Mac が起動している必要がある。
+- `openai_compatible` を選ぶと、本文が接続先へ送られる。ローカル実行のプライバシーは
+  運用者の設定判断になる。
 - エンジンが停止していても Web は動く。読み上げボタンを押したときにだけエラーになる（事前ヘルスチェックはしない）。
 - キャッシュは「最後まで聴いた応答」だけが当たる。長い応答を毎回途中で止める使い方ではヒット率が下がる。
 - Irodori-TTS は `stream=True` 未実装のため、選ぶと全文生成→一括返却に落ちる。API の形は変えない。

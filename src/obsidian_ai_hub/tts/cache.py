@@ -4,14 +4,18 @@ Operation-scenario contract (see ``docs/development-quality-playbook.md``):
 
 | 段階 | 入力と正本 | 識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 照会 | 正規化テキスト + engine/voice | ``sha256`` キー | 既存ファイル | 応答 | 読めなければ削除して miss | なし |
+| 照会 | 正規化テキスト + provider/endpoint/model/voice | ``sha256`` キー | 既存ファイル | 応答 | 読めなければ削除して miss | なし |
 | 書込み | 完成した音声 | 同上 | ``<root>/<xx>/<key>.mp3`` | 次回の照会 | 完成しなければ何も残らない | アプリ外ファイル書込み |
 | 上限超過 | 総バイト数 | mtime | 古い順に削除 | — | 削除失敗はログのみ | アプリ外ファイル削除 |
 
 The key includes ``NORM_VERSION`` so changing the normalization rules retires
-old audio instead of silently serving speech for different text. Only complete
-responses are written: a stopped or disconnected playback leaves no file, which
-is why replaying always regenerates.
+old audio instead of silently serving speech for different text. It also
+includes the provider, endpoint, model, voice and provider-specific settings:
+the same ``model``/``voice`` names at different services are different voices.
+The API key is intentionally not part of the key.
+
+Only complete responses are written: a stopped or disconnected playback leaves
+no file, which is why replaying always regenerates.
 """
 
 from __future__ import annotations
@@ -53,18 +57,35 @@ def cache_key(
     engine: str,
     model: str = "",
     voice: str,
+    provider: str = "",
+    endpoint: str = "",
     lang_code: str = "",
     ref_text: str = "",
+    settings: str = "",
     speed: float,
     text: str,
 ) -> str:
     """Hash everything that changes the synthesized audio for the same text.
 
-    Model, language and reference text are part of the identity: changing any
-    of them must not keep serving audio produced by the previous settings.
+    Provider, endpoint, model, language, reference text and provider-specific
+    settings are part of the identity: changing any of them must not keep
+    serving audio produced by the previous settings. Secrets must never be
+    passed here.
     """
     payload = "\x1f".join(
-        [norm_version, engine, model, voice, lang_code, ref_text, f"{speed:.2f}", text]
+        [
+            norm_version,
+            provider,
+            engine,
+            endpoint,
+            model,
+            voice,
+            lang_code,
+            ref_text,
+            settings,
+            f"{speed:.2f}",
+            text,
+        ]
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 

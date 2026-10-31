@@ -16,7 +16,8 @@ DOMAIN=gui/$(shell id -u)
 install:
 	bash ./install.sh
 
-# 全サービスインストール
+# アプリ本体の全サービスインストール（job_runner + hitl-worker + Web）
+# MLX 読み上げエンジンは任意。使う場合だけ `make install-tts` を実行する。
 install-all:
 	bash ./install.sh all
 
@@ -50,12 +51,13 @@ start:
 stop:
 	launchctl stop $(LABEL)
 
-# 再起動（通常はこれ）: job_runner + hitl-worker + Web サーバー + 読み上げエンジン
-# Web/TTS は未インストールでも job_runner / hitl-worker の再起動を完了させるため、
+# 再起動（通常はこれ）: job_runner + hitl-worker + Web サーバー
+# MLX 読み上げエンジンは任意の別プロセスなので、通常の restart には含めない。
+# MLX を使っている場合だけ `make restart-tts` を実行する。
+# Web は未インストールでも job_runner / hitl-worker の再起動を完了させるため、
 # 個別 target を失敗許容で呼ぶ（直接 `make restart-web` した場合は失敗が分かる）。
 restart: restart-base restart-hitl-worker
 	-$(MAKE) restart-web
-	-$(MAKE) restart-tts
 
 # job_runner 再起動
 restart-base:

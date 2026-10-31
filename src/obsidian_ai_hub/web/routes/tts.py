@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from obsidian_ai_hub.tts import cache as tts_cache
 from obsidian_ai_hub.tts import service as tts_service
 from obsidian_ai_hub.tts.engine import (
+    TtsConfigError,
     TtsEngineError,
     TtsEngineTimeout,
     build_engine,
@@ -42,6 +43,7 @@ def _speech_headers(cache_hit: bool) -> dict[str, str]:
 def tts_status() -> dict[str, object]:
     return {
         "enabled": bool(config.TTS_ENABLED),
+        "provider": str(getattr(config, "TTS_PROVIDER", "mlx_audio") or "mlx_audio"),
         "norm_version": NORM_VERSION,
         "max_chars": int(config.TTS_MAX_CHARS),
     }
@@ -73,6 +75,11 @@ async def speak_message(session_id: str, message_id: str) -> StreamingResponse:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="tts cache is not configured",
         ) from exc
+    except TtsConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="tts provider is not configured",
+        ) from exc
 
     if plan.cache_hit:
         # Open the file before committing to a 200 + "hit": if it was evicted in
@@ -86,11 +93,16 @@ async def speak_message(session_id: str, message_id: str) -> StreamingResponse:
                 headers=_speech_headers(cache_hit=True),
             )
 
-    stream = tts_service.SpeechStream(plan, build_engine())
     try:
+        stream = tts_service.SpeechStream(plan, build_engine())
         # Pull the first chunk before the response starts so engine problems
         # still reach the client as HTTP errors instead of a silent body.
         await stream.start()
+    except TtsConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="tts provider is not configured",
+        ) from exc
     except TtsEngineTimeout as exc:
         logger.warning("TTS timed out for %s: %s", message_id, exc)
         raise HTTPException(

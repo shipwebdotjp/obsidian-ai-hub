@@ -84,7 +84,11 @@ _APP_ENV_VARS = [
     "IMAGE_GENERATION_LOCK_LLM_QUALITY",
     "IMAGE_GENERATION_LLM_QUALITY",
     "TTS_ENABLED",
+    "TTS_PROVIDER",
     "TTS_BASE_URL",
+    "TTS_MODEL",
+    "TTS_VOICE",
+    "TTS_API_KEY",
     "TTS_ENGINE",
     "TTS_KOKORO_MODEL",
     "TTS_KOKORO_VOICE",
@@ -1696,6 +1700,12 @@ else:
 TTS_ENABLED = _bool_value(
     _env_or_config("TTS_ENABLED", "tts", "enabled", default=True), True
 )
+# Existing installations have no ``tts.provider``; they keep using the local
+# MLX engine. The provider is resolved (and validated) in ``tts.engine``.
+TTS_PROVIDER = (
+    str(_env_or_config("TTS_PROVIDER", "tts", "provider", default="mlx_audio")).strip().lower()
+    or "mlx_audio"
+)
 TTS_BASE_URL = (
     str(
         _env_or_config(
@@ -1704,6 +1714,16 @@ TTS_BASE_URL = (
     ).strip()
     or "http://127.0.0.1:8768"
 )
+# OpenAI-compatible provider settings. MLX keeps using the kokoro/irodori keys.
+TTS_MODEL = (
+    str(_env_or_config("TTS_MODEL", "tts", "model", default="gpt-4o-mini-tts")).strip()
+    or "gpt-4o-mini-tts"
+)
+TTS_VOICE = (
+    str(_env_or_config("TTS_VOICE", "tts", "voice", default="alloy")).strip() or "alloy"
+)
+# Secrets never come from YAML: this one is read from the environment only.
+TTS_API_KEY = os.getenv("TTS_API_KEY", "").strip()
 TTS_ENGINE = (
     str(_env_or_config("TTS_ENGINE", "tts", "engine", default="kokoro")).strip().lower()
     or "kokoro"

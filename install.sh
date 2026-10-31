@@ -24,10 +24,11 @@ for arg in "${args[@]}"; do
     "$TTS"|tts)
       names+=("$TTS") ;;
     all)
-      names+=("$BASE" "$HITL" "$WEB" "$TTS") ;;
+      # The MLX TTS engine is optional and installed explicitly with `tts`.
+      names+=("$BASE" "$HITL" "$WEB") ;;
     *)
       echo "Unknown service: $arg" >&2
-      echo "Usage: $0 [base|hitl-worker|web|tts|all]" >&2
+      echo "Usage: $0 [base|hitl-worker|web|tts|all]  (all = base + hitl-worker + web; TTS is optional)" >&2
       exit 1 ;;
   esac
 done
