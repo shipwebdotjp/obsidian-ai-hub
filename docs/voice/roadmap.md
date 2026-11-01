@@ -384,11 +384,11 @@ P2 の `finish` に統合する前提ができた場合だけ着手する。
 
 ## 5. リスクと未決
 
-- **Irodori の非ストリーミングと first_chunk_timeout（既知・未修正）**: Irodori は
-  `stream=False` で TTFB が生成時間そのものになり、100字で12.5秒（実測）。既定10秒の
-  `first_chunk_timeout` を超えると、メッセージ再生の途中で応答が中断され Safari では
-  `Load failed` になる。詳細と修正候補は
-  [TTS仕様 §7.4](../tts/specification.md#74-既知の問題-非ストリーミングエンジンの-first_chunk_timeout2026-11-01-調査未修正)。
+- **Irodori の初回音声が遅い（タイムアウトは修正済み）**: Irodori は `stream=False` で
+  TTFB が生成時間そのもの（100字で12.5秒）。非ストリーミングエンジンは `request_timeout` を
+  使うよう修正し、応答開始後の失敗は本文を正常終了するようにした（Safari の `Load failed` 対策）。
+  初回の待ちは残るため、P3の先読みとセグメント長で緩和する。詳細は
+  [TTS仕様 §7.4](../tts/specification.md#74-非ストリーミングエンジンのタイムアウト2026-11-01-修正済み)。
 - **Whisper の逐次推論（計測済み）**: medium / MPS の 2秒窓は 0.93 秒（RTF 0.46）で、partials は
   成立する。4秒窓は 1.37 秒で余裕が小さいため 2秒窓を基本にする。`small` への切替は不要。
   ただし計測はこのMac・他プロセスがアイドル時の値で、TTS（別プロセスのMetal）や他の負荷で

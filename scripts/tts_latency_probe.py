@@ -8,11 +8,11 @@ money). Run it when playback times out or starts slowly:
     uv run python scripts/tts_latency_probe.py --lengths 20,50,100 --repeat 2
     uv run python scripts/tts_latency_probe.py --concurrent 2
 
-Why bypass the app's guard: for a non-streaming engine (Irodori), the "first
-chunk" is the whole file, and the app's ``first_chunk_timeout`` is really a
-generation deadline. This probe raises that timeout to the request timeout so
-the real generation time is visible; rows marked ``WOULD TIMEOUT`` would be
-aborted by the app.
+Why bypass the app's guard: the probe raises the first-chunk guard to the
+request timeout so the full synthesis time is visible for streaming engines
+too. Non-streaming engines (Irodori / openai_compatible) already use the
+request timeout, so their TTFB equals total generation time; rows marked
+``WOULD TIMEOUT`` would still be aborted by the app.
 """
 
 from __future__ import annotations

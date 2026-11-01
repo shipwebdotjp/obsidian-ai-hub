@@ -176,10 +176,15 @@ class MlxAudioEngine:
         return payload
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
+        # ``first_chunk_timeout`` is a streaming deadline. When the engine
+        # returns one complete file (Irodori), the first byte is the whole
+        # generation, so only the request timeout is meaningful.
         async for chunk in _stream_speech(
             url=f"{self._base_url}{SPEECH_PATH}",
             payload=self._payload(text),
-            first_chunk_timeout=self._first_chunk_timeout,
+            first_chunk_timeout=(
+                self._first_chunk_timeout if self._stream else self._request_timeout
+            ),
             request_timeout=self._request_timeout,
             include_error_body=True,
             transport=self._transport,
@@ -224,11 +229,13 @@ class OpenAICompatibleEngine:
         }
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
+        # The OpenAI-compatible API returns one complete audio file, so the
+        # first byte only arrives after generation; use the request timeout.
         async for chunk in _stream_speech(
             url=f"{self._base_url}{OPENAI_SPEECH_PATH}",
             payload=self._payload(text),
             headers=self._headers(),
-            first_chunk_timeout=self._first_chunk_timeout,
+            first_chunk_timeout=self._request_timeout,
             request_timeout=self._request_timeout,
             include_error_body=False,
             transport=self._transport,

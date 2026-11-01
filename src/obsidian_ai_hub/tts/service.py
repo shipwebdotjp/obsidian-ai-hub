@@ -335,10 +335,26 @@ class SpeechStream:
     async def chunks(self) -> AsyncIterator[bytes]:
         try:
             while self._current is not None:
-                async for chunk in self._current.chunks():
-                    yield chunk
+                try:
+                    async for chunk in self._current.chunks():
+                        yield chunk
+                except TtsEngineError as exc:
+                    # The status line is already sent. Raising here aborts the
+                    # body and browsers surface it as "Load failed" (Safari);
+                    # end the body normally so received audio still plays.
+                    logger.warning("TTS segment failed mid-response: %s", exc)
+                    await self._current.aclose()
+                    self._current = None
+                    break
                 self._current = None
-                await self._open_next()
+                try:
+                    await self._open_next()
+                except TtsEngineError as exc:
+                    # A later segment could not even start (timeout/unavailable).
+                    # Keep the response successful; earlier segments are cached
+                    # and the client can retry the message.
+                    logger.warning("TTS segment unavailable mid-response: %s", exc)
+                    break
         finally:
             if self._current is not None:
                 await self._current.aclose()

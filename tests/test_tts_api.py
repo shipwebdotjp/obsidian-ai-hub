@@ -522,10 +522,11 @@ async def test_upstream_failure_after_first_chunk_leaves_no_cache(tts_env):
     stream = tts_service.SpeechStream(plan, FailingAfterFirstChunkEngine())
 
     await stream.start()
-    with pytest.raises(TtsEngineError):
-        async for _chunk in stream.chunks():
-            pass
+    # The response has already started; the body ends normally so browsers do
+    # not surface the failure as a network error. The received audio is kept.
+    received = [chunk async for chunk in stream.chunks()]
 
+    assert received == [b"ID3-first"]
     assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []
 
 def test_text_speech_streams_and_caches(client, auth_headers, engine, tts_env):
@@ -595,4 +596,70 @@ def test_text_speech_requires_auth(client, engine):
     res = client.post("/api/v1/tts/speech", json={"text": "本文"})
     assert res.status_code == 401
     assert engine.calls == 0
+
+class SecondSegmentTimeoutEngine(FakeEngine):
+    """The first segment succeeds; the next one cannot start."""
+
+    def stream(self, text):
+        self.calls += 1
+        self.texts.append(text)
+        if self.calls >= 2:
+            raise TtsEngineTimeout("no first chunk")
+
+        async def gen():
+            for chunk in self.chunks:
+                yield chunk
+
+        return gen()
+
+
+class MidSegmentTimeoutEngine(FakeEngine):
+    """The first chunk is sent, then the upstream fails mid-segment."""
+
+    def stream(self, text):
+        self.calls += 1
+        self.texts.append(text)
+
+        async def gen():
+            yield b"partial"
+            raise TtsEngineTimeout("late")
+
+        return gen()
+
+
+def test_later_segment_timeout_ends_the_body_without_an_error(
+    client, auth_headers, monkeypatch, tts_env
+):
+    fake = SecondSegmentTimeoutEngine()
+    monkeypatch.setattr("obsidian_ai_hub.web.routes.tts.build_engine", lambda: fake)
+    session_id, message = _create_message("一つ目です。二つ目です。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    # HTTP 200 was already committed for the first segment; the body must end
+    # normally instead of aborting (which Safari shows as "Load failed").
+    assert res.status_code == 200
+    assert res.content == b"ID3-audio-1-audio-2"
+    assert fake.calls == 2
+    # Only the completed segment is cached; the failed one leaves nothing.
+    assert len(list(tts_env.rglob("*.mp3"))) == 1
+
+
+def test_mid_segment_timeout_keeps_the_received_audio(
+    client, auth_headers, monkeypatch, tts_env
+):
+    fake = MidSegmentTimeoutEngine()
+    monkeypatch.setattr("obsidian_ai_hub.web.routes.tts.build_engine", lambda: fake)
+    session_id, message = _create_message("途中で止まる本文です。")
+
+    res = client.post(
+        _speech_url(session_id, message["message_id"]), headers=auth_headers
+    )
+
+    assert res.status_code == 200
+    assert res.content == b"partial"
+    # The unfinished segment must not be cached.
+    assert not tts_env.exists() or list(tts_env.rglob("*.mp3")) == []
 

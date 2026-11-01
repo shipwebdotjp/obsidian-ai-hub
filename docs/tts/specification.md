@@ -81,7 +81,7 @@ Kokoro-82M / Irodori-TTS                         OpenAI 互換 TTS サーバー
 | 要求・正規化 | ブラウザが `session_id` + `message_id` を送る。本文の正本は `agent_messages.content` | `message_id` (`amsg_*`)、`NORM_VERSION` + テキスト | なし（メモリ） | 未知 ID / session 不一致は 404、role が assistant でなければ 400、正規化結果が空なら 409。この段階では送信しない | なし |
 | プロバイダ解決 | サーバー設定の provider・base URL・model・voice、ENV のキー | `EngineIdentity`（provider / endpoint / engine / model / voice / settings。秘密を含まない） | なし | 未知 provider・不正 URL（非 loopback HTTP、資格情報入り、不正 scheme）は 503。外部送信しない | なし |
 | キャッシュ照会 | `sha256(norm_version\|provider\|endpoint\|engine\|model\|voice\|settings\|1.0\|text)` | キャッシュキー（hex） | 既存ファイル | 読めない/壊れている場合は削除して miss 扱い。**hit なら上流へ送らない** | なし |
-| 合成 | 正規化テキスト + `EngineIdentity` | なし | 一時ファイル | 初回チャンクが `first_chunk_timeout` を超えたら 504、接続不能・4xx/5xx・リダイレクトは 502。自動リトライしない | `openai_compatible` では正規化済み本文を `POST {base_url}/audio/speech` へ送信 |
+| 合成 | 正規化テキスト + `EngineIdentity` | なし | 一時ファイル | 最初のセグメントの初回チャンクが締切（ストリーミングは `first_chunk_timeout`、非ストリーミングは `request_timeout`）を超えたら 504、接続不能・4xx/5xx・リダイレクトは 502。応答開始後の失敗は本文を正常終了する。自動リトライしない | `openai_compatible` では正規化済み本文を `POST {base_url}/audio/speech` へ送信 |
 | 応答 | 上流チャンク | `X-TTS-Cache: hit\|miss` | なし | クライアント切断で上流もキャンセルし、一時ファイルを削除 | なし |
 | 確定 | 完成した音声 | キャッシュキー | `<cache_dir>/<xx>/<hash>.mp3` | 完成前に落ちたら rename しない（部分ファイルは残さない） | **アプリ外ファイル書込み** |
 | 上限超過 | キャッシュ総量 | mtime | 古い順に削除 | 削除失敗はログのみ（要求は成功させる） | **アプリ外ファイル削除** |
@@ -215,7 +215,7 @@ P3（文単位の逐次再生）のクライアントは、文が揃った候補
 - タイムアウト・4xx/5xx・リダイレクト・切断ではキャッシュを確定しない。自動リトライもしない。
 - エラー応答・ログには API キー、`Authorization` ヘッダ、リクエスト本文、上流のエラー本文を含めない（上流が本文を反射してもログへ流さない）。
 
-### 7.4 既知の問題: 非ストリーミングエンジンの first_chunk_timeout（2026-11-01 調査・未修正）
+### 7.4 非ストリーミングエンジンのタイムアウト（2026-11-01 修正済み）
 
 - **Irodori は `stream=False`**（mlx-audio 0.5.9 時点）のため、最初のバイトは
   「1セグメントの生成が完了した後」に届く。したがって `first_chunk_timeout_seconds`（既定10秒）は
@@ -234,11 +234,15 @@ P3（文単位の逐次再生）のクライアントは、文が揃った候補
   表示する（Chrome では別のネットワークエラー）。サーバーログには
   `TtsEngineTimeout: speech engine produced no audio within 10s` が残る。
 - Kokoro はストリーミングで最初のチャンクが早いため、同じ本文でも発生しない。
-- **未修正。** 修正候補（次回決定）:
-  1. 非ストリーミングエンジンでは `first_chunk_timeout` を `request_timeout` まで延ばす
-  2. 応答開始後のタイムアウトは本文を例外で切らず、正常終了に寄せる
-  3. セグメントを短くする、またはサーバー側で次セグメントを先読みする
-  4. Irodori 専用のタイムアウト・分割設定を設ける
+- **修正内容**:
+  1. 非ストリーミングエンジン（Irodori / `openai_compatible`）は、最初のバイトの締切に
+     `request_timeout_seconds`（既定120秒）を使う。ストリーミングエンジン（Kokoro）は
+     従来どおり `first_chunk_timeout_seconds`（既定10秒）を使う。
+  2. 応答開始後にセグメントのタイムアウト・エンジンエラーが起きた場合は、本文を例外で切らず
+     **正常終了**にして、受信済みの音声を再生させる。失敗したセグメントはキャッシュしない。
+     最初のセグメントで起きた場合だけ、従来どおり 502 / 504 を返す。
+- **残るUX上の注意**: Irodori は依然として最初の音が出るまで長い（100字で12.5秒）。P3の
+  セグメント先読みと短い文で緩和する。`scripts/tts_latency_probe.py` で再計測できる。
 
 ## 8. キャッシュ
 
@@ -278,7 +282,7 @@ P3（文単位の逐次再生）のクライアントは、文が揃った候補
 | 停止 | 再生中に押すと停止。取得も中断する |
 | 画面遷移 | コンポーネントの unmount で停止・中断 |
 | 開始位置 | 常に頭から（再開しない） |
-| 接続中表示 | 最初のチャンクが届くまでスピナー。`first_chunk_timeout`（既定 10 秒）超過でエラー表示 |
+| 接続中表示 | 最初のチャンクが届くまでスピナー。ストリーミングエンジンは `first_chunk_timeout`（既定10秒）、非ストリーミングエンジンは `request_timeout`（既定120秒）超過でエラー表示 |
 | 進捗 | 出さない（シークできないバーは置かない） |
 | 速度 | `playbackRate` を 1.0 / 1.25 / 1.5 / 1.75 / 2.0 で切替。`preservesPitch` は有効のまま。既定は 1.5、`localStorage` に保存（`agent-tts-playback-rate`） |
 | 速度の置き場 | `/settings` のエージェント節に既定値のセレクト。再生中は再生ボタン横に現在速度の小さなチップを出し、押すと次の段階へ巡回 |
