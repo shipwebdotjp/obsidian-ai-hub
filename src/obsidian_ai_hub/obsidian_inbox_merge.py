@@ -17,6 +17,9 @@ from pathlib import Path
 import whisper
 
 from obsidian_ai_hub.handler import add_research_theme, web_extract
+from obsidian_ai_hub.stt import service as stt_service
+from obsidian_ai_hub.stt import vad
+from obsidian_ai_hub.stt.engine import transcribe_local_file
 from obsidian_ai_hub.utils import (
     config,
     extracter,
@@ -471,15 +474,33 @@ def _read_inbox_content(inbox_file: Path, ext: str) -> str | None:
 
     if ext in AUDIO_EXTENSIONS:
         logger.info("Transcribing audio file: %s", inbox_file.name)
+        tmp_path: Path | None = None
+        handed_off = False
         try:
             with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
                 tmp_path = Path(tmp.name)
             with open(inbox_file, "rb") as src, open(tmp_path, "wb") as dst:
                 dst.write(src.read())
 
-            model = whisper.load_model("medium")  # または"medium", "small"
-            result = model.transcribe(tmp_path.as_posix(), language="ja")
-            raw_content = result["text"]
+            model = whisper.load_model("medium")
+            # Trim silence before Whisper sees it; a trailing pause is what it
+            # answers with "ご視聴ありがとうございました".
+            pcm = stt_service.decode_pcm(tmp_path)
+            span = vad.speech_span(pcm)
+            if span is None:
+                logger.info("No speech detected in %s", inbox_file.name)
+                return None
+            start, end = span
+            trimmed_path = vad.write_wav(
+                pcm[start * vad.BYTES_PER_SAMPLE : end * vad.BYTES_PER_SAMPLE], None
+            )
+            try:
+                raw_content = transcribe_local_file(model, trimmed_path, language="ja")
+            finally:
+                trimmed_path.unlink(missing_ok=True)
+            if not raw_content:
+                logger.info("Empty transcript for %s", inbox_file.name)
+                return None
             try:
                 rendered_prompt = prompt.render_prompt(
                     config.INBOX_TRANSCRIPT_CORRECTION_PROMPT_PATH,
@@ -495,10 +516,16 @@ def _read_inbox_content(inbox_file: Path, ext: str) -> str | None:
                 logger.exception("LLM correction failed, using raw content")
                 response = raw_content
             content = response or raw_content
+            handed_off = True
             return content, tmp_path
         except Exception:
             logger.exception("Error transcribing audio file")
             return None
+        finally:
+            # Ownership moves to the caller only on the successful tuple return;
+            # silence, an empty transcript, and failures must drop the copy.
+            if tmp_path is not None and not handed_off:
+                tmp_path.unlink(missing_ok=True)
 
     return None
 

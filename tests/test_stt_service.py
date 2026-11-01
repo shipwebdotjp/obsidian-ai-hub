@@ -32,6 +32,34 @@ def _wav_bytes(seconds: float, rate: int = 8000) -> bytes:
     return buffer.getvalue()
 
 
+def _silent_wav_bytes(seconds: float, rate: int = 8000) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(b"\x00\x00" * int(rate * seconds))
+    return buffer.getvalue()
+
+
+def _wav_with_silence(
+    lead: float, speech: float, trail: float, rate: int = 8000
+) -> bytes:
+    frames = int(rate * lead)
+    tone = b"".join(
+        struct.pack("<h", int(3000 * math.sin(2 * math.pi * 440 * i / rate)))
+        for i in range(int(rate * speech))
+    )
+    silent = b"\x00\x00" * int(rate * trail)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(b"\x00\x00" * frames + tone + silent)
+    return buffer.getvalue()
+
+
 @pytest.fixture
 def temp_dir(tmp_path, monkeypatch):
     directory = tmp_path / "stt-temp"
@@ -127,6 +155,37 @@ def test_transcribe_upload_accepts_a_mime_with_codecs(monkeypatch, temp_dir):
         io.BytesIO(_wav_bytes(0.1)), "audio/wav; codecs=1"
     )
     assert transcriber.calls[0][1] == "audio/wav"
+
+
+def test_silent_audio_never_reaches_the_provider(monkeypatch, temp_dir):
+    transcriber = FakeTranscriber()
+    _patch_transcriber(monkeypatch, transcriber)
+
+    with pytest.raises(stt_service.SttEmptyTranscript):
+        stt_service.transcribe_upload(
+            io.BytesIO(_silent_wav_bytes(1.0)), "audio/wav"
+        )
+
+    assert transcriber.calls == []
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_silence_around_speech_is_trimmed(monkeypatch, temp_dir):
+    seen: dict[str, float] = {}
+
+    class Inspect(FakeTranscriber):
+        def transcribe(self, audio_path: Path, mime_type: str) -> str:
+            with wave.open(str(audio_path), "rb") as handle:
+                seen["seconds"] = handle.getnframes() / handle.getframerate()
+            return super().transcribe(audio_path, mime_type)
+
+    _patch_transcriber(monkeypatch, Inspect("ok"))
+    payload = _wav_with_silence(lead=1.0, speech=1.0, trail=1.0)
+
+    assert stt_service.transcribe_upload(io.BytesIO(payload), "audio/wav") == "ok"
+
+    # 1 s of speech plus 0.3 s of padding on each side, not the full 3 s.
+    assert 1.3 <= seen["seconds"] <= 1.9
 
 
 def test_transcribe_upload_removes_the_audio_when_the_provider_fails(

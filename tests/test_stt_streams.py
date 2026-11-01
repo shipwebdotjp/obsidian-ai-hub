@@ -111,6 +111,32 @@ def test_unfinished_tail_is_transcribed_only_on_finish(monkeypatch):
         streams.append_chunk(stream_id, pcm(0.1))
 
 
+def test_silent_tail_is_not_sent_to_whisper(monkeypatch):
+    calls = _fake_texts(monkeypatch, "本文")
+    stream_id = streams.create_stream("asess_test")["stream_id"]
+
+    for chunk in chunks(pcm(1.0, 3000) + pcm(1.0)):
+        streams.append_chunk(stream_id, chunk)
+    result = streams.finish_stream(stream_id)
+
+    assert result.final is True
+    assert result.text == "本文"
+    # Only the voiced segment reached the provider; the silent tail did not.
+    assert calls == [""]
+
+
+def test_silence_only_stream_finishes_without_calling_whisper(monkeypatch):
+    calls = _fake_texts(monkeypatch, "幻覚")
+    stream_id = streams.create_stream("asess_test")["stream_id"]
+    streams.append_chunk(stream_id, pcm(1.0))
+
+    result = streams.finish_stream(stream_id)
+
+    assert calls == []
+    assert result.text == ""
+    assert result.final is True
+
+
 def test_failed_tail_keeps_committed_text_and_reports_not_final(monkeypatch):
     calls = {"count": 0}
 

@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from obsidian_ai_hub.stt.hallucination import filter_segment_texts, is_known_outro
 from obsidian_ai_hub.utils import config
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,18 @@ PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
 SUPPORTED_PROVIDERS = {PROVIDER_LOCAL_WHISPER, PROVIDER_OPENAI_COMPATIBLE}
 
 SUPPORTED_DEVICES = {"mps", "cpu"}
+
+# Options shared by every local Whisper call (Web STT, Inbox audio, YouTube).
+# ``condition_on_previous_text=False`` is the important one: with the default
+# the decoder feeds its own last window back in, so one invented outro is
+# repeated for the rest of the recording.
+WHISPER_TRANSCRIBE_OPTIONS: dict[str, object] = {
+    "condition_on_previous_text": False,
+    "no_speech_threshold": 0.6,
+    "logprob_threshold": -1.0,
+    "compression_ratio_threshold": 2.4,
+    "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+}
 
 # Remote endpoints need a filename with an extension to infer the container.
 MIME_EXTENSIONS = {
@@ -72,6 +85,36 @@ class Transcriber(Protocol):
         only a hint and never stored.
         """
         ...
+
+
+def transcribe_local_file(
+    model,
+    audio_path: Path,
+    *,
+    language: str,
+    prompt: Optional[str] = None,
+) -> str:
+    """Run one local Whisper pass with the shared anti-hallucination settings.
+
+    Segments are filtered before they are joined, because ``result["text"]``
+    hides the per-window confidence the filter needs.
+    """
+    result = model.transcribe(
+        str(audio_path),
+        language=language,
+        initial_prompt=prompt or None,
+        # ``None`` (not ``False``): whisper disables its tqdm bar only when
+        # verbose is not literally False.
+        verbose=None,
+        **WHISPER_TRANSCRIBE_OPTIONS,
+    )
+    segments = result.get("segments") or []
+    if not segments:
+        return str(result.get("text") or "").strip()
+    texts, dropped = filter_segment_texts(segments)
+    if dropped:
+        logger.info("Dropped %d hallucinated STT segment(s)", dropped)
+    return "".join(texts).strip()
 
 
 class LocalWhisperTranscriber:
@@ -130,19 +173,14 @@ class LocalWhisperTranscriber:
         with self._lock:
             model = self._load_model()
             try:
-                result = model.transcribe(
-                    str(audio_path),
-                    language=self.language,
-                    initial_prompt=prompt or None,
-                    # ``None`` (not ``False``): whisper disables its tqdm bar
-                    # only when verbose is not literally False.
-                    verbose=None,
+                text = transcribe_local_file(
+                    model, audio_path, language=self.language, prompt=prompt
                 )
             except Exception as exc:  # noqa: BLE001 - surface provider failures as 502
                 raise SttEngineError(f"whisper transcription failed: {exc}") from exc
             finally:
                 self._last_used = time.monotonic()
-            return str(result.get("text") or "").strip()
+            return text
 
     def unload_if_idle(self, idle_seconds: int) -> bool:
         """Release the model when no request used it for *idle_seconds*.
@@ -250,7 +288,13 @@ class OpenAICompatibleTranscriber:
             raise SttEngineError("stt provider returned invalid JSON") from exc
         if not isinstance(payload, dict):
             raise SttEngineError("stt provider returned an unexpected payload")
-        return str(payload.get("text") or "").strip()
+        text = str(payload.get("text") or "").strip()
+        if is_known_outro(text):
+            # A remote provider gives no segment confidence, so only a whole
+            # transcript that is exactly an outro is treated as hallucinated.
+            logger.info("Dropped a hallucinated remote STT transcript")
+            return ""
+        return text
 
 
 def _is_loopback_host(host: str) -> bool:

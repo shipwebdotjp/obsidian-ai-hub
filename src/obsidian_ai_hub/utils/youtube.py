@@ -232,7 +232,16 @@ def _transcribe_with_whisper(url: str, video_id: str) -> str | None:
                 audio_path = candidates[0]
 
             model = whisper.load_model(config.YOUTUBE_WHISPER_MODEL)
-            result = model.transcribe(audio_path.as_posix())
+            # Same anti-hallucination decode settings as the Web STT path.
+            # Known-phrase filtering is intentionally not applied here: a
+            # creator may really say "ご視聴ありがとうございました".
+            from obsidian_ai_hub.stt.engine import WHISPER_TRANSCRIBE_OPTIONS
+
+            result = model.transcribe(
+                audio_path.as_posix(),
+                verbose=None,
+                **WHISPER_TRANSCRIBE_OPTIONS,
+            )
             return format_timestamped_transcript(result.get("segments") or [])
     except Exception:
         logger.info("Whisper transcription failed for %s", url, exc_info=True)

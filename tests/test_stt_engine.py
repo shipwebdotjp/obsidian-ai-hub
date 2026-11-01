@@ -13,20 +13,27 @@ from obsidian_ai_hub.utils import config
 
 
 class FakeModel:
-    def __init__(self, text: str = "こんにちは") -> None:
+    def __init__(self, text: str = "こんにちは", segments=None) -> None:
         self.text = text
+        self.segments = segments
         self.calls: list[dict] = []
 
-    def transcribe(self, path, language=None, verbose=None, initial_prompt=None):
+    def transcribe(
+        self, path, language=None, verbose=None, initial_prompt=None, **options
+    ):
         self.calls.append(
             {
                 "path": path,
                 "language": language,
                 "verbose": verbose,
                 "initial_prompt": initial_prompt,
+                "options": options,
             }
         )
-        return {"text": f"  {self.text}  "}
+        result = {"text": f"  {self.text}  "}
+        if self.segments is not None:
+            result["segments"] = self.segments
+        return result
 
 
 def _install_whisper(monkeypatch, load_model):
@@ -67,6 +74,86 @@ def test_local_whisper_forwards_the_prompt(monkeypatch):
     transcriber.transcribe(Path("a.wav"), "audio/wav", prompt="前の文")
 
     assert model.calls[0]["initial_prompt"] == "前の文"
+
+
+def test_local_whisper_disables_previous_text_conditioning(monkeypatch):
+    model = FakeModel()
+    _install_whisper(monkeypatch, lambda name, device=None: model)
+    transcriber = _local()
+
+    transcriber.transcribe(Path("a.wav"), "audio/wav")
+
+    options = model.calls[0]["options"]
+    assert options["condition_on_previous_text"] is False
+    assert options["no_speech_threshold"] == 0.6
+    assert options["logprob_threshold"] == -1.0
+    assert options["compression_ratio_threshold"] == 2.4
+
+
+def _segment(text, *, no_speech=0.01, logprob=-0.2, compression=1.2):
+    return {
+        "text": text,
+        "no_speech_prob": no_speech,
+        "avg_logprob": logprob,
+        "compression_ratio": compression,
+    }
+
+
+def test_hallucinated_outro_segment_is_dropped(monkeypatch):
+    model = FakeModel(
+        segments=[
+            _segment("今日の会議は"),
+            _segment(
+                "ご視聴ありがとうございました",
+                no_speech=0.91,
+                logprob=-1.3,
+                compression=2.9,
+            ),
+        ]
+    )
+    _install_whisper(monkeypatch, lambda name, device=None: model)
+
+    assert _local().transcribe(Path("a.wav"), "audio/wav") == "今日の会議は"
+
+
+def test_outro_phrase_spoken_in_context_is_kept(monkeypatch):
+    model = FakeModel(
+        segments=[
+            _segment("動画の最後に"),
+            _segment("ご視聴ありがとうございました"),
+            _segment("と言ってください"),
+        ]
+    )
+    _install_whisper(monkeypatch, lambda name, device=None: model)
+
+    text = _local().transcribe(Path("a.wav"), "audio/wav")
+
+    assert text == "動画の最後にご視聴ありがとうございましたと言ってください"
+
+
+def test_low_confidence_silence_segment_is_dropped(monkeypatch):
+    model = FakeModel(
+        segments=[_segment("あ", no_speech=0.9, logprob=-1.4, compression=1.1)]
+    )
+    _install_whisper(monkeypatch, lambda name, device=None: model)
+
+    assert _local().transcribe(Path("a.wav"), "audio/wav") == ""
+
+
+def test_remote_whole_outro_transcript_is_dropped(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"text": "ご視聴ありがとうございました。"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://stt.example.com/v1",
+        model="whisper-1",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert transcriber.transcribe(audio, "audio/wav") == ""
 
 
 def test_local_whisper_accepts_cpu_device(monkeypatch):

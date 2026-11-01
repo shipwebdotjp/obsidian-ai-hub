@@ -11,17 +11,14 @@ on finish/discard. See ``docs/voice/roadmap.md`` P2.
 from __future__ import annotations
 
 import logging
-import math
-import os
-import tempfile
 import threading
 import time
 import uuid
-import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from obsidian_ai_hub.stt import vad
 from obsidian_ai_hub.stt.engine import (
     SttEngineError,
     SttEngineTimeout,
@@ -31,19 +28,19 @@ from obsidian_ai_hub.utils import config
 
 logger = logging.getLogger(__name__)
 
-SAMPLE_RATE = 16_000
-BYTES_PER_SAMPLE = 2
-FRAME_SAMPLES = 320  # 20 ms
-FRAME_BYTES = FRAME_SAMPLES * BYTES_PER_SAMPLE
+SAMPLE_RATE = vad.SAMPLE_RATE
+BYTES_PER_SAMPLE = vad.BYTES_PER_SAMPLE
+FRAME_SAMPLES = vad.FRAME_SAMPLES
+FRAME_BYTES = vad.FRAME_BYTES
 
 # Silence long enough to end a segment, and the forced cut for non-stop speech.
-SILENCE_SAMPLES = int(0.35 * SAMPLE_RATE)
-PAD_SAMPLES = int(0.12 * SAMPLE_RATE)
-MAX_SEGMENT_SAMPLES = int(6.0 * SAMPLE_RATE)
+SILENCE_SAMPLES = vad.SILENCE_SAMPLES
+PAD_SAMPLES = vad.PAD_SAMPLES
+MAX_SEGMENT_SAMPLES = vad.MAX_SEGMENT_SAMPLES
 MIN_TAIL_SAMPLES = int(0.12 * SAMPLE_RATE)
 
 # Simple energy VAD. Quiet rooms sit far below this; normal speech is well above.
-VOICE_RMS_THRESHOLD = 250.0
+VOICE_RMS_THRESHOLD = vad.VOICE_RMS_THRESHOLD
 
 TTL_SECONDS = 60.0
 MAX_STREAMS = 4
@@ -168,72 +165,8 @@ def _get(stream_id: str) -> _Stream:
     return stream
 
 
-def _frame_rms(pcm: bytes, offset: int) -> float:
-    end = min(offset + FRAME_BYTES, len(pcm))
-    if end <= offset:
-        return 0.0
-    total = 0.0
-    count = 0
-    for index in range(offset, end - 1, 2):
-        value = int.from_bytes(pcm[index : index + 2], "little", signed=True)
-        total += value * value
-        count += 1
-    if count == 0:
-        return 0.0
-    return math.sqrt(total / count)
-
-
-def _next_segment(
-    pcm: bytearray, start_sample: int, total_samples: int
-) -> Optional[tuple[int, int]]:
-    """Return the next silence-terminated (start, end) sample range.
-
-    ``None`` means the current speech either has not started or is still open
-    (no silence long enough yet).
-    """
-    start_byte = start_sample * BYTES_PER_SAMPLE
-    frame_start: Optional[int] = None
-    last_voice_end = 0
-    silence = 0
-    index = start_byte
-    while index + FRAME_BYTES <= len(pcm):
-        sample = index // BYTES_PER_SAMPLE
-        if sample >= total_samples:
-            break
-        rms = _frame_rms(pcm, index)
-        if rms >= VOICE_RMS_THRESHOLD:
-            if frame_start is None:
-                frame_start = sample
-            last_voice_end = sample + FRAME_SAMPLES
-            silence = 0
-        elif frame_start is not None:
-            silence += FRAME_SAMPLES
-        if frame_start is not None:
-            if silence >= SILENCE_SAMPLES:
-                end = min(last_voice_end + PAD_SAMPLES, total_samples)
-                return frame_start, end
-            if last_voice_end - frame_start >= MAX_SEGMENT_SAMPLES:
-                return frame_start, min(sample + FRAME_SAMPLES, total_samples)
-        index += FRAME_BYTES
-    return None
-
-
 def _write_wav(pcm: bytes) -> Path:
-    fd, name = tempfile.mkstemp(
-        prefix="obsidian-stt-stream-", suffix=".wav", dir=_temp_dir()
-    )
-    path = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            with wave.open(handle, "wb") as wav:
-                wav.setnchannels(1)
-                wav.setsampwidth(BYTES_PER_SAMPLE)
-                wav.setframerate(SAMPLE_RATE)
-                wav.writeframes(pcm)
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
-    return path
+    return vad.write_wav(pcm, _temp_dir(), prefix="obsidian-stt-stream-")
 
 
 def _transcribe_pcm(pcm: bytes, prompt: str) -> str:
@@ -290,7 +223,7 @@ def _prompt(stream: _Stream) -> str:
 def _commit_ready_segments(stream: _Stream, total_samples: int) -> None:
     """Transcribe every complete segment; leaves an unfinished tail alone."""
     while True:
-        segment = _next_segment(stream.pcm, stream.processed_samples, total_samples)
+        segment = vad.next_segment(stream.pcm, stream.processed_samples, total_samples)
         if segment is None:
             return
         start, end = segment
@@ -349,15 +282,23 @@ def finish_stream(stream_id: str) -> FinalResult:
                 tail = bytes(
                     stream.pcm[stream.processed_samples * BYTES_PER_SAMPLE :]
                 )
-                try:
-                    text = _transcribe_pcm(tail, _prompt(stream))
-                except (SttEngineError, SttEngineTimeout):
-                    logger.warning("STT stream tail failed for %s", stream_id)
-                    final = False
+                span = vad.speech_span(tail, pad_samples=PAD_SAMPLES)
+                if span is None:
+                    # Stopping after a pause used to hand pure silence to
+                    # Whisper, which is exactly when it invents an outro.
+                    logger.info("Skipped silent STT stream tail for %s", stream_id)
                 else:
-                    stream.committed = _append_text(stream.committed, text)
-                    stream.processed_samples = total_samples
-                    stream.revision += 1
+                    start, end = span
+                    tail = tail[start * BYTES_PER_SAMPLE : end * BYTES_PER_SAMPLE]
+                    try:
+                        text = _transcribe_pcm(tail, _prompt(stream))
+                    except (SttEngineError, SttEngineTimeout):
+                        logger.warning("STT stream tail failed for %s", stream_id)
+                        final = False
+                    else:
+                        stream.committed = _append_text(stream.committed, text)
+                        stream.processed_samples = total_samples
+                        stream.revision += 1
             text = stream.committed.strip()
             revision = stream.revision
     finally:
