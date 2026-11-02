@@ -279,6 +279,120 @@ def test_remote_transcriber_sends_the_prompt(tmp_path):
     assert "前の文".encode() in seen["body"]
 
 
+def _speech_models(*options: str) -> dict:
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": "Haas-ja-v1.0",
+                "object": "model",
+                "speech": {"options": [{"name": name} for name in options]},
+            }
+        ],
+    }
+
+
+@pytest.fixture(autouse=True)
+def _clear_prompt_support_cache():
+    engine.reset_prompt_support_cache()
+    yield
+    engine.reset_prompt_support_cache()
+
+
+def test_remote_transcriber_omits_prompt_for_a_model_without_it(tmp_path):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            seen["probe"] = str(request.url)
+            return httpx.Response(200, json=_speech_models("language", "keywords"))
+        seen["body"] = request.content
+        return httpx.Response(200, json={"text": "こんにちは"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://speech.example.com/v1",
+        model="Haas-ja-v1.0",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert transcriber.transcribe(audio, "audio/wav", prompt="前の文") == "こんにちは"
+    assert seen["probe"] == "https://speech.example.com/v1/models"
+    assert b'name="prompt"' not in seen["body"]
+
+
+def test_remote_transcriber_sends_prompt_an_advertised_model_takes(tmp_path):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=_speech_models("language", "prompt"))
+        seen["body"] = request.content
+        return httpx.Response(200, json={"text": "ok"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://speech-model.example.com/v1",
+        model="Haas-ja-v1.0",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+
+    transcriber.transcribe(audio, "audio/wav", prompt="前の文")
+
+    assert b'name="prompt"' in seen["body"]
+
+
+def test_remote_transcriber_sends_prompt_when_capabilities_are_unavailable(tmp_path):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(404)
+        seen["body"] = request.content
+        return httpx.Response(200, json={"text": "ok"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    transcriber = engine.OpenAICompatibleTranscriber(
+        base_url="https://plain.example.com/v1",
+        model="whisper-1",
+        language="ja",
+        transport=httpx.MockTransport(handler),
+    )
+
+    transcriber.transcribe(audio, "audio/wav", prompt="前の文")
+
+    assert b'name="prompt"' in seen["body"]
+
+
+def test_prompt_support_probe_runs_once_per_model(tmp_path):
+    probes = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal probes
+        if request.method == "GET":
+            probes += 1
+            return httpx.Response(200, json=_speech_models("language"))
+        return httpx.Response(200, json={"text": "ok"})
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"wav")
+    for _ in range(2):
+        transcriber = engine.OpenAICompatibleTranscriber(
+            base_url="https://cached.example.com/v1",
+            model="Haas-ja-v1.0",
+            language="ja",
+            transport=httpx.MockTransport(handler),
+        )
+        transcriber.transcribe(audio, "audio/wav", prompt="前の文")
+
+    assert probes == 1
+
+
 def test_remote_transcriber_omits_authorization_without_key(tmp_path):
     seen: dict = {}
 

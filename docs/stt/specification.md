@@ -82,7 +82,8 @@ DELETE /api/v1/stt/streams/{stream_id}
 | delete | 204（存在しなくても 204） |
 
 - **VAD**: 20ms フレームの RMS が 250 以上を発話とし、350ms の無音で区切る。区間が6秒を超えたら強制分割。
-  1区間だけ文字起こしし、直前までの確定テキストを `initial_prompt` として渡す。
+  1区間だけ文字起こしし、直前までの確定テキストを `prompt` として渡す（接続先のモデルが
+  `prompt` 非対応なら送らない。後述）。
   停止時の tail に発話が無ければ provider を呼ばず、確定済みテキストをそのまま返す。
 - **tail 失敗**: `final=false` と確定済みテキストを返し、ストリームは破棄する。クライアントは送信せず、一括経路へ戻る。
 - **期限・上限**: 最終操作から60秒、同時4ストリーム、録音は `stt.max_duration_seconds` まで。
@@ -172,6 +173,10 @@ stt:
 ### openai_compatible
 
 - `POST {base_url}/audio/transcriptions` に multipart（`file` / `model` / `language`）を送る。
+- 逐次経路では直前の確定テキストを `prompt` として送る。ただし `GET {base_url}/models` が
+  モデルの対応オプションを公開していて、そこに `prompt` が無い場合は送らない
+  （speech.cpp は非対応オプションを 400 で拒否する）。公開していない接続先は OpenAI 互換と
+  みなし、従来どおり `prompt` を送る。判定結果はプロセス内で `(base_url, model)` ごとに保持する。
 - 応答は JSON の `text` のみを契約とする。失敗本文はログに出さない。
 - 非 loopback は HTTPS 必須。リダイレクトは追わない。資格情報入り URL・クエリ・
   フラグメントは設定不正（503）。鍵は `STT_API_KEY` のみ。

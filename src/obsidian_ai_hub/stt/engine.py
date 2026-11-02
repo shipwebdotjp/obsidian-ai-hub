@@ -34,6 +34,8 @@ from obsidian_ai_hub.utils import config
 logger = logging.getLogger(__name__)
 
 TRANSCRIPTION_PATH = "/audio/transcriptions"
+MODELS_PATH = "/models"
+CAPABILITY_TIMEOUT_SECONDS = 10.0
 
 PROVIDER_LOCAL_WHISPER = "local_whisper"
 PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
@@ -224,6 +226,19 @@ def _release_device_cache() -> None:
         logger.debug("Failed to release MPS cache", exc_info=True)
 
 
+# ``(base_url, model)`` -> whether the endpoint accepts the optional ``prompt``.
+# Remote transcribers are rebuilt for every stream segment, so a probe result is
+# kept for the life of the process instead of asking on each request.
+_PROMPT_SUPPORT: dict[tuple[str, str], bool] = {}
+_PROMPT_SUPPORT_LOCK = threading.Lock()
+
+
+def reset_prompt_support_cache() -> None:
+    """Forget probed model capabilities (tests and configuration reloads)."""
+    with _PROMPT_SUPPORT_LOCK:
+        _PROMPT_SUPPORT.clear()
+
+
 class OpenAICompatibleTranscriber:
     """Transcribes through an OpenAI-compatible ``/audio/transcriptions``."""
 
@@ -249,13 +264,74 @@ class OpenAICompatibleTranscriber:
             return None
         return {"Authorization": f"Bearer {self._api_key}"}
 
+    def _probe_prompt_support(self) -> bool:
+        """Return whether the configured model advertises ``prompt`` support.
+
+        speech.cpp lists each model's accepted options at ``/models`` and
+        rejects unknown options with 400. Endpoints that do not publish model
+        details are assumed to follow the OpenAI API, which takes ``prompt``.
+        """
+        timeout = httpx.Timeout(min(CAPABILITY_TIMEOUT_SECONDS, self._request_timeout))
+        try:
+            with httpx.Client(
+                timeout=timeout,
+                follow_redirects=False,
+                transport=self._transport,
+            ) as client:
+                response = client.get(
+                    f"{self._base_url}{MODELS_PATH}", headers=self._headers()
+                )
+        except httpx.HTTPError:
+            logger.info(
+                "Could not read STT model capabilities; assuming prompt is supported"
+            )
+            return True
+        if response.status_code != 200:
+            return True
+        try:
+            payload = response.json()
+        except ValueError:
+            return True
+        models = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(models, list):
+            return True
+        for model in models:
+            if not isinstance(model, dict) or model.get("id") != self._model:
+                continue
+            speech = model.get("speech")
+            options = speech.get("options") if isinstance(speech, dict) else None
+            if not isinstance(options, list):
+                return True
+            return any(
+                isinstance(option, dict) and option.get("name") == "prompt"
+                for option in options
+            )
+        # The endpoint did not describe this model; keep the default.
+        return True
+
+    def _prompt_supported(self) -> bool:
+        key = (self._base_url, self._model)
+        with _PROMPT_SUPPORT_LOCK:
+            known = _PROMPT_SUPPORT.get(key)
+        if known is not None:
+            return known
+        supported = self._probe_prompt_support()
+        with _PROMPT_SUPPORT_LOCK:
+            _PROMPT_SUPPORT[key] = supported
+        if not supported:
+            logger.info(
+                "STT model %s does not advertise prompt support; omitting prompt",
+                self._model,
+            )
+        return supported
+
     def transcribe(
         self, audio_path: Path, mime_type: str, prompt: Optional[str] = None
     ) -> str:
         data = {"model": self._model}
         if self._language:
             data["language"] = self._language
-        if prompt:
+        if prompt and self._prompt_supported():
             data["prompt"] = prompt
         filename = f"audio{MIME_EXTENSIONS.get(mime_type, '.bin')}"
         timeout = httpx.Timeout(self._request_timeout, connect=min(10.0, self._request_timeout))
