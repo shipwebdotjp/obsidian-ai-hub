@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Person } from "../../api/types";
 import { PersonCandidate, PersonCandidateDetail, PeopleError } from "./types";
 import PersonCombobox from "./PersonCombobox";
@@ -55,6 +55,11 @@ export default function CandidateTab({
   splitHandle,
 }: CandidateTabProps) {
   const selectedTarget = people.find((person) => person.person_id === targetPersonId);
+  // 個別割当の対象は Vault 連携済み人物のみ（バックエンドの制約に合わせる）。
+  const vaultPeople = useMemo(
+    () => people.filter((person) => person.vault_id !== null),
+    [people]
+  );
 
   return (
     <>
@@ -266,7 +271,7 @@ export default function CandidateTab({
               {selectedCandidate.summaries.length === 0 ? (
                 <p className="text-xs text-slate-400">紐づいているサマリはありません。</p>
               ) : (
-                <div className="border border-slate-100 rounded-lg overflow-hidden divide-y divide-slate-100">
+                <div className="border border-slate-100 rounded-lg overflow-visible divide-y divide-slate-100">
                   {selectedCandidate.summaries.map((sum) => {
                     const assignedPersonId = summaryAssignments[sum.summary_id] || "";
                     const isAssignDisabled = loading || !assignedPersonId;
@@ -278,21 +283,17 @@ export default function CandidateTab({
                         </div>
                         {!isRejectedTab && (
                           <div className="flex shrink-0 flex-wrap items-center gap-2 self-end md:self-center">
-                            <select
-                              value={assignedPersonId}
-                              onChange={(e) => onChangeSummaryAssignment(sum.summary_id, e.target.value)}
-                              aria-label={`割当先を選択 (${sum.period_key})`}
-                              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:border-slate-900 focus:outline-none"
-                            >
-                              <option value="">-- 割当先を選択 --</option>
-                              {people
-                                .filter((p) => p.vault_id !== null)
-                                .map((p) => (
-                                  <option key={p.person_id} value={p.person_id}>
-                                    {p.display_name} ({p.vault_id})
-                                  </option>
-                                ))}
-                            </select>
+                            <div className="w-full md:w-64">
+                              <PersonCombobox
+                                people={vaultPeople}
+                                value={assignedPersonId}
+                                onChange={(personId) =>
+                                  onChangeSummaryAssignment(sum.summary_id, personId)
+                                }
+                                ariaLabel={`割当先を選択 (${sum.period_key})`}
+                                placeholder="-- 名前で検索して割当先を選択 --"
+                              />
+                            </div>
                             <button
                               onClick={() => onAssignCandidateSummary(sum.summary_id, assignedPersonId)}
                               disabled={isAssignDisabled}

@@ -11,14 +11,14 @@ LIKE_ESCAPE_CHAR = "\\"
 
 class AliasConflictError(ValueError):
     def __init__(self, existing_person_id: str, existing_person_name: str):
-        super().__init__("Conflict: This alias is already confirmed for another person")
+        super().__init__("この別名は既に別の人物に確定済みです。")
         self.existing_person_id = existing_person_id
         self.existing_person_name = existing_person_name
 
 
 class MainNameConflictError(ValueError):
     def __init__(self, existing_person_id: str, existing_person_name: str):
-        super().__init__("Conflict: This name matches another person's normalized name")
+        super().__init__("この名前は既存の人物の名前と競合しています。")
         self.existing_person_id = existing_person_id
         self.existing_person_name = existing_person_name
 
@@ -26,13 +26,13 @@ class MainNameConflictError(ValueError):
 class AssignmentConflictError(ValueError):
     def __init__(
         self,
-        message="Conflict: Cannot resolve globally because manual assignments exist for this normalized name",
+        message="この名前には手動の割り当てが存在するため、一括解決できません。",
     ):
         super().__init__(message)
 
 
 class VaultLinkedPersonError(ValueError):
-    def __init__(self, message="Conflict: Vault-linked people cannot be edited."):
+    def __init__(self, message="Vault連携済みの人物は編集できません。"):
         super().__init__(message)
 
 
