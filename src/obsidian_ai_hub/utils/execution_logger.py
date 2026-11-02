@@ -1,5 +1,6 @@
 import json
 import logging
+import sqlite3
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone, timedelta
 import traceback
@@ -11,6 +12,13 @@ logger = logging.getLogger(__name__)
 
 # ContextVar to propagate run_id
 current_run_id: ContextVar[Optional[str]] = ContextVar("current_run_id", default=None)
+
+# ContextVar to attribute LLM calls to the Agent Run that produces them.
+# Separate from ``current_run_id``: ``llm_call_logs.run_id`` is the CLI
+# command-run foreign key and must stay NULL for Agent calls.
+current_agent_run_id: ContextVar[Optional[str]] = ContextVar(
+    "current_agent_run_id", default=None
+)
 
 # Set while an ephemeral (temporary) agent conversation runs so its LLM
 # calls are never written to the execution log. The conversation rows
@@ -34,6 +42,16 @@ def execution_logging_suppressed() -> bool:
 def reset_execution_logging(token: Token[bool]) -> None:
     """Reset a token obtained from :func:`suppress_execution_logging`."""
     _suppress_execution_logging.reset(token)
+
+
+def set_agent_run_id(run_id: str) -> Token[Optional[str]]:
+    """Attribute subsequent LLM calls in this context to an Agent Run."""
+    return current_agent_run_id.set(str(run_id))
+
+
+def reset_agent_run_id(token: Token[Optional[str]]) -> None:
+    """Reset a token obtained from :func:`set_agent_run_id`."""
+    current_agent_run_id.reset(token)
 
 
 def mask_sensitive_dict(d: Any) -> Any:
@@ -548,10 +566,18 @@ def start_llm_call(
     prompt: str,
     system_prompt: Optional[str] = None,
     tool_calls: Optional[List[Dict[str, Any]]] = None,
+    agent_run_id: Optional[str] = None,
 ) -> None:
-    """Logs the start of an LLM call."""
+    """Logs the start of an LLM call.
+
+    ``agent_run_id`` defaults to the current Agent Run context, so every LLM
+    turn, tool loop, and delegated call inside an Agent execution is
+    attributed without changing each call site.
+    """
     if execution_logging_suppressed():
         return
+    if agent_run_id is None:
+        agent_run_id = current_agent_run_id.get()
     conn = get_db_connection()
     try:
         started_at = datetime.now(timezone.utc).isoformat()
@@ -562,11 +588,11 @@ def start_llm_call(
         conn.execute(
             """
             INSERT INTO llm_call_logs (
-                call_id, run_id, provider, model, temperature, max_tokens, prompt, system_prompt, started_at, status, tool_calls_json
+                call_id, run_id, agent_run_id, provider, model, temperature, max_tokens, prompt, system_prompt, started_at, status, tool_calls_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)
             """,
-            (call_id, run_id, provider, model, temperature, max_tokens, prompt, system_prompt, started_at, tool_calls_json),
+            (call_id, run_id, agent_run_id, provider, model, temperature, max_tokens, prompt, system_prompt, started_at, tool_calls_json),
         )
         conn.commit()
     except Exception as e:
@@ -822,6 +848,36 @@ def get_command_run_detail(run_id: str) -> Optional[Dict[str, Any]]:
         cmd_detail["llm_calls"] = children
 
         return cmd_detail
+    finally:
+        conn.close()
+
+
+def list_llm_calls_for_agent_run(agent_run_id: str) -> List[Dict[str, Any]]:
+    """Return compact LLM call summaries explicitly attributed to an Agent Run.
+
+    Only rows with a matching ``agent_run_id`` are returned. Calls from
+    before attribution existed, and calls made by CLI commands or Workflow
+    ``llm`` Nodes, stay unattributed and are never guessed by timestamp.
+    """
+    conn = get_db_connection()
+    try:
+        try:
+            cursor = conn.execute(
+                """
+                SELECT call_id, provider, model, status, started_at, finished_at
+                FROM llm_call_logs
+                WHERE agent_run_id = ?
+                ORDER BY started_at ASC, call_id ASC
+                """,
+                (agent_run_id,),
+            )
+        except sqlite3.OperationalError as exc:
+            # A connection that predates migration v81 cannot attribute calls;
+            # keep the Run detail readable instead of failing the whole GET.
+            if "no such column: agent_run_id" in str(exc):
+                return []
+            raise
+        return [dict(row) for row in cursor.fetchall()]
     finally:
         conn.close()
 

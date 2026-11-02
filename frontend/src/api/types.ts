@@ -1369,6 +1369,15 @@ export interface WorkflowRunNode {
     run_id: string;
     status?: string | null;
     tool_calls: { tool_name: string; count: number }[];
+    /** LLM calls explicitly attributed to this Agent Run (30-day retention). */
+    llm_calls: {
+      call_id: string;
+      provider?: string | null;
+      model?: string | null;
+      status: string;
+      started_at: string;
+      finished_at?: string | null;
+    }[];
   } | null;
   started_at?: string | null;
   finished_at?: string | null;

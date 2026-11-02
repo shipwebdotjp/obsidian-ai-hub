@@ -93,6 +93,26 @@ def test_execution_logs_apis(loopback_client, test_memory_db_path):
     assert llm_detail["finish_reason"] == "stop"
 
 
+def test_llm_detail_exposes_agent_run_attribution(loopback_client, test_memory_db_path):
+    call_id = "call_agent_attribution_api"
+    execution_logger.start_llm_call(
+        call_id=call_id,
+        run_id=None,
+        provider="openai",
+        model="gpt-4o",
+        temperature=0.0,
+        max_tokens=100,
+        prompt="prompt",
+        agent_run_id="arun_api_detail",
+    )
+
+    res = loopback_client.get(f"/api/v1/execution-logs/llm/{call_id}")
+    assert res.status_code == 200
+    detail = res.json()
+    assert detail["agent_run_id"] == "arun_api_detail"
+    assert detail["run_id"] is None
+
+
 def test_execution_logs_token_protection():
     app = create_app(host="0.0.0.0", port=0, token="review-token")
     client = TestClient(app)

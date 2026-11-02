@@ -1154,6 +1154,7 @@ class LLMToolCallDetail(BaseModel):
 class LLMCallDetail(BaseModel):
     call_id: str
     run_id: Optional[str] = None
+    agent_run_id: Optional[str] = None
     provider: Optional[str] = None
     model: Optional[str] = None
     temperature: Optional[float] = None

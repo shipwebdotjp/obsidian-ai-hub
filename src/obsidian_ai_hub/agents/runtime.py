@@ -1004,6 +1004,7 @@ async def generate_agent_stream(
       - error: {"type": "error", "error": "...", "run_id": "..."}
     """
     run_id = run["run_id"]
+    agent_run_token = execution_logger.set_agent_run_id(str(run_id))
     default_provider = getattr(config, "AGENT_PROVIDER", None) or "openai"
     default_model = getattr(config, "AGENT_MODEL", None) or "gpt-4o"
 
@@ -1773,3 +1774,5 @@ async def generate_agent_stream(
                 "run_id": run_id,
             }
         )
+    finally:
+        execution_logger.reset_agent_run_id(agent_run_token)

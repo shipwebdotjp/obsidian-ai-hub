@@ -142,6 +142,32 @@ function NodeIoDetails({ node }: { node: WorkflowRunNode }) {
   );
 }
 
+function ChildLlmCalls({ node }: { node: WorkflowRunNode }) {
+  const calls = node.child_run?.llm_calls ?? [];
+  return (
+    <div
+      data-testid={`run-node-child-llm-calls-${node.activation_id}`}
+      className="mt-1 flex flex-wrap gap-1"
+    >
+      {calls.length === 0 ? (
+        <span>LLMコール履歴はありません（30日保持）</span>
+      ) : (
+        calls.map((call) => (
+          <Link
+            key={call.call_id}
+            to={`${ROUTES.EXECUTION_LOGS_LOGS}?llm_call_id=${encodeURIComponent(call.call_id)}`}
+            title={`${call.call_id} / ${call.status}`}
+            className="rounded border border-sky-200 bg-sky-50 px-1 text-sky-700 hover:bg-sky-100"
+          >
+            {call.provider ?? "unknown"}/{call.model ?? "unknown"} {call.status}{" "}
+            {formatDateTime(call.started_at)}
+          </Link>
+        ))
+      )}
+    </div>
+  );
+}
+
 function attentionReasonText(reason: string | null | undefined): string | null {
   if (reason === "cancel_after_external_completion") {
     return "取消要求後に外部処理が完了しました。保存済みの出力・効果があれば採用して続行できます。";
@@ -615,22 +641,25 @@ export default function WorkflowRunPage() {
                   <NodeIoDetails node={node} />
                   <GeneratedMediaList value={node.output_json} />
                   {node.child_run && (
-                    <div
-                      data-testid={`run-node-child-tools-${node.activation_id}`}
-                      className="mt-1 flex flex-wrap gap-1 font-sans text-[10px] text-slate-500"
-                    >
-                      {node.child_run.tool_calls.length === 0 ? (
-                        <span>子Runのツール呼び出しはありません</span>
-                      ) : (
-                        node.child_run.tool_calls.map((tool) => (
-                          <span
-                            key={tool.tool_name}
-                            className="rounded bg-slate-100 px-1"
-                          >
-                            {tool.tool_name} ×{tool.count}
-                          </span>
-                        ))
-                      )}
+                    <div className="mt-1 flex flex-wrap gap-1 font-sans text-[10px] text-slate-500">
+                      <div
+                        data-testid={`run-node-child-tools-${node.activation_id}`}
+                        className="flex flex-wrap gap-1"
+                      >
+                        {node.child_run.tool_calls.length === 0 ? (
+                          <span>子Runのツール呼び出しはありません</span>
+                        ) : (
+                          node.child_run.tool_calls.map((tool) => (
+                            <span
+                              key={tool.tool_name}
+                              className="rounded bg-slate-100 px-1"
+                            >
+                              {tool.tool_name} ×{tool.count}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                      <ChildLlmCalls node={node} />
                     </div>
                   )}
                 </td>

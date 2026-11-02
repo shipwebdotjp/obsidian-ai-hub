@@ -47,6 +47,50 @@ def test_validated_tool_calls_rejects_duplicate_provider_ids():
 
 
 @pytest.mark.anyio
+async def test_agent_stream_attaches_llm_calls_to_the_agent_run(test_memory_db_path):
+    agent = store.create_agent(
+        name="Attribution Agent",
+        system_prompt="Helpful assistant",
+    )
+    session = store.create_session(agent["agent_id"])
+    user_msg, run = store.start_user_run(session["session_id"], "記録して")
+
+    mock_llm = MagicMock()
+    _configure_astream(
+        mock_llm,
+        [[AIMessageChunk(content="ok", response_metadata={"finish_reason": "stop"})]],
+    )
+    mock_llm.bind_tools.return_value = mock_llm
+
+    with patch(
+        "obsidian_ai_hub.agents.runtime.create_langchain_llm",
+        return_value=mock_llm,
+    ):
+        events = [
+            event
+            async for event in runtime.generate_agent_stream(
+                agent=agent,
+                session=session,
+                run=run,
+                history_messages=[user_msg],
+                user_content="記録して",
+            )
+        ]
+
+    assert events
+    calls = execution_logger.list_llm_calls_for_agent_run(run["run_id"])
+    assert len(calls) == 1
+    detail = execution_logger.get_llm_call_detail(calls[0]["call_id"])
+    assert detail is not None
+    assert detail["agent_run_id"] == run["run_id"]
+    # Agent attribution must not reuse the CLI command-run foreign key.
+    assert detail["run_id"] is None
+    # The context is cleared when the stream completes.
+    assert execution_logger.current_agent_run_id.get() is None
+    assert execution_logger.list_llm_calls_for_agent_run("arun_unrelated") == []
+
+
+@pytest.mark.anyio
 async def test_agent_stream_binds_parent_agent_id_in_trusted_ctx():
     """The main AI-agent runtime must generate and pass the parent agent_id
     (plus session/run ids) into the contextual tool resolver."""

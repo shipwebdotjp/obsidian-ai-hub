@@ -23,6 +23,7 @@
   - [Workflow 本体削除ポリシー（非終端 Run・Scheduler 参照を拒否）](../docs/workflow/adr/workflow-deletion.md)（ADR）
   - [User Template と Workflow Definition Package（独立スナップショット・公開 Revision 限定・新規 draft import）](../docs/workflow/adr/workflow-graph-and-agent-node.md#amendment-user-template-と-workflow-definition-package)（ADR amendment）
   - [会話型 Agent と単発 LLM Node の責務分離](../docs/workflow/adr/workflow-graph-and-agent-node.md#amendment-会話型-agent-と単発-llm-node-の責務分離)（ADR amendment）
+  - [Agent Run への LLM call 帰属](../docs/workflow/adr/workflow-graph-and-agent-node.md#amendment-agent-run-llm-attribution)（ADR amendment）
 
 ## 開発ガイド
 

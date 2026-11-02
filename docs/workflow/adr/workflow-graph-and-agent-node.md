@@ -406,6 +406,39 @@ LLM が GraphBuilder ツール群を介してドラフトパッケージを提�
   構造エラー時はインポート不可とし、静的検証エラー（`validation_issues`）を含む場合でも「人間の編集が必要な draft」として保存できる。
 - **承認・実行境界**: 下書き作成時に `skip_approval` は変更せず既定の `false`（要承認）を維持する。自動公開・自動実行・Run 作成は行わない。
 
+## Amendment (Agent Run LLM attribution)
+
+Status: Accepted (2026-11-02)。
+
+Agent Node の子 Run から、その Run が実際に行った LLM 呼び出しへ到達できず、障害調査で
+Run 詳細から実行ログを辿れなかった。既存 `llm_call_logs.run_id` は CLI の `command_runs`
+外部キーであり、Agent Run の ID を入れる場所ではない。時刻の近さで推測すると、同時刻に
+動く別 Run の呼び出しを誤って結び付ける。
+
+### 決定
+
+- **正本の親は Agent Run とする。** LLM 呼び出しの帰属は `llm_call_logs.agent_run_id`
+  （nullable）に記録する。`run_id` とは分離し、外部キーは張らない。
+- **Agent 実行の起点で設定する。** `generate_agent_stream` が開始時に Agent Run ID を
+  実行コンテキストへ設定し、終了・例外・キャンセル時に必ず解除する。Agent の全 LLM turn、
+  ツールループ、`agent_delegate` による委譲内の呼び出しは、委譲元 Agent Run に帰属する。
+- **Workflow は既存の子 Run 参照経由で辿る。** Agent Node は子 Run 作成直後、待機前に
+  `workflow_run_nodes.child_kind = 'agent'` / `child_run_id` を保存する。成功だけでなく、
+  タイムアウト・クラッシュ・取消・出力 schema 不一致でも参照を保持する。
+- **Run 詳細 API は明示帰属だけを返す。** `GET /api/v1/workflows/runs/:run_id` の
+  `child_run.llm_calls` は `agent_run_id` が一致する行だけを時系列で返す。
+- **履歴は推測復元しない。** 列追加前に記録されたログは `agent_run_id = NULL` のまま
+  とし、時刻ベースのバックフィルは行わない。該当 Run ではリンク一覧が空になる。
+- **保持期間は既存の実行ログに従う。** `llm_call_logs` は 30 日で削除されるため、
+  Agent / Workflow の履歴が残っていても古い Run ではリンクが空になり得る。
+
+### 残余リスク
+
+- 既存 Run と、帰属導入前に実行された Agent Run では LLM call へのリンクが現れない。
+- 委譲先 Agent は独立した Run を持たないため、委譲内の呼び出しは委譲元 Run にまとまる。
+- `agent_run_id` は外部キーではないため、Agent Run の TTL 削除後にログ行だけが残り得る。
+  既存の `run_id` と同じく、30 日のログ保持を正とする。
+
 ## 関連文書
 
 - [workflow-independent-context-shared-foundation.md](workflow-independent-context-shared-foundation.md) — 撤回された初期 ADR

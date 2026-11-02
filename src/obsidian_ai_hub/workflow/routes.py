@@ -19,6 +19,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from obsidian_ai_hub.tasks.execution import CANCEL_CERTAINTY_COMPLETED
+from obsidian_ai_hub.utils import execution_logger
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
 from obsidian_ai_hub.workflow import store as workflow_store
 from obsidian_ai_hub.workflow import user_templates as workflow_user_templates
@@ -801,6 +802,9 @@ def _attach_child_run_summaries(nodes: list[dict[str, Any]]) -> None:
             "run_id": str(child_run_id),
             "status": child.get("status"),
             "tool_calls": agent_store.summarize_tool_calls(str(child_run_id)),
+            "llm_calls": execution_logger.list_llm_calls_for_agent_run(
+                str(child_run_id)
+            ),
         }
 
 

@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import ExecutionLogPage from "./ExecutionLogPage";
 
@@ -17,6 +18,13 @@ vi.mock("../../api/client", () => ({
 import { apiGet } from "../../api/client";
 
 const mockApiGet = vi.mocked(apiGet);
+
+const renderPage = (initialEntry = "/execution-logs/logs") =>
+  render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <ExecutionLogPage />
+    </MemoryRouter>,
+  );
 
 const sampleCommandItem = {
   id: "cmd-1",
@@ -61,7 +69,7 @@ beforeEach(() => {
 });
 
 it("renders log items in the list and does not fetch job states", async () => {
-  render(<ExecutionLogPage />);
+  renderPage();
 
   await waitFor(() => {
     expect(screen.getByText("make_target")).toBeInTheDocument();
@@ -72,7 +80,7 @@ it("renders log items in the list and does not fetch job states", async () => {
 });
 
 it("shows detail prompt on desktop when list says to select", async () => {
-  render(<ExecutionLogPage />);
+  renderPage();
 
   await waitFor(() => {
     expect(screen.getByText("左側の一覧からログを選択すると詳細が表示されます。")).toBeInTheDocument();
@@ -80,7 +88,7 @@ it("shows detail prompt on desktop when list says to select", async () => {
 });
 
 it("opens mobile detail panel when a list row is clicked", async () => {
-  render(<ExecutionLogPage />);
+  renderPage();
 
   await waitFor(() => {
     expect(screen.getByText("make_target")).toBeInTheDocument();
@@ -97,7 +105,7 @@ it("opens mobile detail panel when a list row is clicked", async () => {
 });
 
 it("toggles mobile detail panel when multiple rows are clicked", async () => {
-  render(<ExecutionLogPage />);
+  renderPage();
 
   await waitFor(() => {
     expect(screen.getByText("make_target")).toBeInTheDocument();
@@ -130,7 +138,7 @@ const listCalls = () =>
     .filter((p) => p.startsWith("/api/v1/execution-logs?"));
 
 it("shows a full-text search box", async () => {
-  render(<ExecutionLogPage />);
+  renderPage();
 
   await waitFor(() => {
     expect(screen.getByText("make_target")).toBeInTheDocument();
@@ -145,7 +153,7 @@ it("sends q param and resets to the first page on input", async () => {
   mockApiGet.mockImplementation((_path: string) => {
     return Promise.resolve({ items: [sampleCommandItem], total: 120 });
   });
-  render(<ExecutionLogPage />);
+  renderPage();
 
   const input = await screen.findByPlaceholderText(
     "e.g. プロンプト本文、引数、エラー文言"
@@ -172,7 +180,7 @@ it("sends q param and resets to the first page on input", async () => {
 });
 
 it("clear button removes the q param", async () => {
-  render(<ExecutionLogPage />);
+  renderPage();
 
   const input = await screen.findByPlaceholderText(
     "e.g. プロンプト本文、引数、エラー文言"
@@ -193,4 +201,36 @@ it("clear button removes the q param", async () => {
     expect(calls.length).toBeGreaterThan(0);
     expect(calls[calls.length - 1]).not.toContain("q=");
   });
+});
+
+it("opens the LLM call named by llm_call_id even when it is not in the list page", async () => {
+  mockApiGet.mockImplementation((path: string) => {
+    if (path === "/api/v1/execution-logs/llm/call-deep") {
+      return Promise.resolve({
+        call_id: "call-deep",
+        provider: "openai",
+        model: "gpt-deep",
+        status: "succeeded",
+        started_at: "2026-07-20T10:00:00Z",
+        finished_at: "2026-07-20T10:00:10Z",
+        prompt: "deep prompt",
+        tool_calls: [],
+      });
+    }
+    return Promise.resolve({ items: [], total: 120 });
+  });
+
+  renderPage("/execution-logs/logs?llm_call_id=call-deep");
+
+  expect(await screen.findByText("openai / gpt-deep")).toBeInTheDocument();
+  expect(mockApiGet).toHaveBeenCalledWith(
+    "/api/v1/execution-logs/llm/call-deep"
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "次へ" }));
+  await waitFor(() => {
+    const calls = listCalls();
+    expect(calls[calls.length - 1]).toContain("offset=50");
+  });
+  expect(screen.getByText("openai / gpt-deep")).toBeInTheDocument();
 });

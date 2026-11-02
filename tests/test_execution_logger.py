@@ -23,6 +23,82 @@ def test_mask_sensitive_dict():
     assert masked["nested"]["other"] == 123
 
 
+def test_migration_v81_adds_agent_run_id_without_touching_existing_logs(tmp_path):
+    import sqlite3
+
+    from obsidian_ai_hub.database import run_migration_v81
+
+    db_path = tmp_path / "legacy.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "CREATE TABLE llm_call_logs ("
+            "call_id TEXT PRIMARY KEY, run_id TEXT, provider TEXT, model TEXT, "
+            "temperature REAL, max_tokens INTEGER, prompt TEXT, response TEXT, "
+            "prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, "
+            "finish_reason TEXT, started_at TEXT NOT NULL, finished_at TEXT, "
+            "status TEXT NOT NULL, exception_type TEXT, exception_message TEXT, "
+            "traceback TEXT);"
+        )
+        conn.execute(
+            "INSERT INTO llm_call_logs (call_id, started_at, status) "
+            "VALUES ('legacy-call', '2026-01-01T00:00:00Z', 'succeeded');"
+        )
+        conn.commit()
+
+        run_migration_v81(conn)
+        run_migration_v81(conn)  # idempotent on an already-migrated database
+
+        row = conn.execute(
+            "SELECT * FROM llm_call_logs WHERE call_id = 'legacy-call'"
+        ).fetchone()
+        assert row is not None
+        assert row["agent_run_id"] is None
+        assert row["status"] == "succeeded"
+
+        indexes = {
+            r["name"]
+            for r in conn.execute("PRAGMA index_list(llm_call_logs);").fetchall()
+        }
+        assert "idx_llm_call_logs_agent_run_id_started" in indexes
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 81
+    finally:
+        conn.close()
+
+
+def test_agent_run_context_attribution_is_separate_from_cli_run_id(
+    test_memory_db_path,
+):
+    agent_run_id = "arun_attribution_test"
+    attributed_call = str(uuid.uuid4())
+    token = execution_logger.set_agent_run_id(agent_run_id)
+    try:
+        execution_logger.start_llm_call(
+            attributed_call, None, "openai", "gpt-test", 0.0, 100, "prompt"
+        )
+    finally:
+        execution_logger.reset_agent_run_id(token)
+
+    unattributed_call = str(uuid.uuid4())
+    execution_logger.start_llm_call(
+        unattributed_call, None, "openai", "gpt-test", 0.0, 100, "prompt"
+    )
+
+    rows = execution_logger.list_llm_calls_for_agent_run(agent_run_id)
+    assert [row["call_id"] for row in rows] == [attributed_call]
+
+    detail = execution_logger.get_llm_call_detail(attributed_call)
+    assert detail is not None
+    assert detail["agent_run_id"] == agent_run_id
+    assert detail["run_id"] is None
+
+    other = execution_logger.get_llm_call_detail(unattributed_call)
+    assert other is not None
+    assert other["agent_run_id"] is None
+    assert other["run_id"] is None
+
+
 def test_command_run_and_llm_call_logging(test_memory_db_path):
     run_id = str(uuid.uuid4())
     execution_logger.start_command_run(run_id, "test-command", {"param": "val", "token": "abc"})

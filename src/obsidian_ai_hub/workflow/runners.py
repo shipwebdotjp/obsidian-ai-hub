@@ -293,8 +293,20 @@ class DefaultNodeRunner:
             session_id, content, created_instance_id=get_instance_id()
         )
         run_id = str(run["run_id"])
+        workflow_run_id = str(context["run_id"])
+        # Persist the child reference before waiting so the Agent Run (and thus
+        # its attributed LLM calls) stays reachable after a timeout, crash,
+        # cancel, or output-schema failure.
+        workflow_store.set_run_node_child(
+            run_id=workflow_run_id,
+            node_id=str(context["node_id"]),
+            activation_id=str(context["activation_id"]),
+            attempt=int(context.get("attempt") or 1),
+            child_kind="agent",
+            child_run_id=run_id,
+        )
         workflow_store.append_event(
-            str(context["run_id"]),
+            workflow_run_id,
             "agent_config_fingerprint",
             {
                 "node_id": context["node_id"],
@@ -304,7 +316,6 @@ class DefaultNodeRunner:
                 "child_run_id": run_id,
             },
         )
-        workflow_run_id = str(context["run_id"])
         final = self._wait_for_agent_run(workflow_run_id, run_id)
         status = str(final.get("status"))
         cancel_requested = self._workflow_cancelling(workflow_run_id)

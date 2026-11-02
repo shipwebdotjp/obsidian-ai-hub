@@ -799,6 +799,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 79:
         run_migration_v80(conn)
 
+    if current_version <= 80:
+        run_migration_v81(conn)
+
     return conn
 
 
@@ -1942,6 +1945,27 @@ def run_migration_v80(conn: sqlite3.Connection) -> None:
     except sqlite3.OperationalError as e:
         _ignore_duplicate_schema_object(e)
     conn.execute("PRAGMA user_version = 80;")
+    conn.commit()
+
+
+def run_migration_v81(conn: sqlite3.Connection) -> None:
+    """Run migration for version 81 (llm_call_logs.agent_run_id).
+
+    Adds a nullable, indexed attribution column linking an LLM call to the
+    Agent Run that made it. It is separate from ``run_id`` (the CLI
+    ``command_runs`` foreign key) and has no foreign key: Agent runs are
+    purged independently, and existing log rows stay unattributed rather
+    than being guessed from timestamps.
+    """
+    try:
+        conn.execute("ALTER TABLE llm_call_logs ADD COLUMN agent_run_id TEXT;")
+    except sqlite3.OperationalError as e:
+        _ignore_duplicate_schema_object(e)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_llm_call_logs_agent_run_id_started "
+        "ON llm_call_logs(agent_run_id, started_at);"
+    )
+    conn.execute("PRAGMA user_version = 81;")
     conn.commit()
 
 

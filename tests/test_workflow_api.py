@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from obsidian_ai_hub.agents import store as agent_store
 from obsidian_ai_hub.scheduler_jobs import one_shot, recurring
 from obsidian_ai_hub.tasks import store as task_store
+from obsidian_ai_hub.utils import execution_logger
 from obsidian_ai_hub.web.app import create_app
 from obsidian_ai_hub.workflow import routes as workflow_routes
 from obsidian_ai_hub.workflow import scheduling as workflow_scheduling
@@ -1200,6 +1201,38 @@ def test_get_run_attaches_agent_child_tool_summary(test_memory_db_path, client):
     agent_store.append_run_event(
         child_run_id, "tool_call_start", {"tool_name": "vault_read_file"}
     )
+    attributed_call = "call_attributed_1"
+    execution_logger.start_llm_call(
+        attributed_call,
+        None,
+        "openai",
+        "gpt-test",
+        0.0,
+        100,
+        "child prompt",
+        agent_run_id=child_run_id,
+    )
+    execution_logger.succeed_llm_call(attributed_call, "ok", 1, 1, 2, "stop")
+    other_call = "call_other_agent"
+    execution_logger.start_llm_call(
+        other_call,
+        None,
+        "openai",
+        "gpt-test",
+        0.0,
+        100,
+        "other prompt",
+        agent_run_id="arun_other",
+    )
+    execution_logger.start_llm_call(
+        "call_unattributed",
+        None,
+        "openai",
+        "gpt-test",
+        0.0,
+        100,
+        "unattributed prompt",
+    )
     workflow_store.upsert_run_node(
         run_id=run["run_id"],
         node_id="n_cap",
@@ -1219,6 +1252,13 @@ def test_get_run_attaches_agent_child_tool_summary(test_memory_db_path, client):
         {"tool_name": "vault_search", "count": 2},
         {"tool_name": "vault_read_file", "count": 1},
     ]
+    llm_calls = node["child_run"]["llm_calls"]
+    assert [call["call_id"] for call in llm_calls] == [attributed_call]
+    assert llm_calls[0]["provider"] == "openai"
+    assert llm_calls[0]["model"] == "gpt-test"
+    assert llm_calls[0]["status"] == "succeeded"
+    assert llm_calls[0]["started_at"]
+    assert llm_calls[0]["finished_at"]
 
 
 def test_capability_catalog_exposes_read_only(test_memory_db_path, client):

@@ -738,6 +738,8 @@ Run 作成時、`inputs_schema` の object property に `default` があり入�
 
 - Node 入力を `output_schema` を含むプロトコル指示と組み立てる。
 - 選択された `agent_id` の最新設定（system prompt、model、許可ツール）で Agent 子 Run を作成する。
+- 子 Run ID を、作成直後・待機前に `workflow_run_nodes.child_kind = 'agent'` /
+  `child_run_id` として保存する。タイムアウト・クラッシュ・取消・出力検証失敗でも参照を失わない。
 - Agent の最終出力を `output_schema` で検証する。検証に失敗すれば Node は `failed`。
 - 子 Run ID と Agent 設定の指紋を監査用に記録する。
 
@@ -771,11 +773,24 @@ Workflow 専用の単発呼び出しとして次を守る。
   会話コンテキストを共有しない。
 - 既存の LLM 実行ログ機構で request / response / token usage / failure を記録する。
   `llm_call_logs.run_id` は CLI 専用の外部キーであるため、`llm` Node のログは `run_id = NULL`
-  の独立した監査行として残す。
+  の独立した監査行として残す。`llm` Node は Agent Run ではないため
+  `agent_run_id` も `NULL` とする。
 - JSON 不正・schema 不一致・provider エラーは Node を失敗させ、error Edge がなければ Run を
   失敗させる。自動再送はしない（1 Activation あたり外部送信は高々 1 回）。
 - 取消要求が送信前に届いた場合は送信しない。送信中の取消は API 呼び出しを中断できないため、
   終了後にログと Node 結果を監査用に残し、後続 Node を起動せず Run を `cancelled` にする。
+
+### 9.5 LLM 呼び出しの帰属（Agent Run LLM attribution）
+
+Agent Run が行った LLM 呼び出しは `llm_call_logs.agent_run_id` に Agent Run ID を記録する。
+`run_id`（CLI `command_runs` 外部キー）とは分離し、外部キーは張らない。
+
+- Agent 実行の起点で実行コンテキストに Agent Run ID を設定し、終了・例外・キャンセル時に解除する。
+- Agent の全 LLM turn、ツールループ、`agent_delegate` 委譲内の呼び出しは委譲元 Agent Run に帰属する。
+- Run 詳細 API の `child_run.llm_calls` は、`agent_run_id` が一致する行だけを
+  `call_id` / provider / model / status / 開始・終了時刻の形で時系列に返す。
+- 列追加前のログや帰属導入前の Run は `agent_run_id = NULL` のままとし、時刻から推測しない。
+- `llm_call_logs` は 30 日保持のため、古い Run では `llm_calls` が空になり得る。
 
 ## 10. HITL Wait
 
@@ -995,7 +1010,7 @@ Agent 指紋を含む。
 | `GET /api/v1/workflows/user-templates/:template_id/export?format=json\|yaml` | Template の定義を package v1 として返す。 |
 | `POST /api/v1/workflows/import?format=json\|yaml` | 本文の package を新規 Workflow + draft Revision として取り込む。境界違反は 422 で無書込み。 |
 | `POST /api/v1/workflows/revisions/:revision_id/runs` | Run 作成。`inputs` を同梱して受領し、`inputs_schema` で検証する。`plan_required` Capability / Agent Node を含む場合は `waiting_approval` で原子的に作成する。 |
-| `GET /api/v1/workflows/runs/:run_id` | Run + Node 状態 + Events。Agent 子 Run を持つ Node には `child_run`（状態とツール呼び出し回数）を付与する。 |
+| `GET /api/v1/workflows/runs/:run_id` | Run + Node 状態 + Events。Agent 子 Run を持つ Node には `child_run`（状態、ツール呼び出し回数、明示帰属された LLM 呼び出しの時系列一覧）を付与する。 |
 | `DELETE /api/v1/workflows/runs/:run_id` | 終端 Run を削除。非終端は 409、不在は 404。soft link を解除し、子 Run は残す。 |
 | `POST /api/v1/workflows/runs/:run_id/approve` | 承認。`waiting_approval` → `queued`。 |
 | `POST /api/v1/workflows/runs/:run_id/cancel` | 取消。 |

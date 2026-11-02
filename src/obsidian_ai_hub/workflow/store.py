@@ -1603,6 +1603,40 @@ def set_run_node_bridge(
             _do()
 
 
+def set_run_node_child(
+    *,
+    run_id: str,
+    node_id: str,
+    activation_id: str,
+    attempt: int,
+    child_kind: str,
+    child_run_id: str,
+    conn: Optional[sqlite3.Connection] = None,
+) -> None:
+    """Record the child run reference on a running node.
+
+    Persisted right after the child run is created and before waiting for
+    it, so the link survives a timeout, crash, cancel, or schema failure.
+    A no-op when the row does not exist yet (the caller inserts it as
+    ``running`` first).
+    """
+    with auto_connection(conn) as (active_conn, is_generated):
+
+        def _do() -> None:
+            active_conn.execute(
+                "UPDATE workflow_run_nodes SET child_kind = ?, child_run_id = ? "
+                "WHERE run_id = ? AND node_id = ? "
+                "AND activation_id = ? AND attempt = ?;",
+                (child_kind, child_run_id, run_id, node_id, activation_id, attempt),
+            )
+
+        if is_generated:
+            with active_conn:
+                _do()
+        else:
+            _do()
+
+
 def list_run_nodes(
     run_id: str, *, conn: Optional[sqlite3.Connection] = None
 ) -> list[dict[str, Any]]:

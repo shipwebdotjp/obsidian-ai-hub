@@ -209,6 +209,7 @@ describe("WorkflowRunPage child run summary", () => {
                 { tool_name: "vault_search", count: 2 },
                 { tool_name: "vault_read_file", count: 1 },
               ],
+              llm_calls: [],
             },
           },
         ],
@@ -219,6 +220,56 @@ describe("WorkflowRunPage child run summary", () => {
     const tools = await screen.findByTestId("run-node-child-tools-act-b1");
     expect(within(tools).getByText("vault_search ×2")).toBeInTheDocument();
     expect(within(tools).getByText("vault_read_file ×1")).toBeInTheDocument();
+  });
+
+  it("links each attributed LLM call to the execution log detail", async () => {
+    mockGetWorkflowRun.mockResolvedValue(
+      baseRun({
+        status: "completed",
+        graph_snapshot: null,
+        nodes: [
+          {
+            ...row("node-b", "act-b1", 1, "succeeded", "2026-09-21T00:00:02Z"),
+            child_kind: "agent",
+            child_run_id: "arun_1",
+            child_run: {
+              run_id: "arun_1",
+              status: "succeeded",
+              tool_calls: [],
+              llm_calls: [
+                {
+                  call_id: "call-1",
+                  provider: "openai",
+                  model: "gpt-test",
+                  status: "succeeded",
+                  started_at: "2026-09-21T00:00:03Z",
+                },
+                {
+                  call_id: "call-2",
+                  provider: "openai",
+                  model: "gpt-test",
+                  status: "failed",
+                  started_at: "2026-09-21T00:00:04Z",
+                },
+              ],
+            },
+          },
+        ],
+        events: [],
+      }),
+    );
+    renderPage();
+    const calls = await screen.findByTestId("run-node-child-llm-calls-act-b1");
+    const links = within(calls).getAllByRole("link");
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute(
+      "href",
+      "/execution-logs/logs?llm_call_id=call-1",
+    );
+    expect(links[1]).toHaveAttribute(
+      "href",
+      "/execution-logs/logs?llm_call_id=call-2",
+    );
   });
 });
 

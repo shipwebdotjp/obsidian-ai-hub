@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { apiGet } from "../../api/client";
 import PaginationBar from "../../components/PaginationBar";
 import SplitHandle from "../../components/SplitHandle";
@@ -59,6 +60,7 @@ interface LLMToolCallDetail {
 interface LLMCallDetail {
   call_id: string;
   run_id?: string;
+  agent_run_id?: string;
   provider?: string;
   model?: string;
   temperature?: number;
@@ -80,6 +82,8 @@ interface LLMCallDetail {
 }
 
 export default function ExecutionLogPage() {
+  const [searchParams] = useSearchParams();
+  const deepLinkedCallId = searchParams.get("llm_call_id");
   const [logs, setLogs] = useState<ExecutionLogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -99,14 +103,17 @@ export default function ExecutionLogPage() {
   );
 
   // Selection state
-  const [selectedItem, setSelectedItem] = useState<{ id: string; kind: "command" | "llm" } | null>(null);
+  const [selectedItem, setSelectedItem] = useState<{ id: string; kind: "command" | "llm" } | null>(
+    deepLinkedCallId ? { id: deepLinkedCallId, kind: "llm" } : null,
+  );
   const [cmdDetail, setCmdDetail] = useState<CommandRunDetail | null>(null);
   const [llmDetail, setLlmDetail] = useState<LLMCallDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(Boolean(deepLinkedCallId));
 
   const abortRef = useRef<AbortController | null>(null);
+  const filtersInitialized = useRef(false);
 
   // Fetch logs list
   const fetchLogs = async () => {
@@ -146,10 +153,30 @@ export default function ExecutionLogPage() {
   }, [kind, status, q, fromDate, toDate, page]);
 
   // フィルタ・ページ変更時は、現在の一覧に存在しない詳細選択を解除する。
+  // 初回マウントでは解除しない。また llm_call_id の深いリンク中は、一覧の
+  // ページングに依存せず詳細を開いたままにする。
   useEffect(() => {
+    const firstRun = !filtersInitialized.current;
+    filtersInitialized.current = true;
+    if (firstRun || deepLinkedCallId) return;
     setSelectedItem(null);
     setMobileDetailOpen(false);
-  }, [filterKey, page]);
+  }, [filterKey, page, deepLinkedCallId]);
+
+  // 同じ画面に留まったまま深いリンクが変わった場合も詳細を追従させる。
+  useEffect(() => {
+    if (!deepLinkedCallId) {
+      setSelectedItem(null);
+      setMobileDetailOpen(false);
+      return;
+    }
+    setSelectedItem((current) =>
+      current?.id === deepLinkedCallId && current.kind === "llm"
+        ? current
+        : { id: deepLinkedCallId, kind: "llm" },
+    );
+    setMobileDetailOpen(true);
+  }, [deepLinkedCallId]);
 
   // Fetch detail when selection changes
   useEffect(() => {
