@@ -75,23 +75,18 @@
   integration tests when they usefully cover behavior; mocks are acceptable at
   the frontend boundary.
 
-## Code review (ocr) and commit
+## レビューとコミット
 
-- Never let `ocr review` stream to the terminal. Capture its full output
-  from the first run, then read the file:
-  ```bash
-  ocr review --audience agent -b "..." > /tmp/ocr_review.txt 2>&1
-  ```
-- When invoking OCR through OpenCode's shell/bash tool, explicitly set
-  the tool-call `timeout` to 1800000 milliseconds (30 minutes).
-  This is a tool argument, not a CLI flag or shell environment variable.
-  Do not rely on the tool's default timeout.
-- Run OCR and read its output in separate tool calls. After OCR finishes,
-  inspect the captured file and the command's exit status.
-- If the shell/bash tool times out, treat that OCR run as incomplete,
-  not as a successful review with no findings. Inspect the captured output
-  before deciding whether to retry. Count the interrupted invocation
-  toward the maximum of three OCR review runs.
+コードの実装や影響の大きい変更では、次の流れを1サイクルとして行う。
+
+1. `ocr review --audience agent -b "<変更の背景>" > /tmp/ocr_review.txt 2>&1` でレビューし、指摘を確認する。`ocr review` は6分以上かかることがあるため、タイムアウトは10分以上に取る（短いと応答なしのまま打ち切りになる）。
+2. 正当な指摘のみを修正する。
+3. 再度レビューして修正する。ocrレビューは最大3回までで打ち切る。
+4. 打ち切り・指摘0、いずれの場合でも指示がなくてもコミットを行なう。
+
+- 文書のみの軽微な変更はレビューを省略してよい。
+- コミットメッセージは変更の意図を簡潔に書く。
+- 複数回失敗したテスト操作や、コーディングミスで、回避策や対策が明らかなものについては、以降同じ轍を踏まないよう、AGENTS.mdの「## コーディングおよびテスト実行時注意事項」セクションに記載すること。
 
 ## Check the operation
 - Please perform operational checks using the actual database; it is acceptable if side effects occur. After modifying the code, restart the LaunchAgent services with `make restart` (job_runner + Web サーバー + hitl-worker). 初回のみ `make install-all` で LaunchAgent を登録しておくこと。

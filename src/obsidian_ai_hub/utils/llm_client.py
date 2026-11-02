@@ -942,12 +942,14 @@ def generate_llm_response(
     files: Sequence[Path | str] | None = None,
     system_prompt: str | None = None,
     session_id: str | None = None,
+    out_call_info: dict | None = None,
 ) -> str:
     """
     指定のモデルとプロンプトで OpenAI/Gemini/Local/Ollama を呼び出し、
     生成されたテキストを返す。
 
     既存コードとの互換性のため、戻り値は str のままにしている。
+    ``out_call_info`` を渡すと、実行ログの ``call_id`` が書き込まれる。
     """
     config.ensure_external_allowed("LLM API call")
     messages = _prepare_messages(provider, prompt, files, system_prompt=system_prompt)
@@ -965,9 +967,12 @@ def generate_llm_response(
     )
 
     def _call() -> str:
-        message, _ = _logged_invoke(
+        message, call_id = _logged_invoke(
             llm, messages, provider, model, temperature, max_tokens, prompt
         )
+        if out_call_info is not None:
+            out_call_info["call_id"] = call_id
+            out_call_info["finish_reason"] = _extract_llm_metadata(message)[3]
         logger.info(f"LLM response: {message}")
         return _content_to_text(message.content)
 

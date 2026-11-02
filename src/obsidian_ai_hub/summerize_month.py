@@ -23,6 +23,146 @@ MONTH_ITEM_KINDS = [
     "gratitude",
 ]
 
+# summary が不正な場合に生成し直す上限（初回 + 再生成）。無制限の再試行はしない。
+MONTH_SUMMARY_MAX_ATTEMPTS = 3
+
+# deepseek-v4.1-flash の出力上限は 384,000 トークン。月次の構造化JSONは
+# 16,384 では reasoning で使い切って本文が空になることがあるため引き上げる。
+MONTH_SUMMARY_MAX_TOKENS = 32768
+
+MONTH_SUMMARY_RETRY_INSTRUCTION = """
+
+# 再生成の必須要件
+前回の出力では summary が欠落しているか、空文字・空白のみでした。
+- ルートの JSON オブジェクトには必ず "summary" キーを含めてください。
+- "summary" は空白のみではない非空の文字列にしてください。省略はできません。
+"""
+
+
+def _strip_code_fence(response: str) -> str:
+    """Remove a surrounding Markdown code fence from an LLM response."""
+    cleaned = response.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if len(lines) >= 2:
+            cleaned = "\n".join(lines[1:-1])
+    return cleaned
+
+
+def _normalize_summary(value: object) -> str:
+    """Return a trimmed, non-empty summary string, or "" when unusable."""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (int, float)):
+        return str(value).strip()
+    return ""
+
+
+def _generate_monthly_payload(
+    rendered_prompt: str, month_id: str, input_count: int
+) -> dict | None:
+    """Generate the monthly JSON payload and validate its summary.
+
+    When ``summary`` is missing or blank, regenerate with a prompt that states
+    the requirement explicitly, up to ``MONTH_SUMMARY_MAX_ATTEMPTS`` times.
+    Returns ``None`` after exhausting the attempts, logging month, input count,
+    response shape (keys only) and LLM call IDs so the cause can be traced
+    without writing response content to the log.
+    """
+    call_ids: list[str | None] = []
+    response_keys: list[str] = []
+    last_summary_type: str | None = None
+    last_finish_reason: str | None = None
+
+    for attempt in range(1, MONTH_SUMMARY_MAX_ATTEMPTS + 1):
+        attempt_prompt = rendered_prompt
+        if attempt > 1:
+            attempt_prompt = f"{rendered_prompt}{MONTH_SUMMARY_RETRY_INSTRUCTION}"
+
+        call_info: dict = {}
+        response = llm_client.generate_llm_response(
+            provider=config.MAKE_TODAY_TARGET_PROVIDER,
+            model=config.MAKE_TODAY_TARGET_MODEL,
+            prompt=attempt_prompt,
+            max_tokens=MONTH_SUMMARY_MAX_TOKENS,
+            out_call_info=call_info,
+        )
+        call_id = call_info.get("call_id")
+        last_finish_reason = call_info.get("finish_reason")
+        call_ids.append(call_id)
+
+        try:
+            data = json.loads(_strip_code_fence(response))
+        except (TypeError, json.JSONDecodeError) as exc:
+            logger.error(
+                "Monthly structured record is not valid JSON: month=%s "
+                "input_count=%d attempt=%d/%d call_id=%s finish_reason=%s "
+                "max_tokens=%d response_chars=%d error=%s",
+                month_id,
+                input_count,
+                attempt,
+                MONTH_SUMMARY_MAX_ATTEMPTS,
+                call_id,
+                last_finish_reason,
+                MONTH_SUMMARY_MAX_TOKENS,
+                len(response or ""),
+                exc,
+            )
+            return None
+
+        if not isinstance(data, dict):
+            logger.error(
+                "Monthly structured record is not a JSON object; refusing to save: "
+                "month=%s input_count=%d attempt=%d/%d call_id=%s "
+                "finish_reason=%s response_type=%s",
+                month_id,
+                input_count,
+                attempt,
+                MONTH_SUMMARY_MAX_ATTEMPTS,
+                call_id,
+                last_finish_reason,
+                type(data).__name__,
+            )
+            return None
+
+        response_keys = sorted(str(key) for key in data)
+        last_summary_type = type(data.get("summary")).__name__
+        summary = _normalize_summary(data.get("summary"))
+        if summary:
+            data["summary"] = summary
+            return data
+
+        logger.warning(
+            "Monthly structured record has no usable summary; regenerating: "
+            "month=%s input_count=%d attempt=%d/%d call_id=%s finish_reason=%s "
+            "response_keys=%s summary_type=%s",
+            month_id,
+            input_count,
+            attempt,
+            MONTH_SUMMARY_MAX_ATTEMPTS,
+            call_id,
+            last_finish_reason,
+            response_keys,
+            last_summary_type,
+        )
+
+    logger.error(
+        "Monthly structured record has no usable summary after %d attempt(s); "
+        "refusing to save: month=%s input_count=%d call_ids=%s finish_reason=%s "
+        "max_tokens=%d response_keys=%s summary_type=%s",
+        MONTH_SUMMARY_MAX_ATTEMPTS,
+        month_id,
+        input_count,
+        call_ids,
+        last_finish_reason,
+        MONTH_SUMMARY_MAX_TOKENS,
+        response_keys,
+        last_summary_type,
+    )
+    return None
+
 
 def load_weekly_records(target_date: datetime) -> list[dict]:
     """Load weekly summary records overlapping the target month from SQLite."""
@@ -103,26 +243,12 @@ def get_monthly_structured_record(
                 "TOPIC_CANDIDATES": json.dumps(TOPIC_ENUM, ensure_ascii=False),
             },
         )
-        response = llm_client.generate_llm_response(
-            provider=config.MAKE_TODAY_TARGET_PROVIDER,
-            model=config.MAKE_TODAY_TARGET_MODEL,
-            prompt=rendered_prompt,
-            max_tokens=16384,
+        generated = _generate_monthly_payload(
+            rendered_prompt, month_id, len(weekly_records)
         )
-
-        cleaned_response = response.strip()
-        if cleaned_response.startswith("```"):
-            lines = cleaned_response.splitlines()
-            if len(lines) >= 2:
-                if lines[0].startswith("```json") or lines[0].startswith("```"):
-                    cleaned_response = "\n".join(lines[1:-1])
-
-        data = json.loads(cleaned_response)
-        if not isinstance(data, dict):
-            logger.error(
-                "Monthly structured record is not a JSON object; refusing to save"
-            )
+        if generated is None:
             return None
+        data = generated
 
         scalar_fields = {"summary"}
         list_fields = {
@@ -251,21 +377,52 @@ def upsert_summary_record(record: dict):
 
 
 def summarize_month(target_date: datetime) -> dict:
-    logger.info("Summarizing month for date: %s", target_date.strftime("%Y-%m"))
+    month_id = target_date.strftime("%Y-%m")
+    logger.info("Summarizing month for date: %s", month_id)
 
     # 1. データの準備 (週次レコードのロード)
     weekly_records = load_weekly_records(target_date)
     if not weekly_records:
-        logger.warning(f"No weekly records found for {target_date.strftime('%Y-%m')}")
+        # 入力0件ではLLMを呼ばず、内容のない月次レコードを作らない。
+        # 週次サマリ未生成などの上流の欠落を隠さないよう明示的に失敗させる。
+        logger.error(
+            "No weekly records found for %s; refusing to generate a monthly summary.",
+            month_id,
+        )
+        raise ValueError(
+            f"Failed to generate monthly structured record: no weekly records "
+            f"found for {month_id}."
+        )
 
     # 2. 構造化レコードの生成
     structured_record = get_monthly_structured_record(target_date, weekly_records)
     if structured_record is None:
-        raise ValueError("Failed to generate monthly structured record: summary is missing or empty.")
-    if not str(structured_record.get("summary") or "").strip():
-        raise ValueError("Failed to generate monthly structured record: summary is missing or empty.")
+        logger.error(
+            "Monthly summary generation failed: month=%s input_count=%d",
+            month_id,
+            len(weekly_records),
+        )
+        raise ValueError(
+            "Failed to generate monthly structured record: summary is missing or empty "
+            f"(max_tokens={MONTH_SUMMARY_MAX_TOKENS}; the LLM response may have been truncated)."
+        )
 
-    # 3. SQLiteへの保存
+    # 3. 保存前の最終検証。summary は trim 済みの非空文字列だけを許可する。
+    summary = _normalize_summary(structured_record.get("summary"))
+    if not summary:
+        logger.error(
+            "Monthly summary is missing or empty before save: month=%s "
+            "input_count=%d response_keys=%s",
+            month_id,
+            len(weekly_records),
+            sorted(str(key) for key in structured_record),
+        )
+        raise ValueError(
+            "Failed to generate monthly structured record: summary is missing or empty."
+        )
+    structured_record["summary"] = summary
+
+    # 4. SQLiteへの保存
     return upsert_summary_record(structured_record)
 
     # 4. 月次ノートへの書き込み 260719: 人間の書いたものと、AIの書いたものを混ぜないためにデイリーノートへの追記は中止

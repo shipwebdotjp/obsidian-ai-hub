@@ -8,6 +8,37 @@ from obsidian_ai_hub import summerize_month
 from obsidian_ai_hub.summary import store
 
 
+def _insert_weekly_record(
+    period_key: str = "2024-W40",
+    period_start: str = "2024-09-30",
+    period_end: str = "2024-10-06",
+) -> None:
+    conn = memory.get_db_connection()
+    try:
+        store.upsert_summary(
+            {
+                "period_type": "week",
+                "period_key": period_key,
+                "period_start": period_start,
+                "period_end": period_end,
+                "generated_at": "2024-10-01T22:00:00",
+                "summary": f"Week {period_key}",
+                "keywords": [],
+                "mood": None,
+                "sleep_raw": None,
+                "sleep_hours": None,
+                "topics": [],
+                "projects": [],
+                "people": [],
+                "items": [],
+            },
+            conn=conn,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @pytest.fixture
 def mock_config(tmp_path):
     activity_path = tmp_path / "activity"
@@ -149,6 +180,10 @@ def test_summarize_month(mock_llm, mock_render, mock_config, test_memory_db_path
 
     summerize_month.summarize_month(target_date)
 
+    assert mock_llm.call_args.kwargs["max_tokens"] == (
+        summerize_month.MONTH_SUMMARY_MAX_TOKENS
+    )
+
     # Check SQLite output
     conn = memory.get_db_connection()
     try:
@@ -173,6 +208,7 @@ def test_summarize_month_rejects_non_object_json(
     """Non-object JSON never reaches the summaries table."""
     mock_render.return_value = "Rendered Prompt"
     mock_llm.return_value = '["not", "an", "object"]'
+    _insert_weekly_record()
 
     with pytest.raises(ValueError, match="summary is missing or empty"):
         summerize_month.summarize_month(datetime(2024, 10, 1))
@@ -189,15 +225,86 @@ def test_summarize_month_rejects_non_object_json(
 def test_summarize_month_rejects_empty_summary(
     mock_llm, mock_render, mock_config, test_memory_db_path
 ):
-    """A whitespace-only summary is not persisted."""
+    """A whitespace-only summary is regenerated and then not persisted."""
     mock_render.return_value = "Rendered Prompt"
     mock_llm.return_value = json.dumps({"summary": "   "})
+    _insert_weekly_record()
 
     with pytest.raises(ValueError, match="summary is missing or empty"):
         summerize_month.summarize_month(datetime(2024, 10, 1))
+
+    assert mock_llm.call_count == summerize_month.MONTH_SUMMARY_MAX_ATTEMPTS
 
     conn = memory.get_db_connection()
     try:
         assert store.get_summary_by_period("month", "2024-10", conn=conn) is None
     finally:
         conn.close()
+
+
+@patch("obsidian_ai_hub.summerize_month.prompt.render_prompt")
+@patch("obsidian_ai_hub.utils.llm_client.generate_llm_response")
+def test_summarize_month_regenerates_when_summary_is_missing(
+    mock_llm, mock_render, mock_config, test_memory_db_path
+):
+    """A missing summary triggers one bounded regeneration and then succeeds."""
+    mock_render.return_value = "Rendered Prompt"
+    mock_llm.side_effect = [
+        json.dumps({"keywords": ["Python"]}),
+        json.dumps({"summary": "  Recovered monthly summary  "}),
+    ]
+    _insert_weekly_record()
+
+    summerize_month.summarize_month(datetime(2024, 10, 1))
+
+    assert mock_llm.call_count == 2
+
+    conn = memory.get_db_connection()
+    try:
+        row = store.get_summary_by_period("month", "2024-10", conn=conn)
+        assert row is not None
+        assert row["summary"] == "Recovered monthly summary"
+    finally:
+        conn.close()
+
+
+@patch("obsidian_ai_hub.summerize_month.prompt.render_prompt")
+@patch("obsidian_ai_hub.utils.llm_client.generate_llm_response")
+def test_summarize_month_normalizes_summary_whitespace(
+    mock_llm, mock_render, mock_config, test_memory_db_path
+):
+    """A valid summary is trimmed before it is persisted."""
+    mock_render.return_value = "Rendered Prompt"
+    mock_llm.return_value = json.dumps({"summary": "  Monthly summary  "})
+    _insert_weekly_record()
+
+    summerize_month.summarize_month(datetime(2024, 10, 1))
+
+    conn = memory.get_db_connection()
+    try:
+        row = store.get_summary_by_period("month", "2024-10", conn=conn)
+        assert row is not None
+        assert row["summary"] == "Monthly summary"
+    finally:
+        conn.close()
+
+
+@patch("obsidian_ai_hub.summerize_month.prompt.render_prompt")
+@patch("obsidian_ai_hub.utils.llm_client.generate_llm_response")
+def test_summarize_month_requires_weekly_input(
+    mock_llm, mock_render, mock_config, test_memory_db_path
+):
+    """Zero weekly records is an explicit input error; no LLM call or record."""
+    mock_render.return_value = "Rendered Prompt"
+
+    with pytest.raises(ValueError, match="no weekly records"):
+        summerize_month.summarize_month(datetime(2024, 10, 1))
+
+    mock_llm.assert_not_called()
+
+    conn = memory.get_db_connection()
+    try:
+        assert store.get_summary_by_period("month", "2024-10", conn=conn) is None
+    finally:
+        conn.close()
+

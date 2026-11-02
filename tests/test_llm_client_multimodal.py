@@ -31,6 +31,29 @@ def test_generate_llm_response_text_only():
         assert messages[0].content == "Hi"
 
 
+def test_generate_llm_response_reports_call_id():
+    with patch("obsidian_ai_hub.utils.llm_client.create_langchain_llm") as mock_create:
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = AIMessage(
+            content="Hello world",
+            response_metadata={"finish_reason": "length"},
+        )
+        mock_create.return_value = mock_llm
+
+        call_info: dict = {}
+        response = llm_client.generate_llm_response(
+            provider="openai",
+            model="gpt-4",
+            prompt="Hi",
+            out_call_info=call_info,
+        )
+
+        assert response == "Hello world"
+        assert isinstance(call_info.get("call_id"), str)
+        assert call_info["call_id"]
+        assert call_info["finish_reason"] == "length"
+
+
 def test_generate_llm_response_openai_multimodal(temp_image):
     with patch("obsidian_ai_hub.utils.llm_client.create_langchain_llm") as mock_create:
         mock_llm = MagicMock()
