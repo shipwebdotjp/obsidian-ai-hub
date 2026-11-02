@@ -465,7 +465,7 @@ export default function AgentsPage() {
     <div
       ref={containerRef}
       style={containerStyle}
-      className="flex h-full flex-col bg-slate-50 lg:flex-row"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50 lg:flex-row"
     >
       <AgentSidebar
         desktopPaneRef={paneRef}
@@ -515,7 +515,7 @@ export default function AgentsPage() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {isFormOpen ? (
           /* Agent Create / Edit Form */
           <AgentFormPanel
@@ -572,7 +572,7 @@ export default function AgentsPage() {
           />
         ) : activeAgent ? (
           /* Active Agent Workspace */
-          <div className="flex flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <AgentWorkspaceHeader
               activeAgent={activeAgent}
               leftPaneCollapsed={ui.leftPaneCollapsed}

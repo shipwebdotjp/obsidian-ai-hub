@@ -197,7 +197,7 @@ export interface MarkdownPreviewProps {
 export default function MarkdownPreview({ content, variant = "light" }: MarkdownPreviewProps) {
   const components = variant === "dark" ? darkComponents : lightComponents;
   return (
-    <div className={`${variant === "dark" ? "max-w-none" : "prose prose-slate max-w-none"} min-w-0 overflow-hidden [overflow-wrap:anywhere]`}>
+    <div className={`${variant === "dark" ? "max-w-none" : "prose prose-slate max-w-none"} relative min-w-0 overflow-hidden [overflow-wrap:anywhere]`}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {content}
       </ReactMarkdown>
