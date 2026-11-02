@@ -621,6 +621,54 @@ def list_agents(conn: Optional[sqlite3.Connection] = None) -> list[dict[str, Any
         return [_row_to_agent(row) for row in cursor.fetchall()]
 
 
+def list_agents_by_recent_usage(
+    conn: Optional[sqlite3.Connection] = None,
+) -> list[dict[str, Any]]:
+    """List agents for the /agents sidebar, most recently used first.
+
+    "Used" means a user message was saved in a persistent Web-chat session
+    (``source = 'chat'`` and not ephemeral).  CLI conversations share the same
+    source and therefore count.  Task / Workflow sessions, temporary
+    conversations, and empty sessions do not count, and updating an agent's
+    settings does not move it.
+
+    Pinned agents come first; within each group, used agents are ordered by
+    their latest user message (newest first) and unused agents by creation time
+    (newest first).  ``agent_id`` provides a stable final tie-breaker.
+    """
+    with auto_connection(conn) as (active_conn, _):
+        try:
+            cursor = active_conn.execute(
+                """
+                SELECT agents.*
+                FROM agents
+                LEFT JOIN (
+                    SELECT agent_sessions.agent_id AS agent_id,
+                           MAX(agent_messages.created_at) AS last_user_message_at
+                    FROM agent_sessions
+                    INNER JOIN agent_messages
+                        ON agent_messages.session_id = agent_sessions.session_id
+                    WHERE agent_sessions.source = 'chat'
+                      AND COALESCE(agent_sessions.is_ephemeral, 0) = 0
+                      AND agent_messages.role = 'user'
+                    GROUP BY agent_sessions.agent_id
+                ) AS usage ON usage.agent_id = agents.agent_id
+                ORDER BY (agents.pinned_at IS NOT NULL) DESC,
+                         (usage.last_user_message_at IS NULL) ASC,
+                         usage.last_user_message_at DESC,
+                         agents.created_at DESC,
+                         agents.agent_id ASC;
+                """
+            )
+        except sqlite3.OperationalError as e:
+            if "no such column" not in str(e):
+                raise
+            # Pre-migration database without source/is_ephemeral/pinned_at;
+            # fall back to the previous ordering.
+            return list_agents(conn=active_conn)
+        return [_row_to_agent(row) for row in cursor.fetchall()]
+
+
 def get_agent(agent_id: str, conn: Optional[sqlite3.Connection] = None) -> dict[str, Any] | None:
     with auto_connection(conn) as (active_conn, _):
         cursor = active_conn.execute("SELECT * FROM agents WHERE agent_id = ?;", (agent_id,))

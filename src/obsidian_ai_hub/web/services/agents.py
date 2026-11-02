@@ -15,7 +15,7 @@ def _pinned_at_value(pinned: Optional[bool]) -> Optional[str]:
 
 
 def list_agents() -> List[Dict[str, Any]]:
-    return store.list_agents()
+    return store.list_agents_by_recent_usage()
 
 
 def create_agent(

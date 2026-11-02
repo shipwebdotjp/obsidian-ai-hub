@@ -420,3 +420,84 @@ def test_start_run_validation_for_slash_invocation(client, auth_headers, tmp_pat
     assert res.status_code == 202
     run = res.json()["run"]
     assert run["slash_invocation"] == {"kind": "skill", "name": "valid_skill"}
+
+
+def test_list_agents_orders_by_recent_chat_usage(client, auth_headers):
+    from obsidian_ai_hub.agents import store
+
+    def create_agent(name: str) -> dict:
+        res = client.post(
+            "/api/v1/agents",
+            json={"name": name, "system_prompt": "Prompt"},
+            headers=auth_headers,
+        )
+        assert res.status_code == 201
+        return res.json()["agent"]
+
+    def pin_agent(agent_id: str) -> None:
+        res = client.patch(
+            f"/api/v1/agents/{agent_id}", json={"pinned": True}, headers=auth_headers
+        )
+        assert res.status_code == 200
+
+    def chat_session(agent_id: str, ephemeral: bool = False) -> str:
+        res = client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            json={"ephemeral": ephemeral},
+            headers=auth_headers,
+        )
+        assert res.status_code == 201
+        return res.json()["session"]["session_id"]
+
+    def send_message(session_id: str) -> None:
+        store.start_user_run(session_id, "hello")
+
+    unused_old = create_agent("Usage Sort Unused Old")
+    unused_new = create_agent("Usage Sort Unused New")
+    used_old = create_agent("Usage Sort Used Old")
+    used_recent = create_agent("Usage Sort Used Recent")
+    pinned_unused = create_agent("Usage Sort Pinned Unused")
+    pinned_used = create_agent("Usage Sort Pinned Used")
+    task_only = create_agent("Usage Sort Task Only")
+    workflow_only = create_agent("Usage Sort Workflow Only")
+    ephemeral_only = create_agent("Usage Sort Ephemeral Only")
+
+    pin_agent(pinned_unused["agent_id"])
+    pin_agent(pinned_used["agent_id"])
+
+    send_message(chat_session(used_old["agent_id"]))
+    send_message(chat_session(pinned_used["agent_id"]))
+    send_message(chat_session(used_recent["agent_id"]))
+
+    # An empty chat session must not make an unused agent "used".
+    chat_session(unused_old["agent_id"])
+
+    # Task / Workflow / ephemeral messages are sent last but must not count.
+    send_message(store.create_session(task_only["agent_id"], source="task")["session_id"])
+    send_message(
+        store.create_session(workflow_only["agent_id"], source="workflow")["session_id"]
+    )
+    send_message(chat_session(ephemeral_only["agent_id"], ephemeral=True))
+
+    # Updating agent settings must not move it within the unused group.
+    res = client.patch(
+        f"/api/v1/agents/{unused_old['agent_id']}",
+        json={"name": "Usage Sort Renamed Old"},
+        headers=auth_headers,
+    )
+    assert res.status_code == 200
+
+    res = client.get("/api/v1/agents", headers=auth_headers)
+    assert res.status_code == 200
+    agent_ids = [agent["agent_id"] for agent in res.json()["agents"]]
+    assert agent_ids == [
+        pinned_used["agent_id"],
+        pinned_unused["agent_id"],
+        used_recent["agent_id"],
+        used_old["agent_id"],
+        ephemeral_only["agent_id"],
+        workflow_only["agent_id"],
+        task_only["agent_id"],
+        unused_new["agent_id"],
+        unused_old["agent_id"],
+    ]
