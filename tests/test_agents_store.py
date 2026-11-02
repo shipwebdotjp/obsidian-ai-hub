@@ -314,6 +314,69 @@ def test_search_messages_across_agents_returns_message_results_and_literal_query
         store.search_messages("   ")
 
 
+def test_list_sessions_returns_only_persistent_web_chat():
+    agent = store.create_agent(name="Session Source Filter", system_prompt="Prompt")
+    chat = store.create_session(agent["agent_id"], title="Webチャット")
+    store.create_session(agent["agent_id"], title="一時会話", ephemeral=True)
+    store.create_session(agent["agent_id"], title="Task t1 step 1", source="task")
+    store.create_session(agent["agent_id"], title="Workflow run1", source="workflow")
+
+    # Sessions created before the source column existed carry NULL and are
+    # not identifiable as Web chat.
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO agent_sessions (session_id, agent_id, title, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    "asess_legacy_source_null",
+                    agent["agent_id"],
+                    "旧セッション",
+                    "2026-01-01T00:00:00+00:00",
+                    "2026-01-01T00:00:00+00:00",
+                ),
+            )
+    finally:
+        conn.close()
+
+    assert [s["session_id"] for s in store.list_sessions(agent["agent_id"])] == [
+        chat["session_id"]
+    ]
+
+
+def test_search_and_daily_overviews_include_task_and_workflow_sessions():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    agent = store.create_agent(name="Audit Inclusion Agent", system_prompt="Prompt")
+    task = store.create_session(
+        agent["agent_id"], title="Task t1 step 1", source="task"
+    )
+    workflow = store.create_session(
+        agent["agent_id"], title="Workflow run1", source="workflow"
+    )
+    _, task_run = store.start_user_run(
+        task["session_id"], "タスク監査キーワード"
+    )
+    _, workflow_run = store.start_user_run(
+        workflow["session_id"], "ワークフロー監査キーワード"
+    )
+    store.complete_run(task_run["run_id"], "task response")
+    store.complete_run(workflow_run["run_id"], "workflow response")
+
+    results = store.search_messages("監査キーワード")
+    assert {r["session_id"] for r in results} == {
+        task["session_id"],
+        workflow["session_id"],
+    }
+
+    today_jst = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+    overviews = store.list_daily_session_overviews(today_jst)
+    titles = {o["session_title"] for o in overviews}
+    assert {"Task t1 step 1", "Workflow run1"} <= titles
+
+
 def test_agent_delegate_agent_ids_crud_and_deletion():
     child1 = store.create_agent(name="Child Agent 1", system_prompt="Prompt")
     child2 = store.create_agent(name="Child Agent 2", system_prompt="Prompt")

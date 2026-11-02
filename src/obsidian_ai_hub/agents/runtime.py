@@ -1695,11 +1695,18 @@ async def generate_agent_stream(
         )
 
         # Trigger initial session title generation if this is the first complete turn.
-        # Ephemeral sessions keep their title: generating one would send the
-        # conversation content to another model for no retained benefit.
+        # Only Web chat sessions get an LLM title: Task / Workflow sessions keep
+        # the fixed title assigned by their creator. Ephemeral sessions keep
+        # their title too: generating one would send the conversation content
+        # to another model for no retained benefit.
         session_id = session.get("session_id")
         session_title_updated: Optional[str] = None
-        if session_id and not session.get("title_is_edited") and not session.get("is_ephemeral"):
+        if (
+            session_id
+            and session.get("source") == "chat"
+            and not session.get("title_is_edited")
+            and not session.get("is_ephemeral")
+        ):
             try:
                 session_msgs = await asyncio.to_thread(store.list_messages, session_id)
                 # First user+assistant turn completed when total stored messages == 2

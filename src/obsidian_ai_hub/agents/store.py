@@ -961,10 +961,25 @@ def create_session(
 
 
 def list_sessions(agent_id: str, conn: Optional[sqlite3.Connection] = None) -> list[dict[str, Any]]:
-    """List persistent sessions for an agent; ephemeral sessions are excluded."""
+    """List persistent Web-chat sessions for an agent.
+
+    Task / Workflow sessions stay stored for audit, search, and daily
+    summaries, but they are machine-started conversations and are not part of
+    the conversation history list. Ephemeral sessions are excluded as well.
+    """
     with auto_connection(conn) as (active_conn, _):
+        columns = {
+            str(row["name"])
+            for row in active_conn.execute(
+                "PRAGMA table_info(agent_sessions);"
+            ).fetchall()
+        }
+        if columns and "source" not in columns:
+            # Rows predating the source column cannot be identified as Web chat.
+            return []
+
         base_query = (
-            "SELECT * FROM agent_sessions WHERE agent_id = ? AND "
+            "SELECT * FROM agent_sessions WHERE agent_id = ? AND source = 'chat' AND "
             "COALESCE(is_ephemeral, 0) = 0 ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC;"
         )
         try:
@@ -975,13 +990,15 @@ def list_sessions(agent_id: str, conn: Optional[sqlite3.Connection] = None) -> l
             # Pre-migration database without is_ephemeral/pinned_at columns.
             try:
                 cursor = active_conn.execute(
-                    "SELECT * FROM agent_sessions WHERE agent_id = ? ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC;",
+                    "SELECT * FROM agent_sessions WHERE agent_id = ? AND source = 'chat' "
+                    "ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC;",
                     (agent_id,),
                 )
             except sqlite3.OperationalError as e2:
                 if "no such column: pinned_at" in str(e2):
                     cursor = active_conn.execute(
-                        "SELECT * FROM agent_sessions WHERE agent_id = ? ORDER BY updated_at DESC;",
+                        "SELECT * FROM agent_sessions WHERE agent_id = ? AND source = 'chat' "
+                        "ORDER BY updated_at DESC;",
                         (agent_id,),
                     )
                 else:
