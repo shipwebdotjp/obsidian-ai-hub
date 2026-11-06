@@ -116,12 +116,8 @@ async def execute_agent_run(run_id: str) -> None:
         try:
             async for chunk in stream:
                 if await _is_cancelling():
-                    # Stop consuming; mark cancelled after current tool call returns.
-                    # aclose the generator to avoid further LLM/tool work.
-                    try:
-                        await stream.aclose()
-                    except Exception:
-                        pass
+                    # Stop consuming; the finally block below closes the
+                    # generator so no further LLM/tool work runs.
                     flushed = aggregator.flush()
                     if flushed:
                         try:
@@ -294,6 +290,15 @@ async def execute_agent_run(run_id: str) -> None:
                 )
             except Exception:
                 logger.exception("Failed to append error event for %s", run_id)
+        finally:
+            # The runtime generator sets per-run context variables and only
+            # clears them when the generator is closed.  Every early return
+            # above (user_question / done / error / cancellation) leaves it
+            # suspended at a yield, and the event loop's async-generator
+            # finaliser would close it from a different Context, where
+            # resetting those variables raises ValueError.  Close it here, in
+            # the consuming task's context.
+            await stream.aclose()
     finally:
         if suppress_token is not None:
             execution_logger.reset_execution_logging(suppress_token)
