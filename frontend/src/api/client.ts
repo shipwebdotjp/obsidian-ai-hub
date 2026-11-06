@@ -8,6 +8,7 @@ import type {
   Memory,
   MemoryDetail,
   MemoryListResponse,
+  MemoryCreatePayload,
   EditPayload,
   RenewPayload,
   DeleteResponse,
@@ -412,6 +413,13 @@ export function listMemories(params: {
 
 export function getMemory(memoryId: string): Promise<MemoryDetail> {
   return request<MemoryDetail>(`/api/v1/memories/${encodeURIComponent(memoryId)}`);
+}
+
+export function createMemory(payload: MemoryCreatePayload): Promise<MemoryDetail> {
+  return request<MemoryDetail>("/api/v1/memories", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export function reviewMemory(

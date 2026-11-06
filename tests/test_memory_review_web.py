@@ -86,6 +86,46 @@ def _make_candidate(
     }
 
 
+def _seed_person(person_id: str = "peo_a", display_name: str = "大瀧治子") -> None:
+    conn = memory.get_db_connection()
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO people "
+            "(person_id, display_name, normalized_name, vault_id) "
+            "VALUES (?, ?, ?, ?)",
+            (person_id, display_name, display_name, person_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _seed_person_memory(
+    memory_id: str,
+    *,
+    status: str,
+    content: str,
+    person_id: str = "peo_a",
+    memory_key: str = "person-key",
+    valid_from: str = "2026-06-13",
+    review_due_at: str | None = "2026-09-01",
+) -> None:
+    mem = _make_candidate(memory_id, status=status, content=content)
+    mem.update(
+        {
+            "scope": "person",
+            "kind": "episode",
+            "memory_key": memory_key,
+            "valid_from": valid_from,
+            "review_due_at": review_due_at,
+            "stability": "tentative",
+            "extraction_confidence": 0.99,
+            "people": [{"person_id": person_id, "display_name": "大瀧治子"}],
+        }
+    )
+    memory.save_all_memories(memory.load_all_memories() + [mem])
+
+
 def test_list_and_detail(loopback_client):
     _seed("mem_a", content="おはよう")
     _seed("mem_b", content="こんばんは", status="approved")
@@ -525,6 +565,237 @@ def test_renew_memory_endpoint(loopback_client):
 
     event_types = [e["event_type"] for e in body["events"]]
     assert "renewed" in event_types
+
+
+def test_create_memory_person_permanent(loopback_client):
+    from datetime import datetime, timedelta, timezone
+
+    jst = timezone(timedelta(hours=9))
+    observed = (datetime.now(jst) - timedelta(days=2)).strftime("%Y-%m-%d")
+    _seed_person()
+
+    res = loopback_client.post(
+        "/api/v1/memories",
+        json={
+            "content": "大瀧治子さんの夫は2026年11月2日に亡くなった。",
+            "scope": "person",
+            "kind": "episode",
+            "person_ids": ["peo_a"],
+            "topics": ["家族"],
+            "tags": ["訃報"],
+            "evidence": {
+                "path": "summary/day/2026-11-02",
+                "quote": "夫は2026年11月2日に亡くなった。",
+                "observed_at": observed,
+            },
+            "stability": "stable",
+            "memory_key": "ohtaki-haruko-husband-death",
+            "valid_from": observed,
+            "valid_until": None,
+            "review_due_at": None,
+            "review_policy": "permanent",
+            "supersedes_memory_id": None,
+        },
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["status"] == "approved"
+    assert body["review_policy"] == "permanent"
+    assert body["review_due_at"] is None
+    assert body["valid_until"] is None
+    assert body["valid_from"] == observed
+    assert body["evidence"][0]["path"] == "summary/day/2026-11-02"
+    assert body["people"] == [{"person_id": "peo_a", "display_name": "大瀧治子"}]
+    assert [e["event_type"] for e in body["events"]] == ["created"]
+    assert body["warnings"] == []
+
+
+def test_create_successor_supersedes_expired_person_memory(loopback_client):
+    from datetime import datetime, timedelta, timezone
+
+    jst = timezone(timedelta(hours=9))
+    now = datetime.now(jst)
+    observed = (now - timedelta(days=2)).strftime("%Y-%m-%d")
+    _seed_person()
+    _seed_person_memory(
+        "mem_old_hospitalized",
+        status="expired",
+        content="大瀧治子さんの夫は富士山病院に入院中である。",
+        memory_key="ohtaki-haruko-husband-hospitalized",
+    )
+
+    res = loopback_client.post(
+        "/api/v1/memories",
+        json={
+            "content": "大瀧治子さんの夫は2026年11月2日に亡くなった。あいネットホール春日でお別れの集いが行われた。",
+            "scope": "person",
+            "kind": "episode",
+            "person_ids": ["peo_a"],
+            "topics": ["家族"],
+            "tags": ["訃報"],
+            "evidence": {
+                "path": "summary/day/2026-11-02",
+                "quote": "夫は2026年11月2日に亡くなった。",
+                "observed_at": observed,
+            },
+            "stability": "stable",
+            "memory_key": "ohtaki-haruko-husband-death",
+            "valid_from": observed,
+            "review_policy": "permanent",
+            "supersedes_memory_id": "mem_old_hospitalized",
+        },
+    )
+    assert res.status_code == 201, res.text
+    created = res.json()
+    assert created["status"] == "approved"
+    assert created["supersedes"] == "mem_old_hospitalized"
+    assert created["review_policy"] == "permanent"
+
+    old = loopback_client.get("/api/v1/memories/mem_old_hospitalized").json()
+    assert old["status"] == "superseded"
+    assert old["content"] == "大瀧治子さんの夫は富士山病院に入院中である。"
+    expected_until = (datetime.strptime(observed, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+    assert old["valid_until"] == expected_until
+    assert any(
+        e["event_type"] == "superseded"
+        and e["changes"].get("superseded_by") == created["memory_id"]
+        for e in old["events"]
+    )
+
+    # Retry is not allowed to create a second successor.
+    retry = loopback_client.post(
+        "/api/v1/memories",
+        json={
+            "content": "別の後継本文",
+            "scope": "person",
+            "kind": "episode",
+            "person_ids": ["peo_a"],
+            "evidence": {
+                "path": "summary/day/2026-11-02",
+                "quote": "再送",
+                "observed_at": observed,
+            },
+            "valid_from": observed,
+            "review_policy": "permanent",
+            "supersedes_memory_id": "mem_old_hospitalized",
+        },
+    )
+    assert retry.status_code == 409, retry.text
+    detail = retry.json()["detail"]
+    assert detail["code"] == "already_superseded"
+    assert detail["successor_memory_id"] == created["memory_id"]
+
+    # Person-scoped memories are not projected into the global approved.md.
+    approved_md = memory.get_approved_memories_path()
+    if approved_md.exists():
+        text = approved_md.read_text(encoding="utf-8")
+        assert created["content"] not in text
+        assert old["content"] not in text
+
+
+def test_create_memory_duplicate_returns_existing_id(loopback_client):
+    from datetime import datetime, timedelta, timezone
+
+    jst = timezone(timedelta(hours=9))
+    observed = (datetime.now(jst) - timedelta(days=1)).strftime("%Y-%m-%d")
+    payload = {
+        "content": "同じ本文の記憶",
+        "scope": "user",
+        "kind": "fact",
+        "person_ids": [],
+        "evidence": {"quote": "同じ根拠", "observed_at": observed},
+        "valid_from": observed,
+    }
+    first = loopback_client.post("/api/v1/memories", json=payload)
+    assert first.status_code == 201, first.text
+    second = loopback_client.post("/api/v1/memories", json=payload)
+    assert second.status_code == 409, second.text
+    detail = second.json()["detail"]
+    assert detail["code"] == "duplicate_memory"
+    assert detail["existing_memory_id"] == first.json()["memory_id"]
+
+
+def test_create_memory_same_key_different_content_warns(loopback_client):
+    from datetime import datetime, timedelta, timezone
+
+    jst = timezone(timedelta(hours=9))
+    observed = (datetime.now(jst) - timedelta(days=1)).strftime("%Y-%m-%d")
+    base = {
+        "scope": "user",
+        "kind": "fact",
+        "person_ids": [],
+        "evidence": {"quote": "根拠", "observed_at": observed},
+        "valid_from": observed,
+        "memory_key": "shared-key",
+    }
+    first = loopback_client.post(
+        "/api/v1/memories", json={**base, "content": "一つ目の本文"}
+    )
+    assert first.status_code == 201, first.text
+    second = loopback_client.post(
+        "/api/v1/memories", json={**base, "content": "二つ目の本文"}
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["warnings"]
+    assert first.json()["memory_id"] in second.json()["warnings"][0]
+
+
+def test_create_memory_rejects_non_expired_source_without_changes(loopback_client):
+    from datetime import datetime, timedelta, timezone
+
+    jst = timezone(timedelta(hours=9))
+    observed = (datetime.now(jst) - timedelta(days=1)).strftime("%Y-%m-%d")
+    _seed("mem_approved_source", status="approved", content="承認済み")
+    before = memory.load_all_memories()
+
+    res = loopback_client.post(
+        "/api/v1/memories",
+        json={
+            "content": "後継本文",
+            "scope": "user",
+            "kind": "fact",
+            "evidence": {"quote": "根拠", "observed_at": observed},
+            "valid_from": observed,
+            "supersedes_memory_id": "mem_approved_source",
+        },
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"]["code"] == "source_not_expired"
+    after = memory.load_all_memories()
+    assert {m["memory_id"]: m["status"] for m in after} == {
+        m["memory_id"]: m["status"] for m in before
+    }
+
+
+def test_renew_memory_appends_evidence(loopback_client):
+    from datetime import datetime, timedelta, timezone
+
+    jst = timezone(timedelta(hours=9))
+    now = datetime.now(jst)
+    future = (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    observed = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    _seed("mem_expired_evidence", status="expired")
+
+    res = loopback_client.post(
+        "/api/v1/memories/mem_expired_evidence/renew",
+        json={
+            "review_due_at": future,
+            "evidence": {
+                "path": "summary/day/2026-11-02",
+                "quote": "再確認した根拠",
+                "observed_at": observed,
+            },
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["evidence"] == [
+        {
+            "path": "summary/day/2026-11-02",
+            "quote": "再確認した根拠",
+            "observed_at": observed,
+        }
+    ]
 
 
 def test_get_memory_options(loopback_client):

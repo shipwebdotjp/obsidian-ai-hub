@@ -49,7 +49,11 @@ def is_obsolete(m: dict, base_date: datetime) -> bool:
     Check if memory is obsolete/expired.
     - valid_until or review_due_at is expired (strictly before base_date).
     - latest observed_at in evidence is >= 180 days before base_date.
+    - Permanent memories are never obsolete from dates or evidence age.
     """
+    if m.get("review_policy") == "permanent":
+        return False
+
     # 1. Check valid_until expiration (strictly before base_date)
     valid_until = m.get("valid_until")
     if valid_until:
@@ -454,6 +458,7 @@ def run_maintenance_diagnosis(
     """
     # 1. Build similar groups
     all_candidate_groups = build_maintenance_groups(memories, embedder=embedder)
+    memories_by_id = {m.get("memory_id"): m for m in memories}
     all_proposals = []
 
     for grp in all_candidate_groups:
@@ -492,6 +497,17 @@ def run_maintenance_diagnosis(
 
             # Validate proposals against the exact group memories
             group_proposals = validate_proposals(results, target_ids)
+            # Permanent memories may be merged/corrected, but never expired
+            # merely because they are old or their evidence is stale.
+            group_proposals = [
+                p
+                for p in group_proposals
+                if not (
+                    p.get("action") == "expire"
+                    and memories_by_id.get(p.get("main_id"), {}).get("review_policy")
+                    == "permanent"
+                )
+            ]
             all_proposals.extend(group_proposals)
 
         except Exception as e:
@@ -737,6 +753,11 @@ def apply_single_proposal(
         from obsidian_ai_hub.retrieval import memory_adapter as _retrieval_sync
 
         main_mem = memories_map[main_id]
+        if main_mem.get("review_policy") == "permanent":
+            logger.warning(
+                "Ignoring expire proposal for permanent memory %s", main_id
+            )
+            return False
         prev_status = main_mem.get("status")
         main_before = dict(main_mem)
         main_mem["status"] = "expired"
@@ -764,6 +785,8 @@ def apply_single_proposal(
         except Exception:
             _retrieval_sync.restore_many({main_id: main_before})
             raise
+
+    return True
 
 
 def re_diagnose_individual_proposal(
@@ -859,11 +882,23 @@ def run_approved_maintenance(ctx: HitlContext) -> HitlResult:
                 # Safe to apply! Put inside an isolated commit
                 try:
                     with ctx.conn:
-                        apply_single_proposal(ctx.conn, p, q_key, current_memories_map)
+                        applied = apply_single_proposal(
+                            ctx.conn, p, q_key, current_memories_map
+                        )
                     applied_proposal_ids.append(q_key)
-                    applied_count += 1
                     checkpoint_data["applied_proposal_ids"] = applied_proposal_ids
-                    update_checkpoint(ctx.run_id, checkpoint=json.dumps(checkpoint_data), conn=ctx.conn)
+                    if applied is False:
+                        logger.warning(
+                            "Proposal %s was skipped because the target is permanent",
+                            q_key,
+                        )
+                    else:
+                        applied_count += 1
+                    update_checkpoint(
+                        ctx.run_id,
+                        checkpoint=json.dumps(checkpoint_data),
+                        conn=ctx.conn,
+                    )
                 except Exception as ex:
                     logger.exception(f"Failed to apply proposal {q_key}: {ex}")
                     return HitlResult.fail(f"Proposal application failed: {str(ex)}")

@@ -49,6 +49,7 @@ export MEMORY_SQLITE_PATH="$SANDBOX_ABS/memory.sqlite3"
 export OAIHUB_CONFIG_YML_PATH="$SANDBOX_ABS/config.yml"
 export VAULT_INDEX_SQLITE_PATH="$SANDBOX_ABS/vault-index/search.sqlite"
 export VAULT_INDEX_CHROMA_PATH="$SANDBOX_ABS/vault-index/chroma"
+export RETRIEVAL_CHROMA_PATH="$SANDBOX_ABS/retrieval/chroma"
 export HEALTHCARE_SQLITE_PATH="$SANDBOX_ABS/healthcare.sqlite3"
 export HEALTHCARE_EXPORT_DIR="$SANDBOX_ABS/healthcare-export"
 export HEALTHCARE_IMPORT_STAGING_DIR="$SANDBOX_ABS/healthcare-staging"
@@ -68,6 +69,7 @@ mkdir -p \
   "$SANDBOX_ABS/vaults/main" \
   "$SANDBOX_ABS/vaults/blog" \
   "$SANDBOX_ABS/vaults/ai" \
+  "$RETRIEVAL_CHROMA_PATH" \
   "$AI_LOG_PATH" \
   "$SCREENSHOT_DIR" \
   "$OBSIDIAN_AI_HUB_JOBS_DIR" \
@@ -116,6 +118,7 @@ SANDBOX_ENV_FILE="$SANDBOX_ABS/env.sh"
   printf 'export %s=%q\n' OAIHUB_CONFIG_YML_PATH "$OAIHUB_CONFIG_YML_PATH"
   printf 'export %s=%q\n' VAULT_INDEX_SQLITE_PATH "$VAULT_INDEX_SQLITE_PATH"
   printf 'export %s=%q\n' VAULT_INDEX_CHROMA_PATH "$VAULT_INDEX_CHROMA_PATH"
+  printf 'export %s=%q\n' RETRIEVAL_CHROMA_PATH "$RETRIEVAL_CHROMA_PATH"
   printf 'export %s=%q\n' HEALTHCARE_SQLITE_PATH "$HEALTHCARE_SQLITE_PATH"
   printf 'export %s=%q\n' HEALTHCARE_EXPORT_DIR "$HEALTHCARE_EXPORT_DIR"
   printf 'export %s=%q\n' HEALTHCARE_IMPORT_STAGING_DIR "$HEALTHCARE_IMPORT_STAGING_DIR"

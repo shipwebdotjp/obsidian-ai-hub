@@ -1,7 +1,16 @@
 from typing import Optional
 
 from obsidian_ai_hub import memory
+from obsidian_ai_hub.memory.manual import (  # noqa: F401 - re-exported for routes
+    AlreadySupersededError,
+    DuplicateMemoryError,
+    SourceNotExpiredError,
+)
 from obsidian_ai_hub.web import schemas
+
+
+def create_memory(payload: dict) -> dict:
+    return memory.create_memory(payload)
 
 
 def list_memories(

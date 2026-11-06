@@ -44,8 +44,12 @@ from obsidian_ai_hub.web.services.hitl import (
 )
 from obsidian_ai_hub.web.services.memory import (
     REVIEW_ACTIONS,
+    AlreadySupersededError,
+    DuplicateMemoryError,
+    SourceNotExpiredError,
     batch_delete,
     batch_review,
+    create_memory,
     delete_memory,
     get_events,
     get_memory,

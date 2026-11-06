@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from obsidian_ai_hub.database import get_db_connection
@@ -340,11 +340,11 @@ def renew_memory(memory_id: str, payload: dict) -> dict:
     - valid_until (if set) must be in the future (> today JST).
     - Writes changes, logs 'renewed' audit event, syncs retrieval index & approved.md projection.
     """
-    from datetime import timezone
     content = payload.get("content")
     review_due_at = payload.get("review_due_at")
     valid_until_present = "valid_until" in payload
     valid_until = payload.get("valid_until")
+    evidence_payload = payload.get("evidence")
     reason = payload.get("reason") or "手動操作: 有効期限・定期確認日の更新による再承認"
 
     today = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
@@ -359,6 +359,17 @@ def renew_memory(memory_id: str, payload: dict) -> dict:
         if valid_until <= today:
             raise ValueError("valid_until must be in the future")
 
+    if evidence_payload is not None:
+        if not isinstance(evidence_payload, dict):
+            raise ValueError("evidence must be an object")
+        quote = evidence_payload.get("quote")
+        observed_at = evidence_payload.get("observed_at")
+        if not isinstance(quote, str) or not quote.strip():
+            raise ValueError("evidence.quote is required")
+        if not isinstance(observed_at, str) or not observed_at.strip():
+            raise ValueError("evidence.observed_at is required")
+        _validate_date_str(observed_at, "evidence.observed_at")
+
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
@@ -370,6 +381,8 @@ def renew_memory(memory_id: str, payload: dict) -> dict:
         target = deserialize_memory(dict(row))
         if target.get("status") != "expired":
             raise ValueError(f"Only expired memories can be renewed (current status: {target.get('status')})")
+        if target.get("review_policy") == "permanent":
+            raise ValueError("Permanent memories cannot be renewed")
 
         timestamp_now = get_current_timestamp()
         old_snapshot = dict(target)
@@ -386,6 +399,25 @@ def renew_memory(memory_id: str, payload: dict) -> dict:
         if content and content.strip() and content != target.get("content"):
             changes["content"] = {"before": target.get("content"), "after": content}
             target["content"] = content
+
+        if evidence_payload is not None:
+            before_evidence = list(target.get("evidence") or [])
+            evidence_path = (
+                (evidence_payload.get("path") or "").strip()
+                or f"manual://{memory_id}"
+            )
+            new_evidence = {
+                "path": evidence_path,
+                "quote": evidence_payload["quote"].strip(),
+                "observed_at": _validate_date_str(
+                    evidence_payload["observed_at"], "evidence.observed_at"
+                ),
+            }
+            target["evidence"] = merge_evidence(before_evidence, [new_evidence])
+            changes["evidence"] = {
+                "before": before_evidence,
+                "after": target["evidence"],
+            }
 
         target["status"] = "approved"
         target["review_due_at"] = review_due_at
@@ -445,6 +477,9 @@ def update_memory_fields(memory_id: str, fields: dict) -> dict:
     """
     logger.info(f"Updating memory {memory_id} with fields {list(fields.keys())}")
     validated = _validate_edit_payload(dict(fields))
+    if validated.get("review_policy") == "permanent":
+        validated["valid_until"] = None
+        validated["review_due_at"] = None
 
     conn = get_db_connection()
     try:
@@ -460,6 +495,22 @@ def update_memory_fields(memory_id: str, fields: dict) -> dict:
             raise ValueError("Cannot edit a superseded memory")
         if prev_status == "expired":
             raise ValueError("Cannot edit an expired memory. Use renewal endpoint to reactivate it.")
+        if (
+            validated.get("review_policy") is None
+            and target.get("review_policy") == "permanent"
+        ):
+            # Keep the permanent invariant even when an older client omits
+            # review_policy but sends dates.
+            validated["valid_until"] = None
+            validated["review_due_at"] = None
+        if (
+            validated.get("review_policy") == "scheduled"
+            and validated.get("review_due_at") is None
+            and target.get("review_due_at") is None
+        ):
+            validated["review_due_at"] = (
+                datetime.now(timezone(timedelta(hours=9))) + timedelta(days=180)
+            ).strftime("%Y-%m-%d")
         old_snapshot = dict(target)
         timestamp_now = get_current_timestamp()
 
@@ -484,7 +535,6 @@ def update_memory_fields(memory_id: str, fields: dict) -> dict:
                 target[k] = v
 
         if person_ids_update is not None:
-            from obsidian_ai_hub.memory.store import _attach_people_to_memories, set_memory_people
             # People linkage is written inside the transaction below.
             changes["person_ids"] = {"updated": person_ids_update}
 
@@ -985,6 +1035,9 @@ def resolve_memory(
                 target["evidence"] = merge_evidence(
                     target.get("evidence") or [], cand.get("evidence") or []
                 )
+                if target.get("review_policy") == "permanent":
+                    target["valid_until"] = None
+                    target["review_due_at"] = None
                 target["updated_at"] = timestamp_now
                 target["reviewed_by"] = "user"
                 target["reviewed_at"] = timestamp_now

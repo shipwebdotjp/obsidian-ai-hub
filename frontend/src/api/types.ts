@@ -4,6 +4,8 @@ export type Stability = "stable" | "tentative" | "explicitly_settled";
 
 export type InjectionMode = "relevant" | "always";
 
+export type ReviewPolicy = "scheduled" | "permanent";
+
 export type MemoryStatus = "candidate" | "approved" | "rejected" | "expired" | "superseded";
 
 export type CandidateReviewState =
@@ -68,6 +70,7 @@ export interface Memory {
   valid_from?: string;
   valid_until?: string;
   review_due_at?: string;
+  review_policy?: ReviewPolicy;
   stability?: Stability;
   sensitivity?: string;
   extraction_confidence?: number;
@@ -91,10 +94,37 @@ export interface RenewPayload {
   review_due_at: string;
   valid_until?: string | null;
   reason?: string | null;
+  evidence?: ManualEvidenceInput | null;
 }
 
 export interface MemoryDetail extends Memory {
   events: MemoryEvent[];
+  warnings?: string[];
+}
+
+export interface ManualEvidenceInput {
+  path?: string;
+  quote: string;
+  observed_at: string;
+}
+
+export interface MemoryCreatePayload {
+  content: string;
+  scope: "user" | "person";
+  kind: string;
+  person_ids: string[];
+  topics: string[];
+  tags: string[];
+  evidence: ManualEvidenceInput;
+  stability?: Stability;
+  memory_key?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  review_due_at?: string | null;
+  review_policy: ReviewPolicy;
+  injection_mode?: InjectionMode;
+  sensitivity?: string;
+  supersedes_memory_id?: string | null;
 }
 
 export interface MemoryListResponse {
@@ -109,6 +139,7 @@ export interface EditPayload {
   valid_from?: string | null;
   valid_until?: string | null;
   review_due_at?: string | null;
+  review_policy?: ReviewPolicy;
   stability?: Stability;
   injection_mode?: InjectionMode;
   person_ids?: string[];

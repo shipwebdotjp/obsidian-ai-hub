@@ -40,32 +40,35 @@ def _check_memory_validity(
     Returns:
         (is_active, reason) where reason is "expired" or "not_yet_valid" if not active.
     """
-    valid_until = m.get("valid_until")
-    if valid_until:
-        try:
-            val_dt = datetime.strptime(valid_until, "%Y-%m-%d")
-            if now_dt.date() > val_dt.date():
-                return False, "expired"
-        except Exception:
-            pass
+    # A permanent memory has no time-based expiry. ``valid_from`` still
+    # controls whether it has started yet.
+    if m.get("review_policy") != "permanent":
+        valid_until = m.get("valid_until")
+        if valid_until:
+            try:
+                val_dt = datetime.strptime(valid_until, "%Y-%m-%d")
+                if now_dt.date() > val_dt.date():
+                    return False, "expired"
+            except Exception:
+                pass
 
-    review_due_at = m.get("review_due_at")
-    if review_due_at:
-        try:
-            if "T" in review_due_at:
-                rd_dt = datetime.fromisoformat(review_due_at)
-                if rd_dt.tzinfo is None:
-                    rd_dt = rd_dt.replace(tzinfo=timezone.utc)
-                if now_dt > rd_dt:
-                    return False, "expired"
-            else:
-                rd_dt = datetime.strptime(review_due_at, "%Y-%m-%d").replace(
-                    tzinfo=timezone.utc
-                )
-                if now_dt.date() > rd_dt.date():
-                    return False, "expired"
-        except Exception:
-            pass
+        review_due_at = m.get("review_due_at")
+        if review_due_at:
+            try:
+                if "T" in review_due_at:
+                    rd_dt = datetime.fromisoformat(review_due_at)
+                    if rd_dt.tzinfo is None:
+                        rd_dt = rd_dt.replace(tzinfo=timezone.utc)
+                    if now_dt > rd_dt:
+                        return False, "expired"
+                else:
+                    rd_dt = datetime.strptime(review_due_at, "%Y-%m-%d").replace(
+                        tzinfo=timezone.utc
+                    )
+                    if now_dt.date() > rd_dt.date():
+                        return False, "expired"
+            except Exception:
+                pass
 
     valid_from = m.get("valid_from")
     if valid_from:

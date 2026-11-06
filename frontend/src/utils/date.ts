@@ -1,3 +1,10 @@
+export function defaultFutureYmd(days = 180): string {
+  const next = new Date();
+  next.setDate(next.getDate() + days);
+  const jst = new Date(next.getTime() + 9 * 60 * 60 * 1000);
+  return jst.toISOString().slice(0, 10);
+}
+
 export function formatYmdWithDow(ymd: string): string {
   const match = ymd.match(/^\d{4}-\d{2}-\d{2}$/);
   if (!match) return ymd;

@@ -114,7 +114,11 @@ def test_db_initialization_and_indexes(clean_memory_env):
     cursor = conn.cursor()
     cursor.execute("PRAGMA user_version;")
     version = cursor.fetchone()[0]
-    assert version >= 21
+    assert version >= 82
+
+    cursor.execute("PRAGMA table_info(memories);")
+    memory_columns = {row["name"] for row in cursor.fetchall()}
+    assert "review_policy" in memory_columns
 
     # Verify tables exist
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
@@ -189,6 +193,116 @@ def test_run_deduplication():
     sug3 = memory.run_deduplication(cand3, existing, embedder=None)
     assert len(sug3) == 1
     assert sug3[0]["relation"] == "duplicate"
+
+
+def test_projection_excludes_person_scope(clean_memory_env):
+    conn = memory.get_db_connection()
+    try:
+        conn.execute(
+            "INSERT INTO people (person_id, display_name, normalized_name, vault_id) "
+            "VALUES (?, ?, ?, ?)",
+            ("peo_projection", "投影テスト", "投影テスト", "peo_projection"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    user_mem = {
+        "memory_id": "mem_projection_user",
+        "status": "approved",
+        "scope": "user",
+        "kind": "fact",
+        "content": "利用者全体の記憶",
+        "created_at": "2026-07-14T10:00:00+09:00",
+        "updated_at": "2026-07-14T10:00:00+09:00",
+    }
+    person_mem = {
+        "memory_id": "mem_projection_person",
+        "status": "approved",
+        "scope": "person",
+        "kind": "episode",
+        "content": "人物だけの記憶",
+        "people": [{"person_id": "peo_projection", "display_name": "投影テスト"}],
+        "created_at": "2026-07-14T10:00:00+09:00",
+        "updated_at": "2026-07-14T10:00:00+09:00",
+    }
+    memory.save_all_memories([user_mem, person_mem])
+    memory.project_approved_memories()
+
+    text = memory.get_approved_memories_path().read_text(encoding="utf-8")
+    assert "利用者全体の記憶" in text
+    assert "人物だけの記憶" not in text
+
+
+def test_permanent_memory_is_not_expired_by_dates_or_evidence(clean_memory_env):
+    mem = {
+        "memory_id": "mem_permanent_context",
+        "status": "approved",
+        "scope": "user",
+        "kind": "fact",
+        "content": "恒久の事実",
+        "valid_from": "2020-01-01",
+        "valid_until": "2020-01-02",
+        "review_due_at": "2020-01-02",
+        "review_policy": "permanent",
+        "evidence": [{"path": "note.md", "quote": "根拠", "observed_at": "2020-01-01"}],
+        "created_at": "2020-01-01T00:00:00+09:00",
+        "updated_at": "2020-01-01T00:00:00+09:00",
+    }
+    memory.save_all_memories([mem])
+
+    active, excluded = memory.get_currently_valid_approved_memories()
+    assert [m["memory_id"] for m in active] == ["mem_permanent_context"]
+    assert excluded == []
+    assert memory.get_memory("mem_permanent_context")["status"] == "approved"
+
+
+def test_update_memory_fields_can_make_memory_permanent(clean_memory_env):
+    mem = {
+        "memory_id": "mem_make_permanent",
+        "status": "approved",
+        "scope": "user",
+        "kind": "fact",
+        "content": "期限付きの事実",
+        "valid_until": "2027-01-01",
+        "review_due_at": "2027-01-01",
+        "created_at": "2026-07-14T10:00:00+09:00",
+        "updated_at": "2026-07-14T10:00:00+09:00",
+    }
+    memory.save_all_memories([mem])
+
+    result = memory.update_memory_fields(
+        "mem_make_permanent", {"review_policy": "permanent"}
+    )
+    assert result["found"] is True
+    stored = memory.get_memory("mem_make_permanent")
+    assert stored["review_policy"] == "permanent"
+    assert stored["valid_until"] is None
+    assert stored["review_due_at"] is None
+
+
+def test_update_memory_fields_keeps_permanent_dates_empty(clean_memory_env):
+    mem = {
+        "memory_id": "mem_permanent_edit_dates",
+        "status": "approved",
+        "scope": "user",
+        "kind": "fact",
+        "content": "恒久の事実",
+        "review_policy": "permanent",
+        "valid_until": None,
+        "review_due_at": None,
+        "created_at": "2026-07-14T10:00:00+09:00",
+        "updated_at": "2026-07-14T10:00:00+09:00",
+    }
+    memory.save_all_memories([mem])
+
+    memory.update_memory_fields(
+        "mem_permanent_edit_dates", {"valid_until": "2030-01-01"}
+    )
+    stored = memory.get_memory("mem_permanent_edit_dates")
+    assert stored["review_policy"] == "permanent"
+    assert stored["valid_until"] is None
+    assert stored["review_due_at"] is None
 
 
 def test_extract_memories(clean_memory_env):

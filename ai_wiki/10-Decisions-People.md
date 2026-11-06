@@ -475,3 +475,21 @@ LLMによる自動抽出を即時DB書き込みにすると、推測や誤認識
 
 エージェントが直接接続を超えた間接的なつながりを扱えるようにしつつ、ノード/辺の上限と最小投影で計算量・出力・プライバシー面を有界化する。読み取り専用で副作用がないため、Task 側は既存の自動同期と `auto` ポリシーにより追加作業なく活用できる。非公開境界テスト（`tests/test_person_relations_phase1.py`, `tests/test_person_relations_service.py`）は「読み取り専用の walk のみ公開、書き込み系は非公開」を検証する形へ更新する。
 
+
+## 2026-11-06: 手動メモリ作成の即時承認と、失効記憶からの後継作成
+
+### 決定
+
+- **状態モデル**: 既存の 5 status（candidate / approved / rejected / expired / superseded）を維持する。`active` は「approved かつ scope 条件を満たし、`valid_from` が到来し、scheduled なら期限切れでない」と定義する。`superseded` は来歴上の終端、`expired` は renew または successor で扱う。
+- **恒久記憶**: `memories.review_policy`（`scheduled` / `permanent`、既定 `scheduled`）を追加する。`permanent` は `valid_until` / `review_due_at` を null とし、日付・evidence の古さによる失効をしない。merge/correct は許可するが、expire 提案は拒否する。既存行は `scheduled` に移行する（schema v82）。
+- **操作の責務**: `edit` は同一記憶の修正（本文変更可）、`renew` は同じ `memory_id` の再活性化（本文・根拠・日付を更新可能）、`successor` は新しい `memory_id` を作り旧を `superseded` にする、と分ける。現在の緩い編集・renew の挙動は維持する。
+- **手動作成**: `POST /api/v1/memories` で、本文・kind・scope・人物・根拠・観測日を必須として `approved` を直接作成する。`review_policy=scheduled` の `review_due_at` は既定 +180日、恒久は明示選択とする。`kind` は必須、`extraction_confidence` は 1.0、person は人物1名以上を要求する。
+- **person スコープ**: 手動作成・後継作成とも person を許可する。ただし person は `people_get` / `include_person` の人物文脈だけで使い、全体検索索引・全体 AI 文脈・`approved.md` には出さない。`project_approved_memories` を user scope 限定に修正する。
+- **後継作成**: `supersedes_memory_id` を指定した作成は expired の記憶だけを対象とする。新記憶は `supersedes` と provenance の `source_memory_id` を持ち、旧は `superseded` になる。旧の `valid_until` は新の `valid_from` 前日までに切り詰める。`memory_key` は自動継承せず、ユーザーが新しい key を入力する。根拠は実パスまたは `manual://<memory_id>` を使う。
+- **重複・冪等性**: 正規化本文が一致する `approved` / `candidate`（同一 scope、person は関連人物が重なる場合）を 409 `duplicate_memory` とし、`existing_memory_id` / `existing_status` を返す。同じ `memory_key` で本文が違う場合は警告のみ。source が expired でない場合は 409、既に supersede 済みなら 409 `already_superseded` と successor ID を返す。重複・source 確認・書き込みは `BEGIN IMMEDIATE` で行う。
+- **UI**: メモリ画面に「新規メモリ」と、失効詳細の「後継記憶を作成」を追加する。保存後は approved に切り替えて新メモリを選択する。renew フォームには任意の根拠更新を追加する。
+- **ドキュメント**: ユーザーガイドの「新しいメモリは必ず候補」「renew からのみ復帰可能」を更新し、手動作成・後継作成・person 境界・恒久の扱いを追記する。
+
+### 理由
+
+手動でしか得られない人物の重要事実（死亡など）を、抽出候補を経由せず明示的に承認済みとして残す必要がある。一方で、失効した事実を同じ ID のまま書き換えると、旧事実と新事実の区別が event だけになる。`successor` を別操作として用意し、旧を `superseded` として残すことで、失効一覧から外しつつ系譜を辿れる。`review_policy=permanent` を明示することで、`review_due_at=null` を「未設定」と「恒久」に読み替える曖昧さをなくす。person スコープを許可するため、既存 ADR の公開境界（人物文脈のみ）を投影・索引にも適用する。

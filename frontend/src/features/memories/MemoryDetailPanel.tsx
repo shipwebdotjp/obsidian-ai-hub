@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { defaultFutureYmd } from "../../utils/date";
 import { getApiErrorMessage } from "../../utils/error";
 import { getMemory, reviewMemory, resolveMemory, deleteMemory, reassessMemory, renewMemory } from "../../api/client";
 import type { MemoryDetail } from "../../api/types";
@@ -12,6 +13,7 @@ export interface MemoryDetailPanelProps {
   status: string;
   peopleOptions?: Person[];
   onChanged: (memory: MemoryDetail | null) => void;
+  onCreateSuccessor?: (memory: MemoryDetail) => void;
   notify: (msg: string, kind?: "info" | "error") => void;
 }
 
@@ -20,6 +22,7 @@ export default function MemoryDetailPanel({
   status,
   peopleOptions = [],
   onChanged,
+  onCreateSuccessor,
   notify,
 }: MemoryDetailPanelProps) {
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
@@ -34,6 +37,9 @@ export default function MemoryDetailPanel({
   const [renewValidUntil, setRenewValidUntil] = useState("");
   const [renewContent, setRenewContent] = useState("");
   const [renewReason, setRenewReason] = useState("");
+  const [renewEvidencePath, setRenewEvidencePath] = useState("");
+  const [renewEvidenceQuote, setRenewEvidenceQuote] = useState("");
+  const [renewEvidenceObservedAt, setRenewEvidenceObservedAt] = useState("");
   const fetchIdRef = useRef(0);
   const fetchedOnceRef = useRef(false);
 
@@ -60,12 +66,12 @@ export default function MemoryDetailPanel({
         setRenewContent(d.content || "");
         // Set a default future date (+180 days) for renewReviewDueAt (JST basis
         // to match backend date comparison).
-        const nextDate = new Date();
-        nextDate.setDate(nextDate.getDate() + 180);
-        const jstDefault = new Date(nextDate.getTime() + 9 * 60 * 60 * 1000);
-        setRenewReviewDueAt(jstDefault.toISOString().slice(0, 10));
+        setRenewReviewDueAt(defaultFutureYmd());
         setRenewValidUntil(d.valid_until || "");
         setRenewReason("");
+        setRenewEvidencePath("");
+        setRenewEvidenceQuote("");
+        setRenewEvidenceObservedAt("");
 
         const targetIds = new Set<string>();
         (d.dedup_suggestions || []).forEach((s) => {
@@ -143,6 +149,17 @@ export default function MemoryDetailPanel({
 
   async function handleRenew() {
     if (detail?.memory_id !== memoryId) return;
+    const hasEvidence =
+      renewEvidencePath.trim() !== "" ||
+      renewEvidenceQuote.trim() !== "" ||
+      renewEvidenceObservedAt !== "";
+    if (
+      hasEvidence &&
+      (!renewEvidenceQuote.trim() || !renewEvidenceObservedAt)
+    ) {
+      notify("根拠を更新する場合は、根拠メモと観測日の両方を入力してください", "error");
+      return;
+    }
     setIsSubmitting(true);
     try {
       const updated = await renewMemory(memoryId, {
@@ -150,6 +167,14 @@ export default function MemoryDetailPanel({
         review_due_at: renewReviewDueAt,
         valid_until: renewValidUntil || null,
         reason: renewReason || null,
+        evidence:
+          renewEvidenceQuote.trim() && renewEvidenceObservedAt
+            ? {
+                path: renewEvidencePath.trim() || undefined,
+                quote: renewEvidenceQuote.trim(),
+                observed_at: renewEvidenceObservedAt,
+              }
+            : null,
       });
       setDetail(updated);
       notify(`${memoryId} を再有効化・承認しました`);
@@ -268,6 +293,19 @@ export default function MemoryDetailPanel({
           </span>
         )}
         <span>status: {detail.status}</span>
+        {detail.review_policy === "permanent" && (
+          <span className="rounded bg-sky-100 px-1 font-medium text-sky-800">
+            恒久
+          </span>
+        )}
+        {(detail.warnings || []).map((warning, index) => (
+          <span
+            key={`${warning}-${index}`}
+            className="rounded bg-amber-100 px-1 font-medium text-amber-800"
+          >
+            {warning}
+          </span>
+        ))}
         {detail.memory_key && <span>key: {detail.memory_key}</span>}
         {detail.stability && <span>stability: {detail.stability}</span>}
         {typeof detail.extraction_confidence === "number" && (
@@ -365,6 +403,44 @@ export default function MemoryDetailPanel({
                 />
               </div>
             </div>
+            <div className="rounded border border-slate-200 bg-slate-50 p-2">
+              <div className="text-xs font-semibold text-slate-700 mb-1">
+                根拠を更新 (任意)
+              </div>
+              <p className="mb-2 text-[11px] text-slate-500">
+                根拠情報の鮮度切れで失効した場合は、新しい根拠を追加すると再確認になります。
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">根拠のパス</label>
+                  <input
+                    type="text"
+                    value={renewEvidencePath}
+                    onChange={(e) => setRenewEvidencePath(e.target.value)}
+                    placeholder="summary/day/2026-11-02"
+                    className="w-full rounded border border-slate-300 px-2 py-1 text-sm bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">観測日</label>
+                  <input
+                    type="date"
+                    value={renewEvidenceObservedAt}
+                    onChange={(e) => setRenewEvidenceObservedAt(e.target.value)}
+                    className="w-full rounded border border-slate-300 px-2 py-1 text-sm bg-white"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 mb-1">根拠メモ</label>
+                  <textarea
+                    value={renewEvidenceQuote}
+                    onChange={(e) => setRenewEvidenceQuote(e.target.value)}
+                    rows={2}
+                    className="w-full rounded border border-slate-300 px-2 py-1 text-sm bg-white"
+                  />
+                </div>
+              </div>
+            </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">再承認理由 (任意):</label>
               <input
@@ -389,6 +465,17 @@ export default function MemoryDetailPanel({
               className="mt-2 cursor-pointer rounded bg-emerald-700 px-3 py-1 text-xs text-white disabled:cursor-not-allowed disabled:opacity-50 font-medium"
             >
               {isSubmitting ? "処理中…" : "再有効化・再承認"}
+            </button>
+            <p className="mt-2 text-[11px] text-slate-600">
+              同じ事実の再確認なら「再有効化・再承認」、事実が変わったなら「後継記憶を作成」を使います。
+            </p>
+            <button
+              type="button"
+              onClick={() => onCreateSuccessor?.(detail)}
+              disabled={isSubmitting || !matching || !onCreateSuccessor}
+              className="mt-2 ml-2 cursor-pointer rounded bg-purple-600 px-3 py-1 text-xs text-white disabled:cursor-not-allowed disabled:opacity-50 font-medium"
+            >
+              後継記憶を作成
             </button>
           </div>
         </div>
@@ -697,14 +784,16 @@ export default function MemoryDetailPanel({
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => setEditing(true)}
-              disabled={isSubmitting || !matching}
-              className="cursor-pointer rounded bg-slate-900 px-3 py-1 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              編集して承認
-            </button>
+            {detail.status !== "expired" && detail.status !== "superseded" && (
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                disabled={isSubmitting || !matching}
+                className="cursor-pointer rounded bg-slate-900 px-3 py-1 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                編集して承認
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDelete}

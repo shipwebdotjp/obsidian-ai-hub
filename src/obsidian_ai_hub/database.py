@@ -314,6 +314,8 @@ def get_db_connection() -> sqlite3.Connection:
                 valid_from TEXT,
                 valid_until TEXT,
                 review_due_at TEXT,
+                review_policy TEXT NOT NULL DEFAULT 'scheduled'
+                    CHECK (review_policy IN ('scheduled', 'permanent')),
                 stability TEXT,
                 sensitivity TEXT,
                 extraction_confidence REAL,
@@ -801,6 +803,9 @@ def get_db_connection() -> sqlite3.Connection:
 
     if current_version <= 80:
         run_migration_v81(conn)
+
+    if current_version <= 81:
+        run_migration_v82(conn)
 
     return conn
 
@@ -1966,6 +1971,29 @@ def run_migration_v81(conn: sqlite3.Connection) -> None:
         "ON llm_call_logs(agent_run_id, started_at);"
     )
     conn.execute("PRAGMA user_version = 81;")
+    conn.commit()
+
+
+def run_migration_v82(conn: sqlite3.Connection) -> None:
+    """Run migration for version 82 (memory review policy).
+
+    ``review_policy`` distinguishes a scheduled review cadence from an
+    intentionally permanent memory. Existing rows become ``scheduled`` so
+    their date/evidence expiry behavior is unchanged.
+    """
+    try:
+        conn.execute(
+            "ALTER TABLE memories ADD COLUMN review_policy TEXT "
+            "NOT NULL DEFAULT 'scheduled' "
+            "CHECK (review_policy IN ('scheduled', 'permanent'));"
+        )
+    except sqlite3.OperationalError as e:
+        _ignore_duplicate_schema_object(e)
+    conn.execute(
+        "UPDATE memories SET review_policy = 'scheduled' "
+        "WHERE review_policy IS NULL OR review_policy NOT IN ('scheduled', 'permanent');"
+    )
+    conn.execute("PRAGMA user_version = 82;")
     conn.commit()
 
 

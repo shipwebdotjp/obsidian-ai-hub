@@ -12,6 +12,50 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+@router.post(
+    "/memories", response_model=schemas.MemoryDetail, status_code=201
+)
+def create_memory(
+    body: schemas.MemoryCreateRequest, _=Depends(require_bearer_token)
+):
+    try:
+        return service.create_memory(body.model_dump(exclude_unset=False))
+    except service.DuplicateMemoryError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "duplicate_memory",
+                "message": str(e),
+                "existing_memory_id": e.existing_memory_id,
+                "existing_status": e.existing_status,
+            },
+        )
+    except service.SourceNotExpiredError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "source_not_expired",
+                "message": str(e),
+                "source_memory_id": e.source_memory_id,
+                "source_status": e.status,
+            },
+        )
+    except service.AlreadySupersededError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "already_superseded",
+                "message": str(e),
+                "source_memory_id": e.source_memory_id,
+                "successor_memory_id": e.successor_memory_id,
+            },
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/memories", response_model=schemas.MemoryListResponse)
 def list_memories(
     status_filter: Optional[str] = Query(None, alias="status"),

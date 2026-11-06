@@ -23,6 +23,9 @@ class DedupReassessmentRequiredError(Exception):
 ALLOWED_STABILITY = frozenset({"stable", "tentative", "explicitly_settled"})
 STABILITY_DEFAULT = "tentative"
 
+ALLOWED_REVIEW_POLICIES = frozenset({"scheduled", "permanent"})
+REVIEW_POLICY_DEFAULT = "scheduled"
+
 ALLOWED_INJECTION_MODES = frozenset({"relevant", "always"})
 INJECTION_MODE_DEFAULT = "relevant"
 
@@ -39,6 +42,7 @@ MEMORY_COLUMNS = [
     "valid_from",
     "valid_until",
     "review_due_at",
+    "review_policy",
     "stability",
     "sensitivity",
     "extraction_confidence",
@@ -80,6 +84,41 @@ def normalize_stability(raw: object, default: str = STABILITY_DEFAULT) -> str:
     return raw
 
 
+def normalize_review_policy(
+    raw: object, default: str = REVIEW_POLICY_DEFAULT
+) -> str:
+    if not isinstance(raw, str) or raw not in ALLOWED_REVIEW_POLICIES:
+        logger.warning(
+            "Invalid or missing review_policy value %r; coercing to %r",
+            raw,
+            default,
+        )
+        return default
+    return raw
+
+
+def normalize_memory_key(raw: object) -> str:
+    """Normalize a memory key to ``[a-z0-9-]{1,64}``.
+
+    An empty value means "no key". A non-empty value that does not match the
+    technical key format raises ``ValueError`` instead of silently dropping
+    the caller's input.
+    """
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("memory_key must be a string")
+    key = raw.strip().lower()
+    if not key:
+        return ""
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", key):
+        raise ValueError(
+            "memory_key must be 1-64 chars of [a-z0-9-] (lowercased). "
+            "v1 does not transliterate Japanese; omit the key for content-derived keys."
+        )
+    return key
+
+
 def get_current_timestamp() -> str:
     # Use JST timezone for standard +09:00 formatting
     jst = timezone(timedelta(hours=9))
@@ -107,6 +146,8 @@ def normalize_content(text: str) -> str:
 
 def serialize_memory(m: dict) -> dict:
     db_row = dict(m)
+    if not db_row.get("review_policy"):
+        db_row["review_policy"] = REVIEW_POLICY_DEFAULT
     for col in [
         "topics",
         "tags",
@@ -126,6 +167,8 @@ def serialize_memory(m: dict) -> dict:
 
 def get_expiration_reason(m: dict) -> str | None:
     if m.get("status") != "expired":
+        return None
+    if m.get("review_policy") == "permanent":
         return None
 
     today = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
@@ -195,6 +238,8 @@ def deserialize_memory(row: dict) -> dict:
         m["scope"] = "user"
     if "injection_mode" not in m or m["injection_mode"] not in ALLOWED_INJECTION_MODES:
         m["injection_mode"] = INJECTION_MODE_DEFAULT
+    if "review_policy" not in m or m["review_policy"] not in ALLOWED_REVIEW_POLICIES:
+        m["review_policy"] = REVIEW_POLICY_DEFAULT
     for col in [
         "topics",
         "tags",
@@ -318,6 +363,9 @@ def update_target_with_candidate_data(
     target["evidence"] = merge_evidence(
         target.get("evidence") or [], cand.get("evidence") or []
     )
+    if target.get("review_policy") == "permanent":
+        target["valid_until"] = None
+        target["review_due_at"] = None
     target["updated_at"] = timestamp_now
     target["reviewed_by"] = reviewed_by
     target["reviewed_at"] = timestamp_now
@@ -388,6 +436,7 @@ EDITABLE_FIELDS = (
     "valid_from",
     "valid_until",
     "review_due_at",
+    "review_policy",
     "stability",
     "person_ids",
     "injection_mode",
@@ -413,6 +462,10 @@ def _validate_edit_payload(payload: dict) -> dict:
             f"editable fields are {sorted(EDITABLE_FIELDS)}; got unknown: {sorted(unknown)}"
         )
 
+    for date_field in ("valid_from", "valid_until", "review_due_at"):
+        if date_field in payload and payload[date_field] == "":
+            payload[date_field] = None
+
     if "content" in payload and (
         not isinstance(payload["content"], str) or not payload["content"].strip()
     ):
@@ -436,6 +489,19 @@ def _validate_edit_payload(payload: dict) -> dict:
             raise ValueError(
                 f"stability must be one of {sorted(ALLOWED_STABILITY)}; got {payload['stability']!r}"
             )
+
+    if "review_policy" in payload:
+        if payload["review_policy"] not in ALLOWED_REVIEW_POLICIES:
+            raise ValueError(
+                "review_policy must be one of "
+                f"{sorted(ALLOWED_REVIEW_POLICIES)}; got {payload['review_policy']!r}"
+            )
+        if payload["review_policy"] == "permanent":
+            for date_field in ("valid_until", "review_due_at"):
+                if payload.get(date_field) is not None:
+                    raise ValueError(
+                        f"{date_field} must be empty when review_policy is permanent"
+                    )
 
     if "injection_mode" in payload:
         if payload["injection_mode"] not in ALLOWED_INJECTION_MODES:

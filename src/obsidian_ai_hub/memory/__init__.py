@@ -30,6 +30,12 @@ from obsidian_ai_hub.memory.context import (
     get_currently_valid_approved_memories,
 )
 from obsidian_ai_hub.memory.consolidation import consolidate_candidate_proposals
+from obsidian_ai_hub.memory.manual import (
+    AlreadySupersededError,
+    DuplicateMemoryError,
+    SourceNotExpiredError,
+    create_memory,
+)
 from obsidian_ai_hub.memory.dedup import (
     perform_dedup_assessment_llm,
     run_deduplication,
@@ -61,6 +67,7 @@ from obsidian_ai_hub.memory.models import (
     merge_evidence,
     merge_topics_and_tags,
     normalize_content,
+    normalize_review_policy,
     normalize_stability,
     serialize_event,
     serialize_memory,
@@ -116,6 +123,10 @@ __all__ = [
     "compile_context",
     "compile_context_text",
     "cosine_similarity",
+    "create_memory",
+    "AlreadySupersededError",
+    "DuplicateMemoryError",
+    "SourceNotExpiredError",
     "delete_memory",
     "deserialize_event",
     "deserialize_memory",
@@ -138,6 +149,7 @@ __all__ = [
     "merge_evidence",
     "merge_topics_and_tags",
     "normalize_content",
+    "normalize_review_policy",
     "normalize_stability",
     "perform_dedup_assessment_llm",
     "project_approved_memories",

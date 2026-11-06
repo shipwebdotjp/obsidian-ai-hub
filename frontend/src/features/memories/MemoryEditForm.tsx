@@ -1,8 +1,9 @@
 import { splitList } from "../../utils/list";
 import { useState } from "react";
 import { getApiErrorMessage } from "../../utils/error";
+import { applyReviewPolicy } from "../../utils/reviewPolicy";
 import { editMemory } from "../../api/client";
-import type { EditPayload, InjectionMode, Memory, MemoryDetail, Person, Stability } from "../../api/types";
+import type { EditPayload, InjectionMode, Memory, MemoryDetail, Person, ReviewPolicy, Stability } from "../../api/types";
 
 const STABILITIES: Stability[] = ["stable", "tentative", "explicitly_settled"];
 
@@ -21,6 +22,9 @@ export default function MemoryEditForm({ memory, peopleOptions = [], onUpdated, 
   const [validFrom, setValidFrom] = useState(memory.valid_from || "");
   const [validUntil, setValidUntil] = useState(memory.valid_until || "");
   const [reviewDueAt, setReviewDueAt] = useState(memory.review_due_at || "");
+  const [reviewPolicy, setReviewPolicy] = useState<ReviewPolicy>(
+    memory.review_policy || "scheduled"
+  );
   const [stability, setStability] = useState<Stability>(memory.stability || "stable");
   const [injectionMode, setInjectionMode] = useState<InjectionMode>(memory.injection_mode || "relevant");
   const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>(
@@ -41,6 +45,18 @@ export default function MemoryEditForm({ memory, peopleOptions = [], onUpdated, 
     }
   }
 
+  function changeReviewPolicy(value: ReviewPolicy) {
+    setReviewPolicy(value);
+    const next = applyReviewPolicy(value, {
+      validUntil,
+      reviewDueAt,
+      stability,
+    });
+    setValidUntil(next.validUntil);
+    setReviewDueAt(next.reviewDueAt);
+    setStability(next.stability);
+  }
+
   async function save() {
     if (memory.scope === "person" && selectedPersonIds.length === 0) {
       notify("人物メモリには最低1人の関連人物が必要です", "error");
@@ -53,8 +69,9 @@ export default function MemoryEditForm({ memory, peopleOptions = [], onUpdated, 
       tags: splitList(tagsText, /[,\n]/),
       stability,
       valid_from: validFrom || null,
-      valid_until: validUntil || null,
-      review_due_at: reviewDueAt || null,
+      valid_until: reviewPolicy === "permanent" ? null : validUntil || null,
+      review_due_at: reviewPolicy === "permanent" ? null : reviewDueAt || null,
+      review_policy: reviewPolicy,
       person_ids: selectedPersonIds,
     };
     if (canSetAlways || (memory.injection_mode || "relevant") !== injectionMode) {
@@ -138,19 +155,34 @@ export default function MemoryEditForm({ memory, peopleOptions = [], onUpdated, 
           <label className="block text-xs text-slate-500">valid_until</label>
           <input
             type="date"
-            className="w-full rounded border border-slate-300 p-2 text-sm"
+            className="w-full rounded border border-slate-300 p-2 text-sm disabled:bg-slate-100"
             value={validUntil}
             onChange={(e) => setValidUntil(e.target.value)}
+            disabled={reviewPolicy === "permanent"}
           />
         </div>
         <div>
           <label className="block text-xs text-slate-500">review_due_at</label>
           <input
             type="date"
-            className="w-full rounded border border-slate-300 p-2 text-sm"
+            className="w-full rounded border border-slate-300 p-2 text-sm disabled:bg-slate-100"
             value={reviewDueAt}
             onChange={(e) => setReviewDueAt(e.target.value)}
+            disabled={reviewPolicy === "permanent"}
           />
+        </div>
+        <div>
+          <label className="block text-xs text-slate-500">定期確認の扱い</label>
+          <select
+            className="w-full cursor-pointer rounded border border-slate-300 p-2 text-sm"
+            value={reviewPolicy}
+            onChange={(e) =>
+              changeReviewPolicy(e.target.value as ReviewPolicy)
+            }
+          >
+            <option value="scheduled">定期確認する</option>
+            <option value="permanent">恒久（期限なし）</option>
+          </select>
         </div>
         <div>
           <label className="block text-xs text-slate-500">stability</label>

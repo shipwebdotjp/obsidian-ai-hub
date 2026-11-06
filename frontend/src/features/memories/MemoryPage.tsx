@@ -2,12 +2,19 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import MemoryList from "./MemoryList";
 import MemoryDetailPanel from "./MemoryDetailPanel";
+import MemoryCreateForm from "./MemoryCreateForm";
 import MasterDetailLayout from "../../components/MasterDetailLayout";
+import Modal from "../../components/Modal";
 import { ToastStack, useToasts } from "../../components/Toast";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { DEFAULT_LIST_RATIO } from "../../hooks/usePaneResize";
 import type { Memory, MemoryDetail, MemoryStatus, Person } from "../../api/types";
-import { getMemoryOptions, listPeople, renderCopilotProfile } from "../../api/client";
+import {
+  getMemory,
+  getMemoryOptions,
+  listPeople,
+  renderCopilotProfile,
+} from "../../api/client";
 
 export default function MemoryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -31,6 +38,8 @@ export default function MemoryPage() {
   const [selectedMemory, setSelectedMemory] = useState<Memory | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createSource, setCreateSource] = useState<MemoryDetail | null>(null);
   const { toasts, notify } = useToasts();
 
   const handleRefresh = useCallback(() => setRefreshKey((v) => v + 1), []);
@@ -46,6 +55,41 @@ export default function MemoryPage() {
     }
     handleRefresh();
   }, [handleRefresh]);
+
+  const handleCreated = useCallback(
+    (memory: MemoryDetail) => {
+      setCreateOpen(false);
+      setCreateSource(null);
+      setStatus("approved");
+      setSelectedMemory(memory);
+      setMobileDetailOpen(true);
+      handleRefresh();
+    },
+    [handleRefresh],
+  );
+
+  const handleCreateSuccessor = useCallback((memory: MemoryDetail) => {
+    setCreateSource(memory);
+    setCreateOpen(true);
+  }, []);
+
+  const handleOpenExisting = useCallback(
+    async (memoryId: string) => {
+      try {
+        const existing = await getMemory(memoryId);
+        setCreateOpen(false);
+        setCreateSource(null);
+        setStatus(existing.status);
+        setSelectedMemory(existing);
+        setMobileDetailOpen(true);
+        handleRefresh();
+      } catch (e) {
+        console.error(`Failed to open existing memory ${memoryId}:`, e);
+        notify("既存メモリを開けませんでした", "error");
+      }
+    },
+    [handleRefresh, notify],
+  );
 
   // Fetch filter options and people list once on page load
   useEffect(() => {
@@ -171,6 +215,16 @@ export default function MemoryPage() {
         </select>
         <button
           type="button"
+          onClick={() => {
+            setCreateSource(null);
+            setCreateOpen(true);
+          }}
+          className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          新規メモリ
+        </button>
+        <button
+          type="button"
           onClick={() => setRefreshKey((v) => v + 1)}
           className="cursor-pointer rounded border border-slate-300 px-3 py-1 text-sm"
         >
@@ -224,6 +278,7 @@ export default function MemoryPage() {
                 status={status}
                 peopleOptions={peopleOptions}
                 onChanged={onChanged}
+                onCreateSuccessor={handleCreateSuccessor}
                 notify={notify}
               />
             ) : (
@@ -236,6 +291,29 @@ export default function MemoryPage() {
           )
         }
       />
+      {createOpen && (
+        <Modal
+          onClose={() => {
+            setCreateOpen(false);
+            setCreateSource(null);
+          }}
+          cardClassName="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white p-5 shadow-lg"
+        >
+          <MemoryCreateForm
+            sourceMemory={createSource}
+            peopleOptions={peopleOptions}
+            kinds={kindsOptions}
+            topicsOptions={topicsOptions}
+            onCreated={handleCreated}
+            onCancel={() => {
+              setCreateOpen(false);
+              setCreateSource(null);
+            }}
+            notify={notify}
+            onOpenExisting={handleOpenExisting}
+          />
+        </Modal>
+      )}
       <ToastStack toasts={toasts} />
     </div>
   );

@@ -22,7 +22,13 @@ def project_approved_memories():
     approved_md_file.parent.mkdir(parents=True, exist_ok=True)
 
     memories = load_all_memories()
-    active_approved = [m for m in memories if m.get("status") == "approved"]
+    # Person-scoped memories are exposed only through people_get / opted-in
+    # person context; they must not leak into the global Copilot projection.
+    active_approved = [
+        m
+        for m in memories
+        if m.get("status") == "approved" and (m.get("scope") or "user") == "user"
+    ]
 
     # Keep a fixed order of kinds
     kinds_order = [
@@ -63,9 +69,12 @@ def project_approved_memories():
             evidence_lines = []
             for ev in m.get("evidence") or []:
                 path = ev.get("path", "")
+                quote = ev.get("quote", "")
+                if "://" in path:
+                    evidence_lines.append(f"{path} — 「{quote}」")
+                    continue
                 if path.endswith(".md"):
                     path = path[:-3]
-                quote = ev.get("quote", "")
                 evidence_lines.append(f"[[{path}]] — 「{quote}」")
             if evidence_lines:
                 lines.append(f"- Evidence: {', '.join(evidence_lines)}")

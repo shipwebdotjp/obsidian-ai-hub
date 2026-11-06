@@ -72,6 +72,69 @@ def test_is_obsolete():
     }
     assert not is_obsolete(m_invalid_ev, base_date)
 
+    # 6. Permanent memories are never obsolete from dates or evidence age
+    m_permanent = {
+        "review_policy": "permanent",
+        "valid_until": "2020-01-01",
+        "review_due_at": "2020-01-01",
+        "evidence": [{"observed_at": "2020-01-01"}],
+    }
+    assert not is_obsolete(m_permanent, base_date)
+
+
+def test_apply_expire_proposal_rejects_permanent_memory():
+    from obsidian_ai_hub import memory
+
+    conn = memory.get_db_connection()
+    try:
+        conn.execute(
+            "INSERT INTO memories (memory_id, status, scope, kind, content, "
+            "review_policy) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "mem_permanent",
+                "approved",
+                "user",
+                "fact",
+                "恒久記憶",
+                "permanent",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    memories_map = {
+        "mem_permanent": {
+            "memory_id": "mem_permanent",
+            "status": "approved",
+            "scope": "user",
+            "kind": "fact",
+            "content": "恒久記憶",
+            "review_policy": "permanent",
+        }
+    }
+    conn = memory.get_db_connection()
+    try:
+        result = apply_single_proposal(
+            conn,
+            {
+                "action": "expire",
+                "main_id": "mem_permanent",
+                "absorbed_ids": [],
+                "reason": "古い",
+            },
+            "proposal_1",
+            memories_map,
+        )
+        assert result is False
+        conn.commit()
+        row = conn.execute(
+            "SELECT status FROM memories WHERE memory_id = 'mem_permanent'"
+        ).fetchone()
+        assert row["status"] == "approved"
+    finally:
+        conn.close()
+
 
 def test_build_maintenance_groups_and_similarity():
     m1 = {

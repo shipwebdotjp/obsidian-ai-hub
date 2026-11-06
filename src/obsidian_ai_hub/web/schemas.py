@@ -45,6 +45,33 @@ class Evidence(BaseModel):
     observed_at: Optional[str] = None
 
 
+class ManualEvidence(BaseModel):
+    path: Optional[str] = None
+    quote: str = Field(..., min_length=1, description="手動で入力した根拠メモ")
+    observed_at: str = Field(..., description="根拠を確認した日 (YYYY-MM-DD)")
+
+    @field_validator("path")
+    @classmethod
+    def _normalize_path(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        value = v.strip()
+        return value or None
+
+    @field_validator("quote")
+    @classmethod
+    def _normalize_quote(cls, v: str) -> str:
+        value = v.strip()
+        if not value:
+            raise ValueError("quote must be non-empty")
+        return value
+
+    @field_validator("observed_at")
+    @classmethod
+    def _validate_observed_at(cls, v: str) -> str:
+        return _validate_date_str(v, "observed_at")
+
+
 class DedupSuggestion(BaseModel):
     target_memory_id: str
     relation: str
@@ -93,6 +120,7 @@ class Memory(BaseModel):
     valid_from: Optional[str] = None
     valid_until: Optional[str] = None
     review_due_at: Optional[str] = None
+    review_policy: Literal["scheduled", "permanent"] = "scheduled"
     stability: Optional[Literal["stable", "tentative", "explicitly_settled"]] = None
     sensitivity: Optional[str] = None
     extraction_confidence: Optional[float] = None
@@ -140,6 +168,7 @@ class MemoryEvent(BaseModel):
 
 class MemoryDetail(Memory):
     events: list[MemoryEvent] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class MemoryListResponse(BaseModel):
@@ -157,6 +186,7 @@ class RenewRequest(BaseModel):
     review_due_at: str
     valid_until: Optional[str] = None
     reason: Optional[str] = None
+    evidence: Optional[ManualEvidence] = None
 
     @field_validator("review_due_at")
     @classmethod
@@ -202,9 +232,93 @@ class EditRequest(BaseModel):
     valid_from: Optional[str] = None
     valid_until: Optional[str] = None
     review_due_at: Optional[str] = None
+    review_policy: Optional[Literal["scheduled", "permanent"]] = None
     stability: Optional[Literal["stable", "tentative", "explicitly_settled"]] = None
     injection_mode: Optional[Literal["relevant", "always"]] = None
     person_ids: Optional[list[str]] = None
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str = Field(..., min_length=1)
+    scope: Literal["user", "person"] = "user"
+    kind: Literal[
+        "preference",
+        "decision_policy",
+        "fact",
+        "commitment",
+        "pattern",
+        "episode",
+    ]
+    person_ids: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    evidence: ManualEvidence
+    stability: Optional[Literal["stable", "tentative", "explicitly_settled"]] = None
+    memory_key: Optional[str] = None
+    valid_from: Optional[str] = None
+    valid_until: Optional[str] = None
+    review_due_at: Optional[str] = None
+    review_policy: Literal["scheduled", "permanent"] = "scheduled"
+    injection_mode: Literal["relevant", "always"] = "relevant"
+    sensitivity: Optional[str] = "personal"
+    supersedes_memory_id: Optional[str] = None
+
+    @field_validator("content")
+    @classmethod
+    def _content_non_empty(cls, v: str) -> str:
+        value = v.strip()
+        if not value:
+            raise ValueError("content must be non-empty")
+        return value
+
+    @field_validator("topics")
+    @classmethod
+    def _topics_list(cls, v: list[str]) -> list[str]:
+        if not isinstance(v, list) or not all(isinstance(t, str) for t in v):
+            raise ValueError("topics must be a list of strings")
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def _tags_list(cls, v: list[str]) -> list[str]:
+        if not isinstance(v, list) or not all(isinstance(t, str) for t in v):
+            raise ValueError("tags must be a list of strings")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_create_contract(self) -> "MemoryCreateRequest":
+        for field_name in ("valid_from", "valid_until", "review_due_at"):
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, str) and not value.strip():
+                setattr(self, field_name, None)
+                continue
+            setattr(self, field_name, _validate_date_str(value, field_name))
+        if self.scope == "person" and not self.person_ids:
+            raise ValueError("person scope requires at least one person_id")
+        if self.injection_mode == "always" and self.scope != "user":
+            raise ValueError(
+                "injection_mode 'always' is only available for user-scope memories"
+            )
+        if self.review_policy == "permanent":
+            if self.valid_until is not None or self.review_due_at is not None:
+                raise ValueError(
+                    "permanent memories must not have valid_until or review_due_at"
+                )
+        if (
+            self.valid_from is not None
+            and self.valid_until is not None
+            and self.valid_from > self.valid_until
+        ):
+            raise ValueError("valid_from must be on or before valid_until")
+        if (
+            self.valid_from is not None
+            and self.review_due_at is not None
+            and self.valid_from > self.review_due_at
+        ):
+            raise ValueError("valid_from must be on or before review_due_at")
+        return self
 
 
 class BatchReviewRequest(BaseModel):
