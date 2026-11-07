@@ -53,36 +53,80 @@ export function contextRefKey(ref: PendingContextRef): string {
   return `${ref.vault_id ?? "main"}:${ref.path}`;
 }
 
-/**
- * リサーチ詳細リンク `?ref_vault_id=...&ref_path=...` を参照チップへ変換する。
- * 正本はクエリ文字列、検証は `.md`・NUL・`..` のみ。存在確認は送信時の
- * サーバー検証と実行時の再読込に委ね、ここでは行わない。
- */
-export function parseConsultRefParams(
-  vaultIdParam: string | null,
-  pathParam: string | null,
-): PendingContextRef | null {
-  if (pathParam === null) return null;
-  const cleanPath = pathParam.trim();
+function normalizeHandoffPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleanPath = raw.trim();
   if (cleanPath.length === 0) return null;
+  if (cleanPath.length > 1024) return null;
   if (cleanPath.includes("\u0000")) return null;
+  if (cleanPath.includes("\\") || cleanPath.includes(":")) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(cleanPath)) return null;
   if (cleanPath.startsWith("/")) return null;
   if (!cleanPath.toLowerCase().endsWith(".md")) return null;
   if (cleanPath.split("/").includes("..")) return null;
-  const rawVaultId = vaultIdParam?.trim() ?? "";
-  if (rawVaultId !== "") {
-    if (
-      rawVaultId.includes("\u0000") ||
-      rawVaultId.includes("/") ||
-      rawVaultId.includes("\\") ||
-      rawVaultId.includes("..")
-    )
-      return null;
+  return cleanPath;
+}
+
+function normalizeHandoffVaultId(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return "main";
+  if (typeof raw !== "string") return null;
+  const vaultId = raw.trim();
+  if (vaultId === "") return "main";
+  if (
+    vaultId.includes("\u0000") ||
+    vaultId.includes("/") ||
+    vaultId.includes("\\") ||
+    vaultId.includes("..")
+  ) {
+    return null;
   }
-  const vaultId = rawVaultId !== "" ? rawVaultId : "main";
-  const ref: PendingContextRef = { kind: "vault_file", vault_id: vaultId, path: cleanPath };
-  if (!isValidContextRef(ref)) return null;
-  return ref;
+  return vaultId;
+}
+
+/**
+ * Vault ファイル参照を正規化する。不正な path / vault_id は null。
+ * チップ追加の呼び出し側でも共用し、画面間引き継ぎ以外の入口から
+ * 不正な参照が混入しないようにする。
+ */
+export function normalizeContextRef(raw: unknown): PendingContextRef | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const path = normalizeHandoffPath(record.path);
+  const vaultId = normalizeHandoffVaultId(record.vault_id);
+  if (!path || !vaultId) return null;
+  return { kind: "vault_file", vault_id: vaultId, path };
+}
+
+/**
+ * 引き継ぎ URL の `refs`（JSON 配列）を参照チップへ変換する。
+ * 1〜MAX_AGENT_CONTEXT_REFS 件の配列だけを受け付け、1件でも不正なら null。
+ * 存在確認は送信時のサーバー検証と実行時の再読込に委ね、ここでは行わない。
+ */
+export function parseAgentHandoffRefsParam(
+  raw: string | null,
+): PendingContextRef[] | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  if (parsed.length > MAX_AGENT_CONTEXT_REFS) return null;
+
+  const refs: PendingContextRef[] = [];
+  const seen = new Set<string>();
+  for (const item of parsed) {
+    const ref = normalizeContextRef(item);
+    if (!ref) return null;
+    const key = contextRefKey(ref);
+    if (seen.has(key)) return null;
+    seen.add(key);
+    refs.push(ref);
+  }
+  return refs;
 }
 
 /**

@@ -29,6 +29,7 @@ const PAGE_TITLE_ENTRIES: PageTitleEntry[] = [
   { pattern: ROUTES.EXECUTION_LOGS, title: "実行ログ" },
   { pattern: ROUTES.MEMORIES, title: "メモリ" },
   { pattern: ROUTES.RESEARCH, title: "リサーチ" },
+  { pattern: ROUTES.AGENT_HANDOFF, title: "AIエージェントに引き継ぎ" },
   { pattern: ROUTES.AGENTS, title: "AIエージェント" },
   { pattern: ROUTES.CODING, title: "コーディング" },
   { pattern: ROUTES.HITL, title: "確認待ち" },

@@ -4,6 +4,7 @@ export const ROUTES = {
   MEMORIES: "/memories",
   RESEARCH: "/research",
   AGENTS: "/agents",
+  AGENT_HANDOFF: "/agents/handoff",
   AGENT_NEW: `${AGENT_NEW_BASE}/:agentId`,
   CODING: "/coding",
   VAULT_SEARCH: "/vault-search",
@@ -40,15 +41,43 @@ export function agentNewChatPath(agentId: string): string {
   return `${AGENT_NEW_BASE}/${encodeURIComponent(agentId)}`;
 }
 
-export const AGENT_REF_VAULT_PARAM = "ref_vault_id";
-export const AGENT_REF_PATH_PARAM = "ref_path";
+export interface AgentHandoffRef {
+  vault_id?: string;
+  path: string;
+}
 
-export function agentConsultPath(vaultId: string, relativePath: string): string {
+export const AGENT_HANDOFF_REFS_PARAM = "refs";
+
+/**
+ * 画面間の引き継ぎは `refs` に JSON 配列で載せる。
+ * 例: `/agents/handoff?refs=%5B%7B%22vault_id%22%3A%22main%22%2C%22path%22%3A%22a.md%22%7D%5D`
+ *
+ * 最初から配列にしておくことで、将来 Vault Explorer などが複数ノートを
+ * 渡す場合も、受け側の画面と送信経路を変えずに済む。
+ */
+export function serializeAgentHandoffRefs(refs: readonly AgentHandoffRef[]): string {
+  return JSON.stringify(
+    refs.map((ref) => ({ vault_id: ref.vault_id ?? "main", path: ref.path })),
+  );
+}
+
+export function agentHandoffPath(refs: readonly AgentHandoffRef[]): string {
   const q = new URLSearchParams({
-    [AGENT_REF_VAULT_PARAM]: vaultId,
-    [AGENT_REF_PATH_PARAM]: relativePath,
+    [AGENT_HANDOFF_REFS_PARAM]: serializeAgentHandoffRefs(refs),
   });
-  return `${ROUTES.AGENTS}?${q.toString()}`;
+  return `${ROUTES.AGENT_HANDOFF}?${q.toString()}`;
+}
+
+export function agentNewChatHandoffPath(
+  agentId: string,
+  refs: readonly AgentHandoffRef[],
+  prompt?: string,
+): string {
+  const q = new URLSearchParams({
+    [AGENT_HANDOFF_REFS_PARAM]: serializeAgentHandoffRefs(refs),
+  });
+  if (prompt) q.set("prompt", prompt);
+  return `${agentNewChatPath(agentId)}?${q.toString()}`;
 }
 
 export function workflowDetailPath(workflowId: string): string {

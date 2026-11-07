@@ -3021,3 +3021,102 @@ describe("AgentsPage", () => {
     });
   });
 });
+
+describe("AgentsPage handoff refs", () => {
+  it("redirects refs without session_id to the handoff screen", async () => {
+    function HandoffProbe() {
+      const location = useLocation();
+      return (
+        <div
+          data-testid="handoff-probe"
+          data-pathname={location.pathname}
+          data-search={location.search}
+        />
+      );
+    }
+
+    const refs = [{ vault_id: "main", path: "research/report.md" }];
+    const encoded = encodeURIComponent(JSON.stringify(refs));
+    render(
+      <MemoryRouter initialEntries={[`/agents?refs=${encoded}&prompt=hello`]}>
+        <Routes>
+          <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/agents/handoff" element={<HandoffProbe />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const probe = await screen.findByTestId("handoff-probe");
+    expect(probe.getAttribute("data-pathname")).toBe("/agents/handoff");
+    const params = new URLSearchParams(probe.getAttribute("data-search") ?? "");
+    expect(JSON.parse(params.get("refs") ?? "[]")).toEqual(refs);
+    expect(params.get("prompt")).toBe("hello");
+  });
+
+  it("redirects invalid session refs to the handoff screen instead of the fallback session", async () => {
+    function HandoffProbe() {
+      const location = useLocation();
+      return (
+        <div
+          data-testid="handoff-probe"
+          data-pathname={location.pathname}
+          data-search={location.search}
+        />
+      );
+    }
+
+    mockGetSessionDetail.mockRejectedValue(new Error("not found"));
+    const refs = [{ vault_id: "main", path: "research/report.md" }];
+    const encoded = encodeURIComponent(JSON.stringify(refs));
+    render(
+      <MemoryRouter
+        initialEntries={[`/agents?session_id=asess_missing&refs=${encoded}`]}
+      >
+        <Routes>
+          <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/agents/handoff" element={<HandoffProbe />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const probe = await screen.findByTestId("handoff-probe");
+    expect(probe.getAttribute("data-pathname")).toBe("/agents/handoff");
+    const params = new URLSearchParams(probe.getAttribute("data-search") ?? "");
+    expect(JSON.parse(params.get("refs") ?? "[]")).toEqual(refs);
+  });
+
+  it("applies refs from the URL to the selected session once and strips the query", async () => {
+    function HandoffProbe() {
+      const location = useLocation();
+      return <div data-testid="handoff-probe" data-search={location.search} />;
+    }
+
+    const refs = [
+      { vault_id: "main", path: "research/report.md" },
+      { vault_id: "ai", path: "notes/a.md" },
+    ];
+    const encoded = encodeURIComponent(JSON.stringify(refs));
+    render(
+      <MemoryRouter initialEntries={[`/agents?session_id=asess_456&refs=${encoded}`]}>
+        <Routes>
+          <Route path="*" element={<><AgentsPage /><HandoffProbe /></>} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(
+      await screen.findByText("こんにちは！何かお手伝いできますか？")
+    ).toBeInTheDocument();
+
+    const chips = await screen.findAllByTestId("context-ref-chip");
+    expect(chips[0]).toHaveTextContent("[main] research/report.md");
+    expect(chips[1]).toHaveTextContent("[ai] notes/a.md");
+    expect(mockStartRun).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("handoff-probe").getAttribute("data-search")).toBe(
+        "?session_id=asess_456",
+      );
+    });
+  });
+});

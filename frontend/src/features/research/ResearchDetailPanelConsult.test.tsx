@@ -22,7 +22,9 @@ const mockGetResearchTheme = vi.mocked(getResearchTheme);
 function agentLinks(): HTMLAnchorElement[] {
   return screen
     .queryAllByRole("link")
-    .filter((el) => (el as HTMLAnchorElement).href.includes("/agents?")) as HTMLAnchorElement[];
+    .filter((el) =>
+      (el as HTMLAnchorElement).href.includes("/agents/handoff?"),
+    ) as HTMLAnchorElement[];
 }
 
 describe("ResearchDetailPanel consult link", () => {
@@ -57,8 +59,10 @@ describe("ResearchDetailPanel consult link", () => {
       expect(agentLinks().length).toBeGreaterThan(0);
     });
     const href = agentLinks()[0].href;
-    expect(href).toContain(`ref_vault_id=${encodeURIComponent("main")}`);
-    expect(href).toContain(`ref_path=${encodeURIComponent("research/report_consult.md")}`);
+    const params = new URL(href).searchParams;
+    expect(JSON.parse(params.get("refs") ?? "[]")).toEqual([
+      { vault_id: "main", path: "research/report_consult.md" },
+    ]);
   });
 
   it("hides the consult link when the job has no saved file", async () => {

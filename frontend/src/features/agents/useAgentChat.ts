@@ -44,7 +44,9 @@ import {
   MAX_AGENT_IMAGES,
   MAX_AGENT_IMAGE_BYTES,
   combineTranscriptWithDraft,
+  contextRefKey,
   matchesLiveToolCall,
+  normalizeContextRef,
   toAgentContextRef,
   type PendingAttachment,
   type PendingContextRef,
@@ -272,17 +274,42 @@ export function useAgentChat({
 
   const handleToggleContextRef = useCallback(
     (path: string, vaultId?: string) => {
-      const vid = vaultId ?? "main";
+      const normalized = normalizeContextRef({
+        vault_id: vaultId ?? "main",
+        path,
+      });
+      if (!normalized) return;
+      const key = contextRefKey(normalized);
       setPendingContextRefs((prev) => {
-        if (prev.some((r) => (r.vault_id ?? "main") === vid && r.path === path)) {
-          return prev.filter((r) => !((r.vault_id ?? "main") === vid && r.path === path));
+        const exists = prev.some((ref) => contextRefKey(ref) === key);
+        if (exists) {
+          return prev.filter((ref) => contextRefKey(ref) !== key);
         }
         if (prev.length >= MAX_AGENT_CONTEXT_REFS) return prev;
-        return [...prev, { kind: "vault_file", vault_id: vid, path }];
+        return [...prev, normalized];
       });
     },
     [],
   );
+
+  /** 画面間引き継ぎ用: 複数の参照をまとめて追加する（既存チップは保持）。 */
+  const handleAddContextRefs = useCallback((refs: PendingContextRef[]) => {
+    const normalizedRefs = refs
+      .map((ref) => normalizeContextRef(ref))
+      .filter((ref): ref is PendingContextRef => ref !== null);
+    setPendingContextRefs((prev) => {
+      const next = [...prev];
+      const seen = new Set(next.map((ref) => contextRefKey(ref)));
+      for (const ref of normalizedRefs) {
+        if (next.length >= MAX_AGENT_CONTEXT_REFS) break;
+        const key = contextRefKey(ref);
+        if (seen.has(key)) continue;
+        next.push(ref);
+        seen.add(key);
+      }
+      return next.length === prev.length ? prev : next;
+    });
+  }, []);
 
   const handleRemoveContextRef = useCallback((index: number) => {
     setPendingContextRefs((prev) => prev.filter((_, i) => i !== index));
@@ -1283,6 +1310,7 @@ export function useAgentChat({
     handleFilesSelected,
     handleRemoveAttachment,
     handleToggleContextRef,
+    handleAddContextRefs,
     handleRemoveContextRef,
     handleFormDragOver,
     handleFormDragLeave,

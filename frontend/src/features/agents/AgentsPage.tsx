@@ -12,8 +12,12 @@ import { useAgentsCatalog } from "./useAgentsCatalog";
 import { useAgentSessions } from "./useAgentSessions";
 import SplitHandle from "../../components/SplitHandle";
 import { usePaneResize } from "../../hooks/usePaneResize";
-import { AGENT_REF_PATH_PARAM, AGENT_REF_VAULT_PARAM } from "../../constants/routes";
-import { MAX_AGENT_CONTEXT_REFS, parseConsultRefParams } from "./agentViewUtils";
+import {
+  AGENT_HANDOFF_REFS_PARAM,
+  ROUTES,
+  agentNewChatPath,
+} from "../../constants/routes";
+import { parseAgentHandoffRefsParam } from "./agentViewUtils";
 import { useAgentChat } from "./useAgentChat";
 import { useAgentVoiceInput } from "./useAgentVoiceInput";
 import { useAgentTemplates } from "./useAgentTemplates";
@@ -21,7 +25,6 @@ import { useAgentsUiState } from "./useAgentsUiState";
 import { loadAutoSpeak, saveAutoSpeak, shouldAutoPlayReply } from "./autoSpeak";
 import { useMessageSpeech } from "./useMessageSpeech";
 import { SentenceSplitter } from "./sentenceStream";
-import { agentNewChatPath } from "../../constants/routes";
 
 export default function AgentsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -29,8 +32,8 @@ export default function AgentsPage() {
   const navigate = useNavigate();
   const sessionIdParam = searchParams.get("session_id");
   const promptParam = searchParams.get("prompt");
-  const refVaultParam = searchParams.get(AGENT_REF_VAULT_PARAM);
-  const refPathParam = searchParams.get(AGENT_REF_PATH_PARAM);
+  const refsParam = searchParams.get(AGENT_HANDOFF_REFS_PARAM);
+  const pendingHandoffRedirect = Boolean(refsParam) && !sessionIdParam;
   const [actionError, setActionError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [shortcutUrlCopied, setShortcutUrlCopied] = useState(false);
@@ -56,7 +59,7 @@ export default function AgentsPage() {
   const selectedSessionIdRef = useRef<string | null>(null);
   // ?prompt=... の消費キー。同一セッションへの再適用を一度だけにする。
   const consumedPromptRef = useRef<string | null>(null);
-  // ?ref_vault_id=...&ref_path=... の消費キー。同一セッションへの再適用を一度だけにする。
+  // ?refs=... の消費キー。同一セッションへの再適用を一度だけにする。
   const consumedRefParamRef = useRef<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   // Vault ピッカーを開く前のパレット破棄状態。閉じる時に復元する。
@@ -345,47 +348,46 @@ export default function AgentsPage() {
     onCloseForm: catalog.closeAgentForm,
   });
 
+  // 引き継ぎ元が refs だけを渡してきた場合は、最後の会話を開かずに
+  // エージェント選択画面へ委ねる。session_id 付きは「その会話へ足す」
+  // 明示的な指定として、下の参照適用に回す。
+  useEffect(() => {
+    if (!pendingHandoffRedirect || !refsParam) return;
+    const params = new URLSearchParams({ [AGENT_HANDOFF_REFS_PARAM]: refsParam });
+    if (promptParam) params.set("prompt", promptParam);
+    navigate(`${ROUTES.AGENT_HANDOFF}?${params.toString()}`, { replace: true });
+  }, [pendingHandoffRedirect, refsParam, promptParam, navigate]);
+
   // Load sessions when selected agent changes
-  // ?ref_vault_id=...&ref_path=... があれば、確定済みセッションの参照チップへ一度だけ流し込む。
+  // ?refs=... があれば、確定済みセッションの参照チップへ一度だけ流し込む。
   // 自動送信はしない。既存チップは上書きせず、上限を超える場合は追加しない。
   // 消費後はクエリから除去し、履歴や共有 URL に残さない。不正なクエリも無視して除去する。
   useEffect(() => {
-    const hasRefQuery =
-      searchParams.has(AGENT_REF_PATH_PARAM) || searchParams.has(AGENT_REF_VAULT_PARAM);
-    if (!hasRefQuery) return;
+    if (!refsParam || !sessionIdParam) return;
     const sid = sessions.selectedSessionId;
-    if (!sid || sessions.loadedSessionId !== sid) return;
-    const parsed = parseConsultRefParams(refVaultParam, refPathParam);
-    const key = `${sid}\u0000${refVaultParam ?? ""}\u0000${refPathParam ?? ""}`;
+    if (!sid || sid !== sessionIdParam || sessions.loadedSessionId !== sid) return;
+    const parsed = parseAgentHandoffRefsParam(refsParam);
+    const key = `${sid}\u0000${refsParam}`;
     if (consumedRefParamRef.current !== key) {
       consumedRefParamRef.current = key;
       if (parsed) {
-        const vaultId = parsed.vault_id ?? "main";
-        const already = chat.pendingContextRefs.some(
-          (r) => (r.vault_id ?? "main") === vaultId && r.path === parsed.path,
-        );
-        if (!already && chat.pendingContextRefs.length < MAX_AGENT_CONTEXT_REFS) {
-          chat.handleToggleContextRef(parsed.path, vaultId);
-        }
+        chat.handleAddContextRefs(parsed);
       }
     }
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
-        next.delete(AGENT_REF_VAULT_PARAM);
-        next.delete(AGENT_REF_PATH_PARAM);
+        next.delete(AGENT_HANDOFF_REFS_PARAM);
         return next;
       },
       { replace: true },
     );
   }, [
-    searchParams,
-    refPathParam,
-    refVaultParam,
+    refsParam,
+    sessionIdParam,
     sessions.selectedSessionId,
     sessions.loadedSessionId,
-    chat.pendingContextRefs,
-    chat.handleToggleContextRef,
+    chat.handleAddContextRefs,
     setSearchParams,
   ]);
 
@@ -509,6 +511,14 @@ export default function AgentsPage() {
     minOther: 400,
     storageKey: "agents",
   });
+
+  if (pendingHandoffRedirect) {
+    return (
+      <div className="flex h-full items-center justify-center bg-slate-50 text-sm text-slate-500">
+        エージェント選択画面へ移動中…
+      </div>
+    );
+  }
 
   return (
     <div

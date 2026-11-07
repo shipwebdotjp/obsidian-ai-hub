@@ -37,6 +37,7 @@ function renderNewChatPage(initialPath: string) {
     <MemoryRouter initialEntries={[initialPath]}>
       <Routes>
         <Route path="/agents/new/:agentId" element={<NewAgentChatPage />} />
+        <Route path="/agents/handoff" element={<LocationProbe />} />
         <Route path="/agents" element={<LocationProbe />} />
       </Routes>
     </MemoryRouter>,
@@ -140,6 +141,35 @@ describe("NewAgentChatPage", () => {
       `?session_id=asess_prompt_1&prompt=${encodeURIComponent("あいさつ文")}`,
     );
     expect(probe.getAttribute("data-focus")).toBe("true");
+  });
+
+  it("forwards ?refs= to the chat URL without sending", async () => {
+    mockCreateSession.mockResolvedValue({
+      session: { session_id: "asess_refs_1" },
+    } as never);
+    const refs = [{ vault_id: "main", path: "research/report.md" }];
+
+    renderNewChatPage(
+      `/agents/new/agent_123?refs=${encodeURIComponent(JSON.stringify(refs))}`,
+    );
+
+    await waitFor(() => {
+      expect(mockCreateSession).toHaveBeenCalledWith("agent_123");
+    });
+    const probe = await screen.findByTestId("location-probe");
+    const params = new URLSearchParams(probe.getAttribute("data-search") ?? "");
+    expect(params.get("session_id")).toBe("asess_refs_1");
+    expect(JSON.parse(params.get("refs") ?? "[]")).toEqual(refs);
+    expect(params.get("prompt")).toBeNull();
+  });
+
+  it("does not create a session for an invalid refs payload", async () => {
+    renderNewChatPage("/agents/new/agent_123?refs=not-json");
+
+    const probe = await screen.findByTestId("location-probe");
+    expect(probe.getAttribute("data-pathname")).toBe("/agents/handoff");
+    expect(probe.getAttribute("data-search")).toContain("refs=not-json");
+    expect(mockCreateSession).not.toHaveBeenCalled();
   });
 
   it("stays on the shortcut URL when session creation fails", async () => {
