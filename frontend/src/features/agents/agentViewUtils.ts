@@ -54,6 +54,38 @@ export function contextRefKey(ref: PendingContextRef): string {
 }
 
 /**
+ * リサーチ詳細リンク `?ref_vault_id=...&ref_path=...` を参照チップへ変換する。
+ * 正本はクエリ文字列、検証は `.md`・NUL・`..` のみ。存在確認は送信時の
+ * サーバー検証と実行時の再読込に委ね、ここでは行わない。
+ */
+export function parseConsultRefParams(
+  vaultIdParam: string | null,
+  pathParam: string | null,
+): PendingContextRef | null {
+  if (pathParam === null) return null;
+  const cleanPath = pathParam.trim();
+  if (cleanPath.length === 0) return null;
+  if (cleanPath.includes("\u0000")) return null;
+  if (cleanPath.startsWith("/")) return null;
+  if (!cleanPath.toLowerCase().endsWith(".md")) return null;
+  if (cleanPath.split("/").includes("..")) return null;
+  const rawVaultId = vaultIdParam?.trim() ?? "";
+  if (rawVaultId !== "") {
+    if (
+      rawVaultId.includes("\u0000") ||
+      rawVaultId.includes("/") ||
+      rawVaultId.includes("\\") ||
+      rawVaultId.includes("..")
+    )
+      return null;
+  }
+  const vaultId = rawVaultId !== "" ? rawVaultId : "main";
+  const ref: PendingContextRef = { kind: "vault_file", vault_id: vaultId, path: cleanPath };
+  if (!isValidContextRef(ref)) return null;
+  return ref;
+}
+
+/**
  * 音声文字起こしを composer の下書きへ結合する。
  * 下書きが空なら文字起こしだけ、どちらかが空なら他方をそのまま返す。
  * 前後の空白は1メッセージとして整えるため落とす（内部の改行・字下げは保つ）。

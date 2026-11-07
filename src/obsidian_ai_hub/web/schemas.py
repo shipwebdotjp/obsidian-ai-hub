@@ -430,6 +430,8 @@ class ResearchJob(BaseModel):
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     project_id: Optional[int] = None
+    vault_id: Optional[str] = None
+    relative_path: Optional[str] = None
 
 
 class ResearchThemeReference(BaseModel):

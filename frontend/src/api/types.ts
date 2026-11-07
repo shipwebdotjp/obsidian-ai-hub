@@ -196,6 +196,8 @@ export interface ResearchJob {
   started_at?: string;
   finished_at?: string;
   project_id?: number | null;
+  vault_id?: string | null;
+  relative_path?: string | null;
 }
 
 export interface ResearchThemeReference {

@@ -12,6 +12,8 @@ import { useAgentsCatalog } from "./useAgentsCatalog";
 import { useAgentSessions } from "./useAgentSessions";
 import SplitHandle from "../../components/SplitHandle";
 import { usePaneResize } from "../../hooks/usePaneResize";
+import { AGENT_REF_PATH_PARAM, AGENT_REF_VAULT_PARAM } from "../../constants/routes";
+import { MAX_AGENT_CONTEXT_REFS, parseConsultRefParams } from "./agentViewUtils";
 import { useAgentChat } from "./useAgentChat";
 import { useAgentVoiceInput } from "./useAgentVoiceInput";
 import { useAgentTemplates } from "./useAgentTemplates";
@@ -27,6 +29,8 @@ export default function AgentsPage() {
   const navigate = useNavigate();
   const sessionIdParam = searchParams.get("session_id");
   const promptParam = searchParams.get("prompt");
+  const refVaultParam = searchParams.get(AGENT_REF_VAULT_PARAM);
+  const refPathParam = searchParams.get(AGENT_REF_PATH_PARAM);
   const [actionError, setActionError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [shortcutUrlCopied, setShortcutUrlCopied] = useState(false);
@@ -52,6 +56,8 @@ export default function AgentsPage() {
   const selectedSessionIdRef = useRef<string | null>(null);
   // ?prompt=... の消費キー。同一セッションへの再適用を一度だけにする。
   const consumedPromptRef = useRef<string | null>(null);
+  // ?ref_vault_id=...&ref_path=... の消費キー。同一セッションへの再適用を一度だけにする。
+  const consumedRefParamRef = useRef<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   // Vault ピッカーを開く前のパレット破棄状態。閉じる時に復元する。
   const paletteDismissedBeforePickerRef = useRef(false);
@@ -340,6 +346,49 @@ export default function AgentsPage() {
   });
 
   // Load sessions when selected agent changes
+  // ?ref_vault_id=...&ref_path=... があれば、確定済みセッションの参照チップへ一度だけ流し込む。
+  // 自動送信はしない。既存チップは上書きせず、上限を超える場合は追加しない。
+  // 消費後はクエリから除去し、履歴や共有 URL に残さない。不正なクエリも無視して除去する。
+  useEffect(() => {
+    const hasRefQuery =
+      searchParams.has(AGENT_REF_PATH_PARAM) || searchParams.has(AGENT_REF_VAULT_PARAM);
+    if (!hasRefQuery) return;
+    const sid = sessions.selectedSessionId;
+    if (!sid || sessions.loadedSessionId !== sid) return;
+    const parsed = parseConsultRefParams(refVaultParam, refPathParam);
+    const key = `${sid}\u0000${refVaultParam ?? ""}\u0000${refPathParam ?? ""}`;
+    if (consumedRefParamRef.current !== key) {
+      consumedRefParamRef.current = key;
+      if (parsed) {
+        const vaultId = parsed.vault_id ?? "main";
+        const already = chat.pendingContextRefs.some(
+          (r) => (r.vault_id ?? "main") === vaultId && r.path === parsed.path,
+        );
+        if (!already && chat.pendingContextRefs.length < MAX_AGENT_CONTEXT_REFS) {
+          chat.handleToggleContextRef(parsed.path, vaultId);
+        }
+      }
+    }
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete(AGENT_REF_VAULT_PARAM);
+        next.delete(AGENT_REF_PATH_PARAM);
+        return next;
+      },
+      { replace: true },
+    );
+  }, [
+    searchParams,
+    refPathParam,
+    refVaultParam,
+    sessions.selectedSessionId,
+    sessions.loadedSessionId,
+    chat.pendingContextRefs,
+    chat.handleToggleContextRef,
+    setSearchParams,
+  ]);
+
   useEffect(() => {
     chat.abortSubscriptionAndReset();
     void sessions.handleAgentChanged(catalog.selectedAgentId);

@@ -40,6 +40,17 @@ export function agentNewChatPath(agentId: string): string {
   return `${AGENT_NEW_BASE}/${encodeURIComponent(agentId)}`;
 }
 
+export const AGENT_REF_VAULT_PARAM = "ref_vault_id";
+export const AGENT_REF_PATH_PARAM = "ref_path";
+
+export function agentConsultPath(vaultId: string, relativePath: string): string {
+  const q = new URLSearchParams({
+    [AGENT_REF_VAULT_PARAM]: vaultId,
+    [AGENT_REF_PATH_PARAM]: relativePath,
+  });
+  return `${ROUTES.AGENTS}?${q.toString()}`;
+}
+
 export function workflowDetailPath(workflowId: string): string {
   return `/workflows/${encodeURIComponent(workflowId)}`;
 }

@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { getResearchTheme, rerunResearchTheme } from "../../api/client";
 import type { ResearchTheme } from "../../api/types";
 import MarkdownPreview from "../../components/MarkdownPreview";
-import { ROUTES } from "../../constants/routes";
+import { ROUTES, agentConsultPath } from "../../constants/routes";
 import { formatDateTime } from "../../utils/date";
 import { researchJobStatusLabel, researchModeLabel, researchStatusLabel } from "./researchLabels";
 import { parseResearchFrontmatter } from "./researchMarkdown";
@@ -228,6 +228,14 @@ export default function ResearchDetailPanel({
       )}
 
       <div className="mt-6 space-x-2">
+        {job?.status === "succeeded" && job?.vault_id && job?.relative_path && (
+          <Link
+            to={agentConsultPath(job.vault_id, job.relative_path)}
+            className="inline-block rounded bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-700 cursor-pointer"
+          >
+            このレポートについて相談
+          </Link>
+        )}
         {detail.status === "candidate" && detail.origin === "auto_suggestion" && detail.hitl_run_id && (
           <Link
             to={`${ROUTES.HITL}?run_id=${encodeURIComponent(detail.hitl_run_id)}`}
