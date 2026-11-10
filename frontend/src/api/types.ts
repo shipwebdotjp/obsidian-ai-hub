@@ -1576,3 +1576,45 @@ export interface SttStatus {
   max_upload_bytes: number;
   max_duration_seconds: number;
 }
+
+export interface NewsSourceOption {
+  source_id: number;
+  name: string;
+}
+
+export interface NewsArticle {
+  id: string;
+  source_id: number | null;
+  source_name: string | null;
+  title: string;
+  summary: string | null;
+  long_summary: string | null;
+  category: string | null;
+  tags: string[];
+  score: number;
+  url: string | null;
+  published_at: string | null;
+  created_at: string | null;
+}
+
+export interface NewsListResponse {
+  items: NewsArticle[];
+  total: number;
+  limit: number;
+  offset: number;
+  sources: NewsSourceOption[];
+  categories: string[];
+  tags: string[];
+}
+
+export interface NewsListParams {
+  source_id?: number[];
+  category?: string[];
+  tag?: string[];
+  min_score?: number;
+  from_date?: string;
+  to_date?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}

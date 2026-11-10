@@ -45,6 +45,7 @@
 - [HITLモバイル一覧詳細のスクロール修正（列フレックス min-height 問題）](10-Decisions-Web.md#hitlモバイル一覧詳細のスクロール修正列フレックス-min-height-問題)（2026-08-16）
 - [AIプランナー提案のプレイグラウンド（スキーマ v20）](10-Decisions-Integrations.md#aiプランナー提案のプレイグラウンドスキーマ-v20)（2026-08-19）
 - [AIプランナーは明示的な用件だけを提案する（0件が既定）](10-Decisions-Integrations.md#明示的な用件だけを提案する2026-10-30-追記)（2026-10-30）
+- [NEWS ページは外部 PostgreSQL を最小権限ロールで読み取る](10-Decisions-Integrations.md#news-ページは外部-postgresql-を最小権限ロールで読み取る)（2026-11-10）
 - [ヘルスケア: Apple Health export の分離DB・全種raw保存（スキーマ v1）](10-Decisions-Integrations.md#ヘルスケア-apple-health-export-の分離db全種raw保存スキーマ-v1)（2026-08-24）
 - [Safari の検索結果リストの隙間（inline-block ボタンのラインボックス問題）](10-Decisions-Web.md#safari-の検索結果リストの隙間inline-block-ボタンのラインボックス問題)（2026-08-26）
 - [Coding Coordinator を進行役、CLI Worker を主体にする](10-Decisions-Architecture.md#coding-coordinator-を進行役cli-worker-を主体にする)（2026-09-14）

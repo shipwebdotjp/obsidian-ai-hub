@@ -11,6 +11,7 @@ from obsidian_ai_hub.web.routes import (
     line,
     media,
     memory,
+    news,
     notifications,
     people,
     person_properties,
@@ -35,6 +36,7 @@ router.include_router(coding.router)
 router.include_router(line.router)
 router.include_router(memory.router)
 router.include_router(research.router)
+router.include_router(news.router)
 router.include_router(media.router)
 router.include_router(tts.router)
 router.include_router(stt.router)

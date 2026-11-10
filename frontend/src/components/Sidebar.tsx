@@ -105,6 +105,9 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
         <NavLink to={ROUTES.MEMORIES} className={linkClass} onClick={onClose}>
           メモリ
         </NavLink>
+        <NavLink to={ROUTES.NEWS} className={linkClass} onClick={onClose}>
+          NEWS
+        </NavLink>
         <NavLink to={ROUTES.RESEARCH} className={linkClass} onClick={onClose}>
           リサーチ
         </NavLink>

@@ -1,0 +1,171 @@
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from obsidian_ai_hub.news.repository import NewsDataSourceError
+from obsidian_ai_hub.web.app import create_app
+from obsidian_ai_hub.web.routes.news import get_news_repository
+
+
+class FakeRepo:
+    def __init__(
+        self, rows: list[dict[str, Any]] | None = None, error: Exception | None = None
+    ) -> None:
+        self.rows = rows or []
+        self.error = error
+
+    def fetch_articles(self) -> list[dict[str, Any]]:
+        if self.error is not None:
+            raise self.error
+        return self.rows
+
+
+def make_row(article_id: str, **overrides: Any) -> dict[str, Any]:
+    row = {
+        "id": article_id,
+        "rss_source_id": 1,
+        "source_name": "Source One",
+        "title": "Title",
+        "title_en": None,
+        "title_ja": None,
+        "summary": "Summary",
+        "summary_en": None,
+        "summary_ja": None,
+        "long_summary": "Long summary",
+        "long_summary_en": None,
+        "long_summary_ja": None,
+        "category": "ai",
+        "tags": '["agent"]',
+        "importance_score": 10,
+        "url": "https://example.com/article",
+        "published_at": datetime(2026, 11, 9, tzinfo=timezone.utc),
+        "created_at": datetime(2026, 11, 8, tzinfo=timezone.utc),
+    }
+    row.update(overrides)
+    return row
+
+
+def make_client(repo: FakeRepo, *, token: str, headers: dict[str, str] | None = None):
+    app = create_app(token=token)
+    app.dependency_overrides[get_news_repository] = lambda: repo
+    return TestClient(app, headers=headers) if headers is not None else TestClient(app)
+
+
+def test_news_requires_bearer_auth(api_token: str) -> None:
+    client = make_client(FakeRepo([make_row("a1")]), token=api_token)
+
+    res = client.get("/api/v1/news")
+
+    assert res.status_code == 401
+
+
+def test_news_returns_normalized_page(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    rows = [
+        make_row("a1", title_ja="日本語", tags='["Agent"]', importance_score=None),
+        make_row(
+            "a2",
+            rss_source_id=2,
+            source_name="Source Two",
+            category="news",
+            tags="not-json",
+            published_at=datetime(2026, 11, 8, tzinfo=timezone.utc),
+        ),
+    ]
+    client = make_client(FakeRepo(rows), token=api_token, headers=api_auth_headers)
+
+    res = client.get("/api/v1/news")
+
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total"] == 2
+    assert data["limit"] == 20
+    assert data["offset"] == 0
+    assert data["items"][0]["id"] == "a1"
+    assert data["items"][0]["title"] == "日本語"
+    assert data["items"][0]["score"] == 0
+    assert data["items"][0]["tags"] == ["Agent"]
+    assert data["items"][1]["tags"] == []
+    assert data["sources"] == [
+        {"source_id": 1, "name": "Source One"},
+        {"source_id": 2, "name": "Source Two"},
+    ]
+    assert data["categories"] == ["ai", "news"]
+    assert data["tags"] == ["Agent"]
+
+
+def test_news_forwards_repeated_filters(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    rows = [
+        make_row("a1", rss_source_id=1, category="ai", tags='["agent"]'),
+        make_row(
+            "a2",
+            rss_source_id=2,
+            source_name="Source Two",
+            category="news",
+            tags='["other"]',
+        ),
+    ]
+    client = make_client(FakeRepo(rows), token=api_token, headers=api_auth_headers)
+
+    res = client.get(
+        "/api/v1/news?source_id=1&source_id=2&category=ai&tag=agent"
+        "&min_score=5&q=title&limit=1&offset=0"
+    )
+
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total"] == 1
+    assert [item["id"] for item in data["items"]] == ["a1"]
+    assert data["limit"] == 1
+
+
+def test_news_validates_range_and_source_ids(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    client = make_client(FakeRepo(), token=api_token, headers=api_auth_headers)
+
+    assert (
+        client.get("/api/v1/news?from_date=2026-11-11&to_date=2026-11-10").status_code
+        == 400
+    )
+    assert client.get("/api/v1/news?source_id=0").status_code == 400
+    assert client.get("/api/v1/news?min_score=101").status_code == 422
+    assert client.get("/api/v1/news?limit=0").status_code == 422
+    assert client.get("/api/v1/news?limit=201").status_code == 422
+    assert client.get("/api/v1/news?offset=-1").status_code == 422
+
+
+def test_news_returns_503_when_data_source_is_unavailable(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    client = make_client(
+        FakeRepo(error=NewsDataSourceError("not configured")),
+        token=api_token,
+        headers=api_auth_headers,
+    )
+
+    res = client.get("/api/v1/news")
+
+    assert res.status_code == 503
+
+
+def test_news_does_not_hide_unexpected_errors(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    app = create_app(token=api_token)
+    app.dependency_overrides[get_news_repository] = lambda: FakeRepo(
+        error=RuntimeError("boom")
+    )
+    client = TestClient(
+        app,
+        headers=api_auth_headers,
+        raise_server_exceptions=False,
+    )
+
+    res = client.get("/api/v1/news")
+
+    assert res.status_code == 500

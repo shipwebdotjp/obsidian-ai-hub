@@ -52,6 +52,7 @@ const sidebars: SidebarsConfig = {
       label: '主な機能',
       items: [
         'features/memory',
+        'features/news',
         'features/research',
         'features/agents',
         'features/image-generation',

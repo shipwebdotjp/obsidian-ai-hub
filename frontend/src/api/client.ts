@@ -75,6 +75,8 @@ import type {
   TextTemplatePreviewResponse,
   DesignerComposeResponse,
   SttStatus,
+  NewsListResponse,
+  NewsListParams,
 } from "./types";
 
 const TOKEN_KEY = "obsidian-ai-hub:api-token";
@@ -814,6 +816,12 @@ export function renderCopilotProfile(): Promise<{ updated_files: string[] }> {
 }
 
 // Research Theme API
+
+export function listNews(params: NewsListParams = {}): Promise<NewsListResponse> {
+  return request<NewsListResponse>(
+    withQuery("/api/v1/news", params as Record<string, unknown>),
+  );
+}
 
 export function listResearchThemes(params: {
   status?: string;

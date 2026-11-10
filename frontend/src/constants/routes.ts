@@ -2,6 +2,7 @@ const AGENT_NEW_BASE = "/agents/new";
 
 export const ROUTES = {
   MEMORIES: "/memories",
+  NEWS: "/news",
   RESEARCH: "/research",
   AGENTS: "/agents",
   AGENT_HANDOFF: "/agents/handoff",

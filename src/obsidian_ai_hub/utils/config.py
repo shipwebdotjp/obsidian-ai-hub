@@ -68,6 +68,7 @@ _APP_ENV_VARS = [
     "HEALTHCARE_SQLITE_PATH",
     "HEALTHCARE_EXPORT_DIR",
     "HEALTHCARE_IMPORT_STAGING_DIR",
+    "POSTGRES_DB_URL",
     "CODING_ORCHESTRATOR_PROVIDER",
     "CODING_ORCHESTRATOR_MODEL",
     "CODING_OPENCODE_CLI_PATH",
@@ -147,6 +148,10 @@ else:
     ALLOW_EXTERNAL_IN_TEST = True
     _custom_cfg = os.getenv("OAIHUB_CONFIG_YML_PATH")
     CONFIG_YML_PATH = Path(_custom_cfg).expanduser() if _custom_cfg else (BASE_DIR / "config" / "config.yml")
+
+
+# Read-only DSN for the external NEWS database (ai_news_reader).
+POSTGRES_DB_URL = (os.getenv("POSTGRES_DB_URL") or "").strip()
 
 
 def ensure_external_allowed(context: str = ""):

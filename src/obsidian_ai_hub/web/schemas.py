@@ -2049,6 +2049,39 @@ class PersonSearchResponse(BaseModel):
     total: int
 
 
+# --- NEWS schemas ---
+
+
+class NewsSourceOption(BaseModel):
+    source_id: int
+    name: str
+
+
+class NewsArticle(BaseModel):
+    id: str
+    source_id: Optional[int] = None
+    source_name: Optional[str] = None
+    title: str
+    summary: Optional[str] = None
+    long_summary: Optional[str] = None
+    category: Optional[str] = None
+    tags: list[str] = Field(default_factory=list)
+    score: int = 0
+    url: Optional[str] = None
+    published_at: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class NewsListResponse(BaseModel):
+    items: list[NewsArticle]
+    total: int
+    limit: int
+    offset: int
+    sources: list[NewsSourceOption] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+
+
 # --- Task Agent schemas ---
 
 
