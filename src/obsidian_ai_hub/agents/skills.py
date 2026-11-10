@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -22,6 +23,7 @@ MAX_RESOURCE_CHARS = 20_000
 MAX_OUTPUT_CHARS = 20_000
 MAX_SCRIPT_ARGS = 20
 SCRIPT_TIMEOUT_SECONDS = 60
+PYTHON_SCRIPT_TIMEOUT_SECONDS = 180
 
 
 class SkillInfo:
@@ -215,6 +217,15 @@ def _truncate_text(text: str, limit: int = 20_000) -> Tuple[str, bool]:
     return text[:limit] + "\n…(truncated)", True
 
 
+def _resolve_uv_executable() -> Optional[str]:
+    """Resolve the uv executable from PATH.
+
+    Returns None when uv is unavailable, so Python skill scripts fail with a
+    structured result instead of being launched through another interpreter.
+    """
+    return shutil.which("uv")
+
+
 # --- Input Schemas ---
 
 
@@ -401,52 +412,74 @@ def _run_skill_script_impl(
             ensure_ascii=False,
         )
 
-    # Reject non-executable files
-    if not os.access(target, os.X_OK):
-        return json.dumps(
-            {
-                "success": False,
-                "exit_code": -1,
-                "stdout": "",
-                "stderr": f"Script '{relative_path}' is not executable.",
-                "truncated": False,
-                "timeout": False,
-            },
-            ensure_ascii=False,
-        )
+    # Python scripts always run through uv, which resolves PEP 723 metadata in
+    # an isolated environment. The executable bit and shebang are therefore not
+    # entry markers for .py files.
+    timeout_seconds = SCRIPT_TIMEOUT_SECONDS
+    if target.suffix == ".py":
+        uv_executable = _resolve_uv_executable()
+        if uv_executable is None:
+            return json.dumps(
+                {
+                    "success": False,
+                    "exit_code": -1,
+                    "stdout": "",
+                    "stderr": "uv executable not found in PATH; Python skill scripts require uv.",
+                    "truncated": False,
+                    "timeout": False,
+                },
+                ensure_ascii=False,
+            )
+        cmd = [uv_executable, "run", "--no-project", "--", str(target)] + args
+        timeout_seconds = PYTHON_SCRIPT_TIMEOUT_SECONDS
+    else:
+        # Reject non-executable files
+        if not os.access(target, os.X_OK):
+            return json.dumps(
+                {
+                    "success": False,
+                    "exit_code": -1,
+                    "stdout": "",
+                    "stderr": f"Script '{relative_path}' is not executable.",
+                    "truncated": False,
+                    "timeout": False,
+                },
+                ensure_ascii=False,
+            )
 
-    # Check for shebang
-    try:
-        with open(target, "rb") as f:
-            first_bytes = f.read(2)
-            if first_bytes != b"#!":
-                return json.dumps(
-                    {
-                        "success": False,
-                        "exit_code": -1,
-                        "stdout": "",
-                        "stderr": f"Script '{relative_path}' does not have a valid shebang (#!).",
-                        "truncated": False,
-                        "timeout": False,
-                    },
-                    ensure_ascii=False,
-                )
-    except Exception as exc:
-        return json.dumps(
-            {
-                "success": False,
-                "exit_code": -1,
-                "stdout": "",
-                "stderr": f"Failed to inspect script shebang: {exc}",
-                "truncated": False,
-                "timeout": False,
-            },
-            ensure_ascii=False,
-        )
+        # Check for shebang
+        try:
+            with open(target, "rb") as f:
+                first_bytes = f.read(2)
+                if first_bytes != b"#!":
+                    return json.dumps(
+                        {
+                            "success": False,
+                            "exit_code": -1,
+                            "stdout": "",
+                            "stderr": f"Script '{relative_path}' does not have a valid shebang (#!).",
+                            "truncated": False,
+                            "timeout": False,
+                        },
+                        ensure_ascii=False,
+                    )
+        except Exception as exc:
+            return json.dumps(
+                {
+                    "success": False,
+                    "exit_code": -1,
+                    "stdout": "",
+                    "stderr": f"Failed to inspect script shebang: {exc}",
+                    "truncated": False,
+                    "timeout": False,
+                },
+                ensure_ascii=False,
+            )
+
+        cmd = [str(target)] + args
 
     # Execute script without shell
     # cwd = skill directory, inherit process environment
-    cmd = [str(target)] + args
     try:
         proc = subprocess.run(
             cmd,
@@ -454,7 +487,7 @@ def _run_skill_script_impl(
             env=os.environ.copy(),
             capture_output=True,
             text=True,
-            timeout=SCRIPT_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
         )
         stdout_raw = proc.stdout or ""
         stderr_raw = proc.stderr or ""
@@ -511,7 +544,13 @@ def create_skill_tools(index: Optional[SkillIndex] = None) -> List[BaseTool]:
 
     @tool(args_schema=RunSkillScriptInput)
     def run_skill_script(name: str, relative_path: str, args: Optional[List[str]] = None) -> str:
-        """Run an executable shebang script under scripts/ for a skill directly."""
+        """Run a script under scripts/ for a skill.
+
+        Python (.py) scripts run through `uv run --no-project`, regardless of
+        executable bit or shebang; uv must be on PATH and resolves PEP 723
+        dependencies in an isolated environment. Other scripts must be
+        executable and start with a shebang, and run directly.
+        """
         actual_args = args if args is not None else []
         return _run_skill_script_impl(name, relative_path, actual_args, frozen_index)
 

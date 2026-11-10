@@ -467,8 +467,8 @@ permission request により turn が failed したことを受けて修正し�
 - **ファイル・スクリプト操作の安全性**:
   - `load_skill`: `SKILL.md` の本文を返す（上限20,000文字）。
   - `read_skill_resource`: Skill 配下の UTF-8 テキストリソースを返す（`SKILL.md` および `scripts/` は除外）。バイナリファイル、パストラバーサル（`..`）、絶対パス、シンボリックリンク脱出は拒否する。
-  - `run_skill_script`: `scripts/` 配下の実行可能かつ shebang（`#!`）を持つスクリプトのみを `subprocess`（shell=False）で直接実行する。`cwd` は Skill ディレクトリとし、引数は文字列配列のみ（最大20件）。`stdout` / `stderr` は各20,000文字で切り捨て、タイムアウト60秒を設けて構造化 JSON で結果を返す。
-- **直接実行境界 (Direct-exec trust boundary)**: スクリプト実行に HITL ゲートは適用しない。エージェント作成・編集時に利用者が `skills` を選択することが直接実行権限を与える意図とみなされる。
+  - `run_skill_script`: `scripts/` 配下のスクリプトを `subprocess`（shell=False）で直接実行する。`.py` は実行権限・shebang の有無にかかわらず常に `uv run --no-project` で起動し、PEP 723 メタデータがあれば uv がスクリプト専用の隔離環境で依存関係を解決する（`uv` が PATH に無い場合は子プロセスを起動せず失敗結果を返す）。`.py` 以外は実行権限と shebang（`#!`）の両方を必須とする。`cwd` は Skill ディレクトリとし、引数は文字列配列のみ（最大20件）。`stdout` / `stderr` は各20,000文字で切り捨て、`.py` は依存関係の初回解決を含めてタイムアウト180秒、`.py` 以外は60秒を設けて構造化 JSON で結果を返す。
+- **直接実行境界 (Direct-exec trust boundary)**: スクリプト実行に HITL ゲートは適用しない。エージェント作成・編集時に利用者が `skills` を選択することが直接実行権限を与える意図とみなされる。uv の依存関係取得・キャッシュ書込みや、スクリプト自身のネットワーク送信などの副作用も、この直接実行権限の範囲として扱う。
 
 ## コーディング CLI (OpenCode / Codex) 会話と外部 CLI セッションの自動切替・復旧方針
 

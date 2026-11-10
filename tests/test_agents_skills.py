@@ -2,8 +2,12 @@
 
 import json
 import os
+import shutil
 import stat
 
+import pytest
+
+from obsidian_ai_hub.agents import skills as skills_module
 from obsidian_ai_hub.agents.skills import (
     SkillInfo,
     SkillIndex,
@@ -246,6 +250,88 @@ def test_run_skill_script_execution_argv_cwd_exit_code_timeout_and_limits(tmp_pa
     res_trav = json.loads(res_trav_raw)
     assert res_trav["success"] is False
     assert "Path traversal" in res_trav["stderr"] or "escapes" in res_trav["stderr"]
+
+
+def test_run_skill_script_python_runs_via_uv_with_argv_and_cwd(tmp_path):
+    if shutil.which("uv") is None:
+        pytest.skip("uv is required to verify Python skill script execution")
+
+    skill_dir = tmp_path / "python_skill"
+    skill_dir.mkdir()
+    scripts_dir = skill_dir / "scripts"
+    scripts_dir.mkdir()
+
+    # Plain Python without executable bit or shebang.
+    plain_py = scripts_dir / "plain.py"
+    plain_py.write_text(
+        "import os, sys\n"
+        "print('cwd:', os.getcwd())\n"
+        "print('args:', ','.join(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+
+    # PEP 723 metadata: uv resolves the interpreter in an isolated environment.
+    pep723_py = scripts_dir / "pep723.py"
+    pep723_py.write_text(
+        "# /// script\n"
+        "# requires-python = \">=3.9\"\n"
+        "# ///\n"
+        "import os, sys\n"
+        "print('cwd:', os.getcwd())\n"
+        "print('args:', ','.join(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+
+    index = SkillIndex({
+        "python_skill": SkillInfo(
+            "python_skill", "Python Skill", skill_dir, skill_dir / "SKILL.md"
+        )
+    })
+
+    for script_name in ("plain.py", "pep723.py"):
+        res = json.loads(
+            _run_skill_script_impl(
+                "python_skill",
+                script_name,
+                ["hello", "--with=requests", "world"],
+                index,
+            )
+        )
+        assert res["success"] is True, res
+        assert res["exit_code"] == 0
+        assert f"cwd: {skill_dir}" in res["stdout"]
+        assert "args: hello,--with=requests,world" in res["stdout"]
+
+
+def test_run_skill_script_python_without_uv_fails_without_spawning(tmp_path, monkeypatch):
+    skill_dir = tmp_path / "python_skill_no_uv"
+    skill_dir.mkdir()
+    scripts_dir = skill_dir / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "plain.py").write_text("print('should not run')\n", encoding="utf-8")
+
+    index = SkillIndex({
+        "python_skill_no_uv": SkillInfo(
+            "python_skill_no_uv",
+            "Python Skill",
+            skill_dir,
+            skill_dir / "SKILL.md",
+        )
+    })
+
+    def _unexpected_run(*args, **kwargs):
+        raise AssertionError("subprocess must not run when uv is unavailable")
+
+    monkeypatch.setattr(skills_module, "_resolve_uv_executable", lambda: None)
+    monkeypatch.setattr(skills_module.subprocess, "run", _unexpected_run)
+
+    res = json.loads(
+        _run_skill_script_impl("python_skill_no_uv", "plain.py", [], index)
+    )
+    assert res["success"] is False
+    assert res["exit_code"] == -1
+    assert "uv" in res["stderr"]
+    assert res["stdout"] == ""
 
 
 def test_registry_resolution_and_runtime_prompt_catalog(tmp_path, monkeypatch):
