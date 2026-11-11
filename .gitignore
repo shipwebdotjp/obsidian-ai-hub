@@ -17,7 +17,7 @@ doc/
 .claude/
 .cptr
 .omo/
-
+logs/
 *.tsbuildinfo
 
 # Test artifacts
