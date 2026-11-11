@@ -287,3 +287,15 @@ def run_hitl_worker_cli() -> int:
     """CLI entrypoint for python -m obsidian_ai_hub --hitl-worker."""
     worker = HitlWorker()
     return worker.run_loop()
+
+
+def main() -> int:
+    """Dedicated resident-worker entrypoint used by ``__main__``.
+
+    Registers the lazy handler set and then runs the worker loop unchanged
+    (5s polling, SQLite lease, heartbeat).
+    """
+    from obsidian_ai_hub.hitl.composition import register_hitl_handlers
+
+    register_hitl_handlers()
+    return run_hitl_worker_cli()

@@ -1,6 +1,6 @@
 """HITL resume handler for ``workflow.hitl_wait`` capability nodes.
 
-Registered in the composition root (``main.register_hitl_handlers``). The
+Registered in the composition root (``hitl.composition.register_hitl_handlers``). The
 answer is stored as a ``hitl_answer_received`` workflow event keyed by
 ``activation_id`` and the run is requeued; the engine resumes the same
 activation and marks the node succeeded.

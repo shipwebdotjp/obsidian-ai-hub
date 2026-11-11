@@ -11,7 +11,6 @@ from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from obsidian_ai_hub.agents import registry
 from obsidian_ai_hub.database import get_db_connection
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -477,7 +476,12 @@ def list_available_coding_tools() -> List[Dict[str, Any]]:
     ``agent_delegate`` is excluded because it needs a parent agent run
     (``agent_id``) that the coding Coordinator does not have; exposing it would
     offer a tool that can only fail.
+
+    The registry import stays local so importing this store (e.g. from a HITL
+    handler module) does not chain-load Vault search / embedding dependencies.
     """
+    from obsidian_ai_hub.agents import registry
+
     return [
         t
         for t in registry.list_available_tools()

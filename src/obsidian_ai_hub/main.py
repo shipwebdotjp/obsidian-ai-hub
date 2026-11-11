@@ -34,37 +34,15 @@ logging.basicConfig(
 
 
 def register_hitl_handlers():
-    """Register all HITL feature handlers. Done here at the application
-    composition root to avoid core-to-domain imports in the HITL package.
+    """Register all HITL feature handlers.
+
+    Compatibility forwarder for callers of ``obsidian_ai_hub.main``; the
+    composition root itself lives in ``obsidian_ai_hub.hitl.composition`` and
+    registers lazy wrappers so no feature module is imported here.
     """
-    from obsidian_ai_hub.hitl.dispatcher import register_handler
-    from obsidian_ai_hub.research.runner import run_approved_suggestion
-    from obsidian_ai_hub.memory.maintenance import run_approved_maintenance
-    from obsidian_ai_hub.memory.interview import apply_interview_answers
-    from obsidian_ai_hub.calendar.hitl import add_approved_calendar_event
-    from obsidian_ai_hub.coach.weekly_checkin import apply_weekly_checkin
-    from obsidian_ai_hub.reminders.hitl import add_approved_reminder
-    from obsidian_ai_hub.agents.ask_user_handler import handle_agent_ask_user, handle_coding_ask_user
-    from obsidian_ai_hub.summary.person_candidates_handler import apply_person_candidates_handler
-    from obsidian_ai_hub.tasks.hitl import resolve_task_target
-    from obsidian_ai_hub.workflow.hitl import resolve_workflow_hitl
-    from obsidian_ai_hub.system_maintenance.proposals import (
-        run_approved_system_maintenance,
-    )
-    register_handler("research.run_approved_suggestion", run_approved_suggestion)
-    register_handler("memory.apply_maintenance_proposals", run_approved_maintenance)
-    register_handler("memory.apply_interview_answers", apply_interview_answers)
-    register_handler("coach.apply_weekly_checkin", apply_weekly_checkin)
-    register_handler("calendar.add_approved_event", add_approved_calendar_event)
-    register_handler("reminders.add_approved_reminder", add_approved_reminder)
-    register_handler("agents.ask_user", handle_agent_ask_user)
-    register_handler("coding.ask_user", handle_coding_ask_user)
-    register_handler("summary.apply_person_candidates", apply_person_candidates_handler)
-    register_handler("tasks.resolve_target", resolve_task_target)
-    register_handler("workflow.hitl_wait", resolve_workflow_hitl)
-    register_handler(
-        "system_maintenance.create_coding_tasks", run_approved_system_maintenance
-    )
+    from obsidian_ai_hub.hitl.composition import register_hitl_handlers as _register
+
+    _register()
 
 
 def main():

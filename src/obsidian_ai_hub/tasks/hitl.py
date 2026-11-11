@@ -1,6 +1,6 @@
 """HITL resume handler for Task target-resolution questions.
 
-Registered in the composition root (``main.register_hitl_handlers``).
+Registered in the composition root (``hitl.composition.register_hitl_handlers``).
 A valid answer is persisted as a ``target_resolution_selected`` event
 (human selections carry no confidence) and the task re-queues for
 replanning with the selection as forced input.
