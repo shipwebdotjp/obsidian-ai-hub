@@ -299,6 +299,42 @@ embedding:
 - 埋め込みに失敗した場合、検索は語句検索へ縮退します。長期記憶の書込みは失敗として扱い、
   正本を変更しません（黙って別モデルで埋め込むことはありません）。
 
+### OpenAI 互換 API（同じ Mac 上の他ツール向け）
+
+同じ Mac 上で動く別のツールからも、OpenAI 互換の API でこのサービスを使えます。サービスは
+ループバックでのみ待ち受け、認証はありません。
+
+```bash
+curl -s http://127.0.0.1:8770/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "cl-nagoya/ruri-v3-310m", "input": ["テキスト1", "テキスト2"]}'
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8770/v1", api_key="not-used")
+vectors = [item.embedding for item in client.embeddings.create(
+    model="cl-nagoya/ruri-v3-310m", input=["テキスト1"],
+).data]
+```
+
+- エンドポイントは `POST /v1/embeddings` と `GET /v1/models` です。返すベクトルは **L2 正規化済み**
+  （長さ 1）です。
+- **タスク接頭辞（`query_prefix` / `document_prefix`）は適用しません。** 呼び出し側が自分の
+  ベクトルストアに合わせて付けてください。自分のストア内で一貫していれば、こちらの設定値と
+  一致している必要はありません。
+- `model` に何を指定しても、実際に使ったモデル名（`embedding.model`）で埋め込み、レスポンスの
+  `model` にはその実名を返します。ストアに書き込むときにこの値を記録しておけば、後で
+  `embedding.model` を変更したときにベクトル空間のずれを検出できます。モデルを変えた場合、
+  外部ストア側の再構築は呼び出し側の責務です。
+- 次元の切り詰め（`dimensions`）とトークン ID 配列の入力には対応しません。指定すると 400 を
+  返します（黙って別のものを返さないため）。`encoding_format` は `float`（既定）と `base64` に
+  対応します。
+- `usage` は文字数からの概算です。課金や厳密な計測には使えません。
+- モデルは初回リクエスト時に読み込まれます。`idle_unload_seconds` を超えて未使用だった場合、
+  最初の 1 回は読み込みに 1〜2 秒かかります。
+
 ## プロンプトの上書き
 
 同梱のプロンプトは直接編集せず、コピー先を `llm.<name>.prompt_path` に向けます。

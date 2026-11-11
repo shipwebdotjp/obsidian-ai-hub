@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import struct
 import time
 
 import pytest
@@ -12,13 +14,14 @@ from obsidian_ai_hub.utils import config
 
 
 class FakeModel:
-    def __init__(self, dimension: int = 3):
+    def __init__(self, dimension: int = 3, vector: list[float] | None = None):
         self.dimension = dimension
+        self.vector = vector or [1.0, 0.0, 0.0]
         self.calls: list[list[str]] = []
 
     def encode(self, texts: list[str]) -> list[list[float]]:
         self.calls.append(list(texts))
-        return [[1.0, 0.0, 0.0] for _ in texts]
+        return [list(self.vector) for _ in texts]
 
 
 @pytest.fixture
@@ -136,3 +139,115 @@ def test_zero_idle_seconds_disables_unload(monkeypatch):
     holder._last_used = 0.0
     assert holder.unload_if_idle(0) is False
     assert holder.loaded is True
+
+
+# --- OpenAI-compatible surface ---------------------------------------------
+
+
+def test_openai_embeddings_returns_openai_shape():
+    model = FakeModel()
+    with TestClient(server.create_app(model)) as client:
+        response = client.post(
+            "/v1/embeddings", json={"model": "", "input": ["a", "b"]}
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "list"
+    assert body["model"] == config.EMBEDDING_MODEL
+    assert [item["object"] for item in body["data"]] == ["embedding", "embedding"]
+    assert [item["index"] for item in body["data"]] == [0, 1]
+    assert body["usage"]["prompt_tokens"] > 0
+    assert body["usage"]["total_tokens"] == body["usage"]["prompt_tokens"]
+    assert model.calls == [["a", "b"]]
+
+
+def test_openai_embeddings_accepts_a_single_string():
+    model = FakeModel()
+    with TestClient(server.create_app(model)) as client:
+        response = client.post("/v1/embeddings", json={"input": "hello"})
+
+    assert response.status_code == 200
+    assert len(response.json()["data"]) == 1
+    assert model.calls == [["hello"]]
+
+
+def test_openai_embeddings_normalizes_vectors():
+    model = FakeModel(vector=[3.0, 4.0, 0.0])
+    with TestClient(server.create_app(model)) as client:
+        response = client.post("/v1/embeddings", json={"input": ["a"]})
+
+    assert response.json()["data"][0]["embedding"] == pytest.approx([0.6, 0.8, 0.0])
+
+
+def test_embed_keeps_raw_vectors():
+    # The internal contract stays unnormalized; HttpEmbedder normalizes.
+    model = FakeModel(vector=[3.0, 4.0, 0.0])
+    with TestClient(server.create_app(model)) as client:
+        response = client.post(
+            "/embed", json={"model": config.EMBEDDING_MODEL, "input": ["a"]}
+        )
+
+    assert response.json()["embeddings"] == [[3.0, 4.0, 0.0]]
+
+
+def test_openai_embeddings_does_not_apply_task_prefixes(monkeypatch):
+    monkeypatch.setattr(config, "EMBEDDING_QUERY_PREFIX", "クエリ: ")
+    monkeypatch.setattr(config, "EMBEDDING_DOCUMENT_PREFIX", "文章: ")
+    model = FakeModel()
+    with TestClient(server.create_app(model)) as client:
+        client.post("/v1/embeddings", json={"input": ["hello"]})
+
+    assert model.calls == [["hello"]]
+
+
+def test_openai_embeddings_ignores_the_requested_model_name():
+    model = FakeModel()
+    with TestClient(server.create_app(model)) as client:
+        response = client.post(
+            "/v1/embeddings",
+            json={"model": "text-embedding-3-small", "input": ["a"]},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["model"] == config.EMBEDDING_MODEL
+
+
+def test_openai_embeddings_supports_base64_encoding():
+    model = FakeModel(vector=[3.0, 4.0, 0.0])
+    with TestClient(server.create_app(model)) as client:
+        response = client.post(
+            "/v1/embeddings", json={"input": ["a"], "encoding_format": "base64"}
+        )
+
+    encoded = response.json()["data"][0]["embedding"]
+    values = struct.unpack("<3f", base64.b64decode(encoded))
+    assert list(values) == pytest.approx([0.6, 0.8, 0.0])
+
+
+def test_openai_embeddings_rejects_dimensions():
+    model = FakeModel()
+    with TestClient(server.create_app(model)) as client:
+        response = client.post("/v1/embeddings", json={"input": ["a"], "dimensions": 3})
+
+    assert response.status_code == 400
+    assert model.calls == []
+
+
+def test_openai_embeddings_rejects_empty_input():
+    model = FakeModel()
+    with TestClient(server.create_app(model)) as client:
+        response = client.post("/v1/embeddings", json={"input": []})
+
+    assert response.status_code == 400
+    assert model.calls == []
+
+
+def test_openai_models_lists_the_configured_model():
+    model = FakeModel()
+    with TestClient(server.create_app(model)) as client:
+        response = client.get("/v1/models")
+
+    body = response.json()
+    assert body["object"] == "list"
+    assert [item["id"] for item in body["data"]] == [config.EMBEDDING_MODEL]

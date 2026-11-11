@@ -72,7 +72,12 @@ def validated_base_url(raw: str) -> str:
     return value.rstrip("/")
 
 
-def _unit_vector(values: list[float]) -> list[float]:
+def unit_vector(values: list[float]) -> list[float]:
+    """Return *values* scaled to unit length.
+
+    Shared with the embedding service, whose OpenAI-compatible surface returns
+    normalized vectors.
+    """
     norm = math.sqrt(sum(value * value for value in values))
     if norm == 0:
         raise EmbeddingError("embedding provider returned a zero vector")
@@ -168,5 +173,5 @@ class HttpEmbedder:
                     "embedding dimension mismatch: "
                     f"expected {self.embedding_dim}, got {len(values)}"
                 )
-            vectors.append(_unit_vector(values))
+            vectors.append(unit_vector(values))
         return vectors
