@@ -31,6 +31,22 @@ make build-web
 `make build-web` は `frontend/` で `npm ci && npm run build` を実行し、`frontend/dist` を生成します。
 Web UI を表示するにはこのビルドが必要です（未ビルドの場合、`http://127.0.0.1:8765` はセットアップ手順を返します）。
 
+### 埋め込みモデルサービス
+
+Vault 検索と長期記憶の意味検索は、専用のローカルサービス（`obsidian_ai_hub.embedding_server`）が
+計算した埋め込みを使います。モデルは Web サーバーとは別プロセスで動くため、Web の常駐メモリが
+モデル分だけ増えることはありません。初回はモデルを取得してサービスを登録します。
+
+```bash
+uv run hf download cl-nagoya/ruri-v3-310m
+make install-embedding
+make restart-embedding
+```
+
+モデル名・エンドポイント・デバイスは `config/config.yml` の `embedding` で変更できます
+（[設定](../settings/configuration.md#埋め込みモデル)）。`make restart` を実行すると、Web と
+一緒にこのサービスも再起動されます。
+
 ## 3. 設定ファイルを作る
 
 設定は「秘密情報」と「公開設定」に分かれています。
@@ -51,7 +67,7 @@ cp .env.example .env
 
 - `OBSIDIAN_AI_HUB_API_TOKEN` — Web UI / API の Bearer トークン。**空だとサーバーは起動できません。**
 - Vault のパス — `.env` ではなく `config/config.yml` の `vaults`（`main` / `blog` / `ai`）に絶対パスを記載します。詳細は [設定の構成](../settings/configuration.md)。
-- `LOCAL_MODEL_DIR` — ローカル埋め込みモデルのダウンロードキャッシュ。
+- `LOCAL_MODEL_DIR` — ローカル LLM モデルファイル（GGUF など）の配置ディレクトリ。
 - `AI_LOG_PATH` — AI ログの出力先。
 - LLM / 外部サービスを使う場合: `OPENAI_API_KEY`、`GEMINI_API_KEY`、`TAVILY_API_KEY`、`OPENCODE_API_KEY`、`OPEN_WEB_UI_API_KEY` など。
 - LINE 連携を使う場合: `LINE_MESSAGING_TOKEN`、`LINE_CHANNEL_SECRET`、`LINE_ALLOWED_USER_IDS`、`LINE_TARGET_ID`。
@@ -66,7 +82,8 @@ cp .env.example .env
 - `backup.sync_folders` — `--backup` の rsync 対象（source / destination）。
 - `llm.<name>` — 用途ごとの LLM プロバイダ・モデル・プロンプト上書き。
 - `research` — リサーチの既定出力スタイル・文脈収集・ディープリサーチ設定。
-- `vault_index` — Vault 検索インデックスの保存先と埋め込みモデル。
+- `vault_index` — Vault 検索インデックスの保存先。
+- `embedding` — Vault 検索と長期記憶の Retrieval 検索が共有する埋め込みモデル（Ollama）。
 - `coding` — コーディングのオーケストレーターと OpenCode ACP 設定。
 - `healthcare` — Apple Health の取り込み設定。
 - `youtube` — 文字起こし言語や Whisper モデル。

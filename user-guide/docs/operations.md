@@ -12,11 +12,22 @@ Web サーバーは job_runner・hitl-worker と同様に LaunchAgent で常駐�
 
 ```bash
 make start / make stop    # job_runner
-make restart              # job_runner + Web サーバー + hitl-worker を再起動
+make restart              # job_runner + Web サーバー + hitl-worker + 埋め込みサービスを再起動
 make restart-web          # Web サーバーのみ再起動（コード変更時）
 make status-web           # Web サーバーの状態
 make logs-web / make errorlogs-web
 make reload-web           # plist 再読み込み（設定変更時）
+```
+
+Vault 検索と長期記憶の意味検索に使う埋め込みモデルは、Web サーバーとは別の
+ローカルサービス（`obsidian_ai_hub.embedding_server`）が保持します。`make install-all` と
+`make restart` に含まれ、`127.0.0.1:8770` でのみ待ち受けます（[埋め込みモデル](settings/configuration.md#埋め込みモデル)）。
+
+```bash
+make install-embedding    # 初回のみ（LaunchAgent 登録）
+make restart-embedding    # モデル・設定変更時
+make status-embedding     # 状態
+make logs-embedding / make errorlogs-embedding
 ```
 
 メッセージの読み上げで **ローカルの MLX エンジン（`tts.provider: mlx_audio`）** を

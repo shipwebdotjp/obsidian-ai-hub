@@ -77,10 +77,11 @@ Web 起動時に Registry を検証する。不正な設定は Web 起動を失�
 
 ## 索引と同期
 
-Vault ごとに Markdown の意味・キーワード・ハイブリッド検索索引を独立して保持する。共通の埋め込みモデル設定と索引基準ディレクトリを使い、保存先は `<storage_dir>/<vault_id>/` から導出する。
+Vault ごとに Markdown の意味・キーワード・ハイブリッド検索索引を独立して保持する。共通の埋め込みモデル設定（`embedding`、専用のローカル埋め込みサービスで計算）と索引基準ディレクトリを使い、保存先は `<storage_dir>/<vault_id>/` から導出する。
 
 - `--sync-vault` は対象未指定なら全 Vault を ID 順に同期する。`--vault <id>` は個別同期に使う。
 - `--rebuild-vault` も同じ対象指定を持つ。
+- 同じ Vault の索引更新はプロセス間で排他する（Vault ごとの flock）。競合した sync はその Vault をスキップし、競合した rebuild は索引に触れず失敗する。別 Vault 同士は並行できる。
 - 全 Vault 処理は、一 Vault の失敗後も残りを試み、失敗 ID を報告して最後に非ゼロ終了する。
 - AI 書込み直後は `{vault_id, relative_path}` を返し、同じ会話では直接読取りできる。意味検索への反映は毎時同期または手動同期まで待つ。
 - Vault ID の `path` を変更した場合、その ID の既存索引は無効化する。`--rebuild-vault --vault <id>` が成功するまで検索に使わない。

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from obsidian_ai_hub.utils import config
+from obsidian_ai_hub.utils.http_embedding import EmbeddingError, HttpEmbedder
 
 logger = logging.getLogger(__name__)
 
@@ -10,26 +11,29 @@ _embedder = None
 
 
 def get_embedder():
-    """Return a cached SBERT embedder or ``None`` if unavailable.
+    """Return a cached embedder or ``None`` when it is not configured.
 
     The embedder is created lazily on first call so that importing this module
-    never triggers model downloads or heavy torch / transformers imports.
+    never triggers network access. Construction only validates configuration;
+    provider failures (service down, model missing) surface when text is
+    embedded, so callers can decide between degrading and failing.
     """
     global _embedder
     if _embedder is not None:
         return _embedder
     try:
-        from obsidian_ai_hub.utils.simple_sbert_embeddings import SimpleSbertEmbeddings
-
-        _embedder = SimpleSbertEmbeddings(
-            model_name=config.VAULT_INDEX_EMBEDDER_MODEL,
-            allow_network_fallback=config.VAULT_INDEX_ALLOW_NETWORK_FALLBACK,
+        _embedder = HttpEmbedder(
+            base_url=config.EMBEDDING_BASE_URL,
+            model_name=config.EMBEDDING_MODEL,
+            embedding_dim=config.EMBEDDING_DIMENSION,
+            query_prefix=config.EMBEDDING_QUERY_PREFIX,
+            document_prefix=config.EMBEDDING_DOCUMENT_PREFIX,
+            batch_size=config.EMBEDDING_BATCH_SIZE,
+            timeout=config.EMBEDDING_TIMEOUT_SECONDS,
         )
         return _embedder
-    except Exception as e:
-        logger.warning(
-            f"SBERT Embeddings are not available: {e}. Vector search is disabled."
-        )
+    except EmbeddingError as e:
+        logger.warning(f"Embeddings are not available: {e}. Vector search is disabled.")
         return None
 
 

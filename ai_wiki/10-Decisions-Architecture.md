@@ -204,7 +204,7 @@ permission request により turn が failed したことを受けて修正し�
 ### 構造
 
 - `obsidian_ai_hub.database` — SQLite接続、テスト環境の本番DBガード、v1–v8 マイグレーション、スキーマ所有者。
-- `obsidian_ai_hub.utils.embeddings` — 遅延初期化されるSBERT埋め込みと `cosine_similarity`。研究ドメインからも直接利用される。
+- `obsidian_ai_hub.utils.embeddings` — 遅延初期化される埋め込み取得（ローカル Ollama の `OllamaEmbedder`）と `cosine_similarity`。研究ドメインからも直接利用される。
 - `obsidian_ai_hub.memory` パッケージ:
   - `models` — カラム定数、ID/時刻生成、安定性検証、シリアライザ、マージヘルパ、EDITABLE_FIELDS。
   - `store` — memories / events のCRUD、`log_memory_event`、`_prune_dedup_suggestions`。
@@ -944,7 +944,7 @@ Web UI 画面を開いていない状態でも、人間の判断を必要とす�
 ### Consequences
 
 - エージェントはクエリ無関連の記憶を見なくなる（`always` 明示分を除く）。既存の `memory_search` 応答形式は維持するが、関連性判定はベクトル＋しきい値へ変わる（索引不可時は従来の語句一致）。
-- 埋め込みモデルは Vault 設定（`vault_index.embedder_model`）を流用し、モデル名を指紋として記録する。モデル変更後は `--rebuild-retrieval-index` が必要で、それまでの旧ベクトルは検索から除外される。
+- 埋め込みモデルは Vault 検索と共通の設定（`config.yml` の `embedding.model`）を使い、モデル名を指紋として記録する。モデル変更後は `--rebuild-retrieval-index` が必要で、それまでの旧ベクトルは検索から除外される。
 - `chromadb` を直接依存に追加した（従来は `md-hybrid-search` 経由の推移依存のみ）。
 
 ### 操作シナリオ契約（メモリ削除）
@@ -987,3 +987,64 @@ Web UI 画面を開いていない状態でも、人間の判断を必要とす�
 
 - 旧 `VAULT_PATH` を `main` Vault として自動フォールバックする互換レイヤーを設ける: 構成の不透明化や重複定義の温床となるため不採用。
 - UI から動的に Vault の追加・削除・権限編集を行う: セキュリティ境界と設定の永続性を複雑化させるため v1 では非採用とし、`config.yml` の静的定義に絞る。
+
+## 埋め込み生成をローカル専用サービスへ外部化（Web 常駐メモリ削減）
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-11-11 |
+| カテゴリ | アーキテクチャ・依存関係・検索基盤 |
+| 決定内容 | Vault 検索と Retrieval 検索（長期記憶）の埋め込み計算を、Web プロセス内の sentence-transformers から、専用プロセスのローカル埋め込みサービス（`obsidian_ai_hub.embedding_server`、`POST /embed`）へ移す。モデルは `config.yml` の `embedding`（既定 `cl-nagoya/ruri-v3-310m`、768 次元、mean pooling）を両インデックスで共有し、モデル名を指紋として記録する。埋め込み失敗時は語句検索へ縮退し、長期記憶の書込みは失敗として正本を変更しない。 |
+
+### 背景
+
+Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.78 GB に達し、そのうち約 1.04 GB が `IOAccelerator (graphics)`、すなわち MPS 上に読み込まれた SBERT 埋め込みモデルだった。RSS は 187 MB しかなく、実体はモデルの GPU 常駐分である。CLI バッチ（`--sync-vault` 等）も同じモデルをプロセスごとに読み込んでおり、常駐メモリと起動時間の両方を圧迫していた。
+
+### 決定
+
+- **外部化**: 埋め込みはループバックの専用サービスを HTTP で呼ぶ。Web プロセスと CLI は torch / transformers を import せず、モデルも保持しない。サービスは LaunchAgent（`make install-embedding` / `make restart-embedding`）として Web と独立に常駐する。
+- **クライアント**: `obsidian_ai_hub.utils.http_embedding.HttpEmbedder` に HTTP・バッチ・接頭辞・正規化・エラー型を集約する。接続先はループバック以外への平文 HTTP を拒否する。
+- **サービス**: モデル・次元・デバイスは `config.yml` の `embedding` を単一の情報源とし、`base_url` のホスト/ポートでのみ待ち受ける（ループバック以外は拒否）。次元不一致・利用不可デバイス・モデル未取得は起動失敗とし、自動ダウンロードや CPU への自動切替はしない。
+- **共有モデルと指紋**: Vault 索引と Retrieval 索引は同じ `embedding.model` を使い、モデル名を索引の指紋として保存する。変更後は `--rebuild-vault` と `--rebuild-retrieval-index` が必要で、旧モデルのベクトルは検索に使わない（`ConfigMismatchError` / カタログ照合で除外）。
+- **正規化**: クライアント側で L2 正規化する。Vault 索引は L2 距離で順位付けするため、正規化ベクトルは cosine 順位と一致する。Retrieval 索引は cosine 空間で `1 - distance` を類似度しきい値と比較するため、正規化によって両索引が同じ尺度になる。
+- **失敗時の扱い**: 黙って別モデルへフォールバックしない。検索は語句検索へ縮退するが、長期記憶の書込みは `RetrievalSyncError` で中止し、正本を変更しない。
+- **接頭辞**: ruri 系が期待する `クエリ: ` / `文章: ` を設定値として持つ。接頭辞を変えると検索結果が変わるため、変更はモデル変更と同じ再構築を伴う。
+- **依存**: `sentence-transformers` を依存から外し、`transformers` をサービスの推論用に残す。Whisper（音声入力）は別系統のため現状維持とし、`main.py` は `obsidian_inbox_merge` を必要時のみ import する。
+
+### 結果
+
+- Web プロセスの実測 footprint は 1,777 MB から 150 MB に減り、起動も約 5 秒で ready になった（torch / whisper / transformers を import しないことをブロッカー付きで検証）。
+- サービスはモデル常駐分（数百 MB）を別プロセスで保持するが、Web の再起動・リクエスト処理とは独立している。
+- モデル変更や接頭辞変更のたびに全インデックスの再構築（Vault 全件 + 長期記憶）が必要になる。
+
+### 代替案
+
+- **Web プロセス内で sentence-transformers を維持**: 変更は最小だが、常駐メモリ 1 GB 超と CLI ごとの重複読み込みが残るため不採用。
+- **Ollama の `kun432/cl-nagoya-ruri-large:337m` を使う**: 実装は最も簡単でメモリ削減も達成したが、Ollama のベクトルが HF の mean/CLS pooling のどちらとも一致せず（cos 約 0.8）、実ノート 40 件の簡易評価で top-1 が 23/40（旧モデル 38/40、HF mean pooling 31/40）まで低下した。Ollama レジストリに ruri-v3 系（ModernBERT）の GGUF がなく品質を戻せないため、専用サービス方式に切り替えた。
+- **リモートの埋め込み API**: Vault 本文を外部へ送る恒常的な経路になるため不採用（設定してもループバック以外の平文 HTTP は拒否する）。
+
+## Vault 索引更新のプロセス間排他
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-11-11 |
+| カテゴリ | アーキテクチャ・運用・検索基盤 |
+| 決定内容 | Vault ごとの index.lock に対する非ブロッキング flock で、同一 Vault の sync と rebuild の並行更新を防ぐ。競合した sync はその Vault をスキップして成功扱いにし、競合した rebuild は索引に触れず失敗して最終的に非ゼロ終了する。別 Vault は従来どおり並行できる。検索の待機・排他は対象外とする。 |
+
+### 背景
+
+`--rebuild-vault` は全 Vault で 70 分程度かかる。その間も `make_embeddings` ジョブが毎時 `--sync-vault` を起動するため、同じ Vault の SQLite / Chroma / identity sidecar を 2 プロセスが同時に書き、索引を壊す・片方の結果を失う危険があった。更新は「読み取り専用の検索」と違い、プロセスをまたいだ排他が必須になる。
+
+### 決定
+
+- **単位**: Vault ID ごとの lock ファイル（`<base>/<vault_id>/index.lock`）。索引と同じディレクトリに置き、Vault 間は共有しない。
+- **方式**: `flock(LOCK_EX | LOCK_NB)`。待たせず、競合は呼び出し側が「スキップ」か「失敗」に翻訳する。FD は `finally` で閉じ、異常終了時も OS が解放するため stale lock が残らない。
+- **範囲**: 索引の構築から `sync()` / `rebuild()`、SQLite / Chroma 更新、identity sidecar 更新までを lock 内に含める。検索はロックしない（読み取りは現行どおり）。
+- **挙動**: sync の競合は info ログを残して `skipped` に記録し、`sync_vaults()` の戻り値へ追加する。rebuild の競合はその Vault の失敗として記録し、既存契約どおり最後に非ゼロ終了する。sync-sync / rebuild-rebuild の重複にも同じ規則を適用する。
+- **設定**: CLI フラグや設定キーは増やさない。ロックは常に有効。
+
+### 結果
+
+- 定期同期が再構築中の索引を壊さない。再構築中の同期は次回（1 時間後）に吸収される。
+- 競合した rebuild は「何もせず失敗」するため、運用者は実行中ジョブを確認して再実行する。
+- flock はローカルファイルシステム前提。索引をネットワークファイルシステムへ置く構成は対象外。

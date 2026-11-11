@@ -169,12 +169,29 @@ vault_index:
   collection_name: documents
   sqlite_path: /path/to/your/obsidian-ai-hub/vault-index/search.sqlite
   chroma_path: /path/to/your/obsidian-ai-hub/vault-index/chroma
-  embedder_model: cl-nagoya/ruri-v3-310m
-  allow_network_fallback: true
+
+# Shared text embeddings for the Vault and retrieval indexes. Vectors come from
+# a local embedding service (obsidian_ai_hub.embedding_server) that runs the
+# same model in its own process, so the Web server keeps no model weights.
+# Download the model first, for example:
+#   uv run hf download cl-nagoya/ruri-v3-310m
+# A model change requires --rebuild-vault and --rebuild-retrieval-index.
+embedding:
+  base_url: http://127.0.0.1:8770   # サービスはこのホスト/ポートで待ち受ける
+  model: cl-nagoya/ruri-v3-310m
+  dimension: 768
+  batch_size: 16
+  timeout_seconds: 120
+  server_device: mps                # mps | cuda | cpu
+  server_batch_size: 16
+  local_files_only: true            # ネットワークからの自動ダウンロードをしない
+  # ruri models expect task prefixes; set both to "" for models without them.
+  query_prefix: "クエリ: "
+  document_prefix: "文章: "
 
 # Generic retrieval index for long-term memory agent injection and
 # memory_search. The embedding model is shared with vault_index
-# (embedder_model above); its name is stored as the model fingerprint.
+# (embedding.model above); its name is stored as the model fingerprint.
 # Rebuild with --rebuild-retrieval-index after first install or a model change.
 retrieval:
   collection_name: retrieval_documents

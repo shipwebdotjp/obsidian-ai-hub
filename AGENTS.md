@@ -89,7 +89,7 @@
 - 複数回失敗したテスト操作や、コーディングミスで、回避策や対策が明らかなものについては、以降同じ轍を踏まないよう、AGENTS.mdの「## コーディングおよびテスト実行時注意事項」セクションに記載すること。
 
 ## Check the operation
-- Please perform operational checks using the actual database; it is acceptable if side effects occur. After modifying the code, restart the LaunchAgent services with `make restart` (job_runner + Web サーバー + hitl-worker). 初回のみ `make install-all` で LaunchAgent を登録しておくこと。
+- Please perform operational checks using the actual database; it is acceptable if side effects occur. After modifying the code, restart the LaunchAgent services with `make restart` (job_runner + Web サーバー + hitl-worker + 埋め込みサービス). 初回のみ `make install-all` で LaunchAgent を登録しておくこと。
 - `make serve` / `make serve-restart` はフォアグラウンドの開発用サーバーで、人間の端末専用。エージェントのシェルからはプロセスが残らないため使わない。Web サーバーだけを再起動する場合は `make restart-web`、状態確認は `make status-web` のみ使う。
 - `make logs-web` / `make errorlogs-web`（および `logs` / `errorlogs`）は `tail -f` のためエージェントのシェルからは使わない。ログは次で読む（巨大行対策に `cut -c1-500` を併用可）。
   ```bash

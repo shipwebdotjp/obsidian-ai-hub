@@ -11,37 +11,10 @@ from pathlib import Path
 from md_hybrid_search import ConfigMismatchError, DirectorySource, SearchIndex
 
 from obsidian_ai_hub.utils import config
-from obsidian_ai_hub.utils.simple_sbert_embeddings import SimpleSbertEmbeddings
+from obsidian_ai_hub.utils.embeddings import get_embedder
+from obsidian_ai_hub.utils.vault_index_lock import VaultIndexBusy, vault_index_lock
 
 logger = logging.getLogger(__name__)
-
-MODEL_CACHE_ENV_VARS = (
-    "HF_HOME",
-    "HF_HUB_CACHE",
-    "TRANSFORMERS_CACHE",
-    "SENTENCE_TRANSFORMERS_HOME",
-)
-MODEL_CACHE_SUBDIR = "sentence-transformers"
-
-
-def _prepare_model_cache_dir() -> Path | None:
-    """Resolve and prepare the cache directory used for model downloads."""
-    base_dir = config.LOCAL_MODEL_DIR
-    if not base_dir:
-        return None
-
-    cache_dir = (base_dir / MODEL_CACHE_SUBDIR).expanduser()
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise RuntimeError(
-            f"Failed to prepare model cache directory: {cache_dir}"
-        ) from exc
-
-    for env_name in MODEL_CACHE_ENV_VARS:
-        os.environ[env_name] = str(cache_dir)
-
-    return cache_dir
 
 
 def _prepare_storage_paths(vault_id: str) -> tuple[Path, Path]:
@@ -95,7 +68,7 @@ def _write_identity(vault_id: str, vault_path: Path) -> None:
         "vault_id": vault_id,
         "path": str(vault_path),
         "collection_name": config.VAULT_INDEX_COLLECTION_NAME,
-        "embedder_model": config.VAULT_INDEX_EMBEDDER_MODEL,
+        "embedder_model": config.EMBEDDING_MODEL,
     }
     data = json.dumps(payload, ensure_ascii=False, indent=2)
     tmp_path: str | None = None
@@ -154,14 +127,13 @@ def build_vault_search_index(
     descriptor = config.resolve_vault_descriptor(vault_id)
     if check_identity:
         check_vault_index_identity(descriptor.vault_id)
-    cache_dir = _prepare_model_cache_dir()
     sqlite_path, chroma_path = _prepare_storage_paths(descriptor.vault_id)
 
-    embedder = SimpleSbertEmbeddings(
-        model_name=config.VAULT_INDEX_EMBEDDER_MODEL,
-        cache_dir=cache_dir,
-        allow_network_fallback=config.VAULT_INDEX_ALLOW_NETWORK_FALLBACK,
-    )
+    embedder = get_embedder()
+    if embedder is None:
+        raise RuntimeError(
+            "Embedding provider is unavailable; cannot build the Vault index"
+        )
 
     return SearchIndex(
         collection_name=config.VAULT_INDEX_COLLECTION_NAME,
@@ -173,20 +145,27 @@ def build_vault_search_index(
 
 
 def sync_one_vault(vault_id: str):
-    """Sync a single Vault index and record its identity on success."""
+    """Sync a single Vault index and record its identity on success.
+
+    Raises :class:`VaultIndexBusy` when another process (e.g. a rebuild) is
+    updating the same Vault; nothing is written in that case.
+    """
     descriptor = config.resolve_vault_descriptor(vault_id)
-    index = build_vault_search_index(descriptor.vault_id)
-    report = index.sync()
-    _write_identity(descriptor.vault_id, descriptor.path)
+    with vault_index_lock(descriptor.vault_id):
+        index = build_vault_search_index(descriptor.vault_id)
+        report = index.sync()
+        _write_identity(descriptor.vault_id, descriptor.path)
     return report
 
 
 def sync_vaults(vault_ids: list[str] | None = None) -> dict[str, object]:
     """Sync all (ID order) or selected Vaults, attempting the rest after failure.
 
-    Returns ``{"succeeded": [...], "failed": {id: error}}``. Raises
-    ``SystemExit(1)`` when any Vault fails, after attempting the rest.
-    Unknown Vault IDs also fail closed with ``SystemExit(1)``.
+    Returns ``{"succeeded": [...], "failed": {id: error}, "skipped": [...]}``.
+    A Vault whose index is being updated by another process is skipped (this
+    run would have been a no-op next to the running update), so it is neither
+    a success nor a failure. Any real failure raises ``SystemExit(1)`` after
+    attempting the rest. Unknown Vault IDs also fail closed.
     """
     try:
         targets = config.resolve_vault_ids(vault_ids)
@@ -195,6 +174,7 @@ def sync_vaults(vault_ids: list[str] | None = None) -> dict[str, object]:
         raise SystemExit(1) from exc
     succeeded: list[str] = []
     failed: dict[str, str] = {}
+    skipped: list[str] = []
     for vid in targets:
         try:
             report = sync_one_vault(vid)
@@ -210,12 +190,21 @@ def sync_vaults(vault_ids: list[str] | None = None) -> dict[str, object]:
                 report.inserted_chunks,
                 report.deleted_chunks,
             )
-        except (ConfigMismatchError, FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
+        except VaultIndexBusy as exc:
+            logger.info("Vault index sync skipped for '%s': %s", vid, exc)
+            skipped.append(vid)
+        except (
+            ConfigMismatchError,
+            FileNotFoundError,
+            OSError,
+            RuntimeError,
+            ValueError,
+        ) as exc:
             logger.error("Vault index sync failed for '%s': %s", vid, exc)
             failed[vid] = str(exc)
     if failed:
         raise SystemExit(1)
-    return {"succeeded": succeeded, "failed": failed}
+    return {"succeeded": succeeded, "failed": failed, "skipped": skipped}
 
 
 def main(vault_ids: list[str] | None = None):

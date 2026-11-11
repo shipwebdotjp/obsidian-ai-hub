@@ -38,9 +38,17 @@ _APP_ENV_VARS = [
     "VAULT_INDEX_CHROMA_PATH",
     "RETRIEVAL_CHROMA_PATH",
     "RETRIEVAL_COLLECTION_NAME",
-    "VAULT_INDEX_ALLOW_NETWORK_FALLBACK",
+    "EMBEDDING_BASE_URL",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_DIMENSION",
+    "EMBEDDING_BATCH_SIZE",
+    "EMBEDDING_TIMEOUT_SECONDS",
+    "EMBEDDING_SERVER_BATCH_SIZE",
+    "EMBEDDING_SERVER_DEVICE",
+    "EMBEDDING_LOCAL_FILES_ONLY",
+    "EMBEDDING_QUERY_PREFIX",
+    "EMBEDDING_DOCUMENT_PREFIX",
     "HUGGINGFACE_API_KEY",
-    "SENTENCE_TRANSFORMERS_HOME",
     "MAKE_TODAY_TARGET_PROMPT_PATH",
     "REVIEW_DRAFT_PROMPT_PATH",
     "SUMMARIZE_DAY_PROMPT_PATH",
@@ -140,14 +148,22 @@ if IS_TEST_ENV:
     atexit.register(_test_workspace.cleanup)
 
     _custom_cfg = os.getenv("OAIHUB_CONFIG_YML_PATH")
-    CONFIG_YML_PATH = Path(_custom_cfg).expanduser() if _custom_cfg else (BASE_DIR / "config" / "config.test.yml")
+    CONFIG_YML_PATH = (
+        Path(_custom_cfg).expanduser()
+        if _custom_cfg
+        else (BASE_DIR / "config" / "config.test.yml")
+    )
 else:
     from dotenv import load_dotenv
 
     load_dotenv()
     ALLOW_EXTERNAL_IN_TEST = True
     _custom_cfg = os.getenv("OAIHUB_CONFIG_YML_PATH")
-    CONFIG_YML_PATH = Path(_custom_cfg).expanduser() if _custom_cfg else (BASE_DIR / "config" / "config.yml")
+    CONFIG_YML_PATH = (
+        Path(_custom_cfg).expanduser()
+        if _custom_cfg
+        else (BASE_DIR / "config" / "config.yml")
+    )
 
 
 # Read-only DSN for the external NEWS database (ai_news_reader).
@@ -284,7 +300,9 @@ def validate_vault_registry(
         raise VaultValidationError("Configuration must be a dictionary")
 
     raw_config_map = dict(raw_config)
-    if is_test_env and ("vaults" not in raw_config_map or not raw_config_map.get("vaults")):
+    if is_test_env and (
+        "vaults" not in raw_config_map or not raw_config_map.get("vaults")
+    ):
         raw_config_map["vaults"] = {
             "main": {
                 "path": "test_vaults/main",
@@ -435,11 +453,17 @@ OPENCODE_API_KEY = os.getenv("OPENCODE_API_KEY")
 # OpenCode Go へ送るデフォルトのセッション識別子（会話 session_id 未指定時のフォールバック）。
 # APIキー・個人情報・プロンプトは含めない。
 # 環境変数 OPENCODE_SESSION_ID または config.yml の opencode_go.session_id で上書き可能。
-OPENCODE_SESSION_ID = str(
-    _env_or_config(
-        "OPENCODE_SESSION_ID", "opencode_go", "session_id", default="obsidian-ai-hub"
-    )
-).strip() or "obsidian-ai-hub"
+OPENCODE_SESSION_ID = (
+    str(
+        _env_or_config(
+            "OPENCODE_SESSION_ID",
+            "opencode_go",
+            "session_id",
+            default="obsidian-ai-hub",
+        )
+    ).strip()
+    or "obsidian-ai-hub"
+)
 
 # Vault Registry initialization
 try:
@@ -522,9 +546,7 @@ OBSIDIAN_AI_HUB_WEB_URL = os.getenv("OBSIDIAN_AI_HUB_WEB_URL", "").rstrip("/")
 # Web Push VAPID settings
 WEB_PUSH_VAPID_PUBLIC_KEY = os.getenv("WEB_PUSH_VAPID_PUBLIC_KEY", "")
 WEB_PUSH_VAPID_PRIVATE_KEY = os.getenv("WEB_PUSH_VAPID_PRIVATE_KEY", "")
-WEB_PUSH_VAPID_SUBJECT = os.getenv(
-    "WEB_PUSH_VAPID_SUBJECT", "mailto:admin@example.com"
-)
+WEB_PUSH_VAPID_SUBJECT = os.getenv("WEB_PUSH_VAPID_SUBJECT", "mailto:admin@example.com")
 
 # Open Web UI Knowledge Base Sync
 OPEN_WEB_UI_BASE_URL = os.getenv("OPEN_WEB_UI_BASE_URL", "http://localhost:8080")
@@ -546,23 +568,6 @@ VAULT_INDEX_CHROMA_PATH = _optional_path(
 )
 if VAULT_INDEX_CHROMA_PATH is None:
     VAULT_INDEX_CHROMA_PATH = BASE_DIR / "data" / "vault-index" / "chroma"
-
-VAULT_INDEX_EMBEDDER_MODEL = str(
-    _config_value("vault_index", "embedder_model", default="cl-nagoya/ruri-v3-310m")
-)
-VAULT_INDEX_ALLOW_NETWORK_FALLBACK = _env_or_config(
-    "VAULT_INDEX_ALLOW_NETWORK_FALLBACK",
-    "vault_index",
-    "allow_network_fallback",
-    default=False,
-)
-if isinstance(VAULT_INDEX_ALLOW_NETWORK_FALLBACK, str):
-    VAULT_INDEX_ALLOW_NETWORK_FALLBACK = VAULT_INDEX_ALLOW_NETWORK_FALLBACK.lower() in (
-        "true",
-        "1",
-        "yes",
-        "on",
-    )
 
 
 class VaultIndexStaleError(ValueError):
@@ -594,6 +599,12 @@ def vault_index_identity_path(vault_id: str) -> Path:
     return base / vault_id / "vault_identity.json"
 
 
+def vault_index_lock_path(vault_id: str) -> Path:
+    """Return the lock file serializing index updates for one Vault."""
+    base = vault_index_base_dir()
+    return base / vault_id / "index.lock"
+
+
 def resolve_vault_descriptor(vault_id: str | None = None) -> VaultDescriptor:
     """Resolve a Vault descriptor from the registry.
 
@@ -609,7 +620,9 @@ def resolve_vault_descriptor(vault_id: str | None = None) -> VaultDescriptor:
     return VAULT_REGISTRY.get(str(vault_id))
 
 
-def resolve_vault_ids(vault_ids: list[str] | tuple[str, ...] | None = None) -> list[str]:
+def resolve_vault_ids(
+    vault_ids: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
     """Resolve requested Vault IDs, defaulting to all registry IDs in sorted order."""
     if VAULT_REGISTRY is None:
         raise VaultValidationError(
@@ -635,10 +648,11 @@ def ensure_vault_registry() -> None:
             f"Vault Registry is invalid: {REGISTRY_ERROR or 'unknown error'}"
         )
 
+
 # Generic retrieval index (first corpus: approved long-term memories).
-# The embedding model is shared with the Vault index
-# (VAULT_INDEX_EMBEDDER_MODEL); its name is stored as the model fingerprint in
-# the retrieval catalog so a model change invalidates stale vectors.
+# The embedding model is shared with the Vault index (EMBEDDING_MODEL); its
+# name is stored as the model fingerprint in the retrieval catalog so a model
+# change invalidates stale vectors.
 RETRIEVAL_COLLECTION_NAME = str(
     _env_or_config(
         "RETRIEVAL_COLLECTION_NAME",
@@ -807,7 +821,9 @@ COACH_CHECKIN_PROMPT_PATH = _optional_path(
     "COACH_CHECKIN_PROMPT_PATH", "llm", "coach_checkin", "prompt_path"
 )
 if COACH_CHECKIN_PROMPT_PATH is None:
-    COACH_CHECKIN_PROMPT_PATH = BASE_DIR / "config" / "prompts" / "coach_weekly_checkin.md"
+    COACH_CHECKIN_PROMPT_PATH = (
+        BASE_DIR / "config" / "prompts" / "coach_weekly_checkin.md"
+    )
 
 
 SUMMARIZE_DAY_PROMPT_PATH = _optional_path(
@@ -1016,15 +1032,15 @@ if RESEARCH_QUERY_GENERATION_PROMPT_PATH is None:
 AI_PLANNER_PROVIDER = str(
     _config_value("llm", "planner", "provider", default="opencode_go")
 )
-AI_PLANNER_MODEL = str(
-    _config_value("llm", "planner", "model", default="gpt-5.6-luna")
-)
+AI_PLANNER_MODEL = str(_config_value("llm", "planner", "model", default="gpt-5.6-luna"))
 AI_PLANNER_PROMPT_PATH = _config_optional_path("llm", "planner", "prompt_path")
 if AI_PLANNER_PROMPT_PATH is None:
     AI_PLANNER_PROMPT_PATH = BASE_DIR / "config" / "prompts" / "ai_planner.md"
 
 # Workflow Designer LLM config (must be explicitly set in llm.workflow_designer)
-LLM_WORKFLOW_DESIGNER_PROVIDER_RAW = _config_value("llm", "workflow_designer", "provider")
+LLM_WORKFLOW_DESIGNER_PROVIDER_RAW = _config_value(
+    "llm", "workflow_designer", "provider"
+)
 LLM_WORKFLOW_DESIGNER_PROVIDER = (
     str(LLM_WORKFLOW_DESIGNER_PROVIDER_RAW).strip()
     if LLM_WORKFLOW_DESIGNER_PROVIDER_RAW not in (None, "")
@@ -1069,13 +1085,27 @@ if AGENT_TITLE_PROMPT_PATH is None:
 
 # Coding Orchestrator & CLI config
 CODING_ORCHESTRATOR_PROVIDER = str(
-    _env_or_config("CODING_ORCHESTRATOR_PROVIDER", "coding", "orchestrator", "provider", default="openai")
+    _env_or_config(
+        "CODING_ORCHESTRATOR_PROVIDER",
+        "coding",
+        "orchestrator",
+        "provider",
+        default="openai",
+    )
 )
 CODING_ORCHESTRATOR_MODEL = str(
-    _env_or_config("CODING_ORCHESTRATOR_MODEL", "coding", "orchestrator", "model", default="gpt-5.6-terra")
+    _env_or_config(
+        "CODING_ORCHESTRATOR_MODEL",
+        "coding",
+        "orchestrator",
+        "model",
+        default="gpt-5.6-terra",
+    )
 )
 CODING_OPENCODE_CLI_PATH = str(
-    _env_or_config("CODING_OPENCODE_CLI_PATH", "coding", "cli", "opencode_path", default="opencode")
+    _env_or_config(
+        "CODING_OPENCODE_CLI_PATH", "coding", "cli", "opencode_path", default="opencode"
+    )
 )
 CODING_OPENCODE_MODEL = str(
     _env_or_config(
@@ -1141,7 +1171,9 @@ def get_available_coding_models() -> list[str]:
     env_raw = os.getenv("CODING_OPENCODE_MODELS")
     models = _parse_coding_model_list(env_raw) if env_raw not in (None, "") else []
     if not models:
-        models = _parse_coding_model_list(_config_value("coding", "acp", "opencode_models", default=[]))
+        models = _parse_coding_model_list(
+            _config_value("coding", "acp", "opencode_models", default=[])
+        )
     if not models:
         models = _parse_coding_model_list(CODING_OPENCODE_MODEL)
     return models
@@ -1297,16 +1329,34 @@ if not isinstance(MEMORY_PURPOSE_OVERRIDES, dict):
 # Memory Interview Configuration
 MEMORY_INTERVIEW_PROVIDER = _config_value("memory", "interview", "provider")
 MEMORY_INTERVIEW_MODEL = _config_value("memory", "interview", "model")
-MEMORY_INTERVIEW_MAX_QUESTIONS = int(_config_value("memory", "interview", "max_questions", default=3))
-MEMORY_INTERVIEW_CONTEXT_MAX_TOKENS = int(_config_value("memory", "interview", "context_max_tokens", default=4000))
+MEMORY_INTERVIEW_MAX_QUESTIONS = int(
+    _config_value("memory", "interview", "max_questions", default=3)
+)
+MEMORY_INTERVIEW_CONTEXT_MAX_TOKENS = int(
+    _config_value("memory", "interview", "context_max_tokens", default=4000)
+)
 
-MEMORY_INTERVIEW_QUESTION_PROMPT_PATH = _optional_path("MEMORY_INTERVIEW_QUESTION_PROMPT_PATH", "memory", "interview", "question_prompt_path")
+MEMORY_INTERVIEW_QUESTION_PROMPT_PATH = _optional_path(
+    "MEMORY_INTERVIEW_QUESTION_PROMPT_PATH",
+    "memory",
+    "interview",
+    "question_prompt_path",
+)
 if MEMORY_INTERVIEW_QUESTION_PROMPT_PATH is None:
-    MEMORY_INTERVIEW_QUESTION_PROMPT_PATH = BASE_DIR / "config" / "prompts" / "memory_interview_questions.md"
+    MEMORY_INTERVIEW_QUESTION_PROMPT_PATH = (
+        BASE_DIR / "config" / "prompts" / "memory_interview_questions.md"
+    )
 
-MEMORY_INTERVIEW_EXTRACTION_PROMPT_PATH = _optional_path("MEMORY_INTERVIEW_EXTRACTION_PROMPT_PATH", "memory", "interview", "extraction_prompt_path")
+MEMORY_INTERVIEW_EXTRACTION_PROMPT_PATH = _optional_path(
+    "MEMORY_INTERVIEW_EXTRACTION_PROMPT_PATH",
+    "memory",
+    "interview",
+    "extraction_prompt_path",
+)
 if MEMORY_INTERVIEW_EXTRACTION_PROMPT_PATH is None:
-    MEMORY_INTERVIEW_EXTRACTION_PROMPT_PATH = BASE_DIR / "config" / "prompts" / "memory_interview_extract.md"
+    MEMORY_INTERVIEW_EXTRACTION_PROMPT_PATH = (
+        BASE_DIR / "config" / "prompts" / "memory_interview_extract.md"
+    )
 
 if IS_TEST_ENV:
     MEMORY_SQLITE_PATH = TEST_WORKSPACE / "memory.sqlite3"
@@ -1419,12 +1469,18 @@ if MEMORY_RENDERER_PROMPT_PATH is None:
 # System maintenance diagnosis (CLI execution logs + LLM call history)
 SYSTEM_MAINTENANCE_PROVIDER = str(
     _env_or_config(
-        "SYSTEM_MAINTENANCE_PROVIDER", "system_maintenance", "provider", default="openai"
+        "SYSTEM_MAINTENANCE_PROVIDER",
+        "system_maintenance",
+        "provider",
+        default="openai",
     )
 )
 SYSTEM_MAINTENANCE_MODEL = str(
     _env_or_config(
-        "SYSTEM_MAINTENANCE_MODEL", "system_maintenance", "model", default="gpt-5.6-terra"
+        "SYSTEM_MAINTENANCE_MODEL",
+        "system_maintenance",
+        "model",
+        default="gpt-5.6-terra",
     )
 )
 SYSTEM_MAINTENANCE_PROMPT_PATH = _optional_path(
@@ -1437,12 +1493,18 @@ if SYSTEM_MAINTENANCE_PROMPT_PATH is None:
 
 SYSTEM_MAINTENANCE_WINDOW_HOURS = int(
     _env_or_config(
-        "SYSTEM_MAINTENANCE_WINDOW_HOURS", "system_maintenance", "window_hours", default=24
+        "SYSTEM_MAINTENANCE_WINDOW_HOURS",
+        "system_maintenance",
+        "window_hours",
+        default=24,
     )
 )
 SYSTEM_MAINTENANCE_MAX_FINDINGS = int(
     _env_or_config(
-        "SYSTEM_MAINTENANCE_MAX_FINDINGS", "system_maintenance", "max_findings", default=10
+        "SYSTEM_MAINTENANCE_MAX_FINDINGS",
+        "system_maintenance",
+        "max_findings",
+        default=10,
     )
 )
 SYSTEM_MAINTENANCE_STALE_RUNNING_HOURS = int(
@@ -1481,9 +1543,7 @@ SYSTEM_MAINTENANCE_PROJECT_ID = (
 # Scheduler jobs directory and state files. ``OBSIDIAN_AI_HUB_JOBS_DIR`` lets
 # an isolated instance keep recurring job definitions/state inside its sandbox.
 _JOBS_DIR_RAW = os.getenv("OBSIDIAN_AI_HUB_JOBS_DIR")
-JOBS_DIR = (
-    Path(_JOBS_DIR_RAW).expanduser() if _JOBS_DIR_RAW else BASE_DIR / "jobs"
-)
+JOBS_DIR = Path(_JOBS_DIR_RAW).expanduser() if _JOBS_DIR_RAW else BASE_DIR / "jobs"
 JOB_RUN_STATE_PATH = JOBS_DIR / "last_run.json"
 KNOWLEDGE_SYNC_STATE_PATH = JOBS_DIR / "knowledge_sync_state.json"
 
@@ -1542,18 +1602,14 @@ else:
     if _skills_dir_raw:
         AGENT_SKILLS_ROOT = Path(str(_skills_dir_raw)).expanduser()
     else:
-        AGENT_SKILLS_ROOT = Path(
-            "~/.config/obsidian-ai-hub/skills"
-        ).expanduser()
+        AGENT_SKILLS_ROOT = Path("~/.config/obsidian-ai-hub/skills").expanduser()
     _plugins_dir_raw = _env_or_config(
         "OBSIDIAN_AI_HUB_PLUGINS_DIR", "plugins", "tools_dir"
     )
     if _plugins_dir_raw:
         PLUGINS_TOOLS_DIR = Path(str(_plugins_dir_raw)).expanduser()
     else:
-        PLUGINS_TOOLS_DIR = Path(
-            "~/.config/obsidian-ai-hub/plugins/tools"
-        ).expanduser()
+        PLUGINS_TOOLS_DIR = Path("~/.config/obsidian-ai-hub/plugins/tools").expanduser()
 
 
 def update_web_status(status: str, error: str | None = None) -> None:
@@ -1563,7 +1619,9 @@ def update_web_status(status: str, error: str | None = None) -> None:
         "error": error,
     }
     WEB_STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    WEB_STATUS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    WEB_STATUS_PATH.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
 
 def read_web_status() -> dict:
@@ -1719,7 +1777,9 @@ TTS_ENABLED = _bool_value(
 # Existing installations have no ``tts.provider``; they keep using the local
 # MLX engine. The provider is resolved (and validated) in ``tts.engine``.
 TTS_PROVIDER = (
-    str(_env_or_config("TTS_PROVIDER", "tts", "provider", default="mlx_audio")).strip().lower()
+    str(_env_or_config("TTS_PROVIDER", "tts", "provider", default="mlx_audio"))
+    .strip()
+    .lower()
     or "mlx_audio"
 )
 TTS_BASE_URL = (
@@ -1759,11 +1819,15 @@ TTS_KOKORO_MODEL = (
 # jf_tebukuro, jm_kumo. The upstream default is an English voice, so this must
 # always be explicit.
 TTS_KOKORO_VOICE = (
-    str(_env_or_config("TTS_KOKORO_VOICE", "tts", "kokoro_voice", default="jf_alpha")).strip()
+    str(
+        _env_or_config("TTS_KOKORO_VOICE", "tts", "kokoro_voice", default="jf_alpha")
+    ).strip()
     or "jf_alpha"
 )
 TTS_KOKORO_LANG_CODE = (
-    str(_env_or_config("TTS_KOKORO_LANG_CODE", "tts", "kokoro_lang_code", default="j")).strip()
+    str(
+        _env_or_config("TTS_KOKORO_LANG_CODE", "tts", "kokoro_lang_code", default="j")
+    ).strip()
     or "j"
 )
 TTS_IRODORI_MODEL = (
@@ -1778,7 +1842,9 @@ TTS_IRODORI_MODEL = (
     or "Aratako/Irodori-TTS-v4.1-Small"
 )
 TTS_IRODORI_REF_AUDIO = (
-    str(_env_or_config("TTS_IRODORI_REF_AUDIO", "tts", "irodori_ref_audio") or "").strip()
+    str(
+        _env_or_config("TTS_IRODORI_REF_AUDIO", "tts", "irodori_ref_audio") or ""
+    ).strip()
     or None
 )
 TTS_IRODORI_REF_TEXT = (
@@ -1793,7 +1859,10 @@ TTS_CACHE_MAX_BYTES = _positive_int(
 )
 TTS_FIRST_CHUNK_TIMEOUT_SECONDS = _positive_int(
     _env_or_config(
-        "TTS_FIRST_CHUNK_TIMEOUT_SECONDS", "tts", "first_chunk_timeout_seconds", default=10
+        "TTS_FIRST_CHUNK_TIMEOUT_SECONDS",
+        "tts",
+        "first_chunk_timeout_seconds",
+        default=10,
     ),
     10,
 )
@@ -1826,11 +1895,14 @@ STT_ENABLED = _bool_value(
 # Default (and the meaning of a missing ``provider``): in-process local Whisper.
 # The provider is resolved (and validated) in ``stt.engine``.
 STT_PROVIDER = (
-    str(_env_or_config("STT_PROVIDER", "stt", "provider", default="local_whisper")).strip().lower()
+    str(_env_or_config("STT_PROVIDER", "stt", "provider", default="local_whisper"))
+    .strip()
+    .lower()
     or "local_whisper"
 )
 STT_MODEL = (
-    str(_env_or_config("STT_MODEL", "stt", "model", default="medium")).strip() or "medium"
+    str(_env_or_config("STT_MODEL", "stt", "model", default="medium")).strip()
+    or "medium"
 )
 STT_LANGUAGE = (
     str(_env_or_config("STT_LANGUAGE", "stt", "language", default="ja")).strip() or "ja"
@@ -1838,7 +1910,9 @@ STT_LANGUAGE = (
 # Whisper runs on Apple GPU by default; a failure is never silently retried on
 # CPU because the result would differ in speed and quality.
 STT_LOCAL_DEVICE = (
-    str(_env_or_config("STT_LOCAL_DEVICE", "stt", "local_device", default="mps")).strip().lower()
+    str(_env_or_config("STT_LOCAL_DEVICE", "stt", "local_device", default="mps"))
+    .strip()
+    .lower()
     or "mps"
 )
 STT_IDLE_UNLOAD_SECONDS = _positive_int(
@@ -1854,7 +1928,9 @@ STT_MAX_UPLOAD_BYTES = _positive_int(
     25 * 1024 * 1024,
 )
 STT_MAX_DURATION_SECONDS = _positive_int(
-    _env_or_config("STT_MAX_DURATION_SECONDS", "stt", "max_duration_seconds", default=300),
+    _env_or_config(
+        "STT_MAX_DURATION_SECONDS", "stt", "max_duration_seconds", default=300
+    ),
     300,
 )
 STT_REQUEST_TIMEOUT_SECONDS = _positive_int(
@@ -1864,9 +1940,78 @@ STT_REQUEST_TIMEOUT_SECONDS = _positive_int(
     300,
 )
 # Remote OpenAI-compatible endpoints reuse the OpenAI transcription shape.
-STT_BASE_URL = (
-    str(_env_or_config("STT_BASE_URL", "stt", "base_url", default="")).strip()
-)
+STT_BASE_URL = str(
+    _env_or_config("STT_BASE_URL", "stt", "base_url", default="")
+).strip()
 # Secrets never come from YAML: this one is read from the environment only.
 STT_API_KEY = os.getenv("STT_API_KEY", "").strip()
 
+
+# --- Text embeddings (Vault index + retrieval index) ------------------------
+# A dedicated local service (obsidian_ai_hub.embedding_server) produces the
+# vectors on config.EMBEDDING_BASE_URL, so the Web process never imports
+# torch/transformers. The model name is stored as the fingerprint in both
+# indexes; changing it requires rebuilding them.
+EMBEDDING_BASE_URL = str(
+    _env_or_config(
+        "EMBEDDING_BASE_URL",
+        "embedding",
+        "base_url",
+        default="http://127.0.0.1:8770",
+    )
+)
+EMBEDDING_MODEL = str(
+    _env_or_config(
+        "EMBEDDING_MODEL",
+        "embedding",
+        "model",
+        default="cl-nagoya/ruri-v3-310m",
+    )
+)
+EMBEDDING_DIMENSION = _positive_int(
+    _env_or_config("EMBEDDING_DIMENSION", "embedding", "dimension", default=768),
+    768,
+)
+EMBEDDING_BATCH_SIZE = _positive_int(
+    _env_or_config("EMBEDDING_BATCH_SIZE", "embedding", "batch_size", default=16),
+    16,
+)
+EMBEDDING_TIMEOUT_SECONDS = _positive_int(
+    _env_or_config(
+        "EMBEDDING_TIMEOUT_SECONDS", "embedding", "timeout_seconds", default=120
+    ),
+    120,
+)
+EMBEDDING_SERVER_BATCH_SIZE = _positive_int(
+    _env_or_config(
+        "EMBEDDING_SERVER_BATCH_SIZE", "embedding", "server_batch_size", default=16
+    ),
+    16,
+)
+# Same policy as STT: a missing accelerator is an error, never a silent CPU
+# fallback that would make the service quietly much slower.
+EMBEDDING_SERVER_DEVICE = (
+    str(
+        _env_or_config(
+            "EMBEDDING_SERVER_DEVICE", "embedding", "server_device", default="mps"
+        )
+    )
+    .strip()
+    .lower()
+    or "mps"
+)
+EMBEDDING_LOCAL_FILES_ONLY = _bool_value(
+    _env_or_config(
+        "EMBEDDING_LOCAL_FILES_ONLY", "embedding", "local_files_only", default=True
+    ),
+    True,
+)
+# ruri models expect task prefixes; other models usually do not.
+EMBEDDING_QUERY_PREFIX = str(
+    _env_or_config("EMBEDDING_QUERY_PREFIX", "embedding", "query_prefix", default="")
+)
+EMBEDDING_DOCUMENT_PREFIX = str(
+    _env_or_config(
+        "EMBEDDING_DOCUMENT_PREFIX", "embedding", "document_prefix", default=""
+    )
+)

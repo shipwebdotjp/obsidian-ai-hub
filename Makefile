@@ -8,9 +8,11 @@ WEB_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.web.plist
 WEB_LABEL=jp.shipweb.obsidian-ai-hub.web
 TTS_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.tts.plist
 TTS_LABEL=jp.shipweb.obsidian-ai-hub.tts
+EMBEDDING_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.embedding.plist
+EMBEDDING_LABEL=jp.shipweb.obsidian-ai-hub.embedding
 DOMAIN=gui/$(shell id -u)
 
-.PHONY: install install-all install-hitl-worker install-web install-tts setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts reload reload-hitl-worker reload-web reload-tts enable enable-hitl-worker enable-web enable-tts disable disable-hitl-worker disable-web disable-tts status status-hitl-worker status-web status-tts logs logs-hitl-worker logs-web logs-tts errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
+.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding reload reload-hitl-worker reload-web reload-tts reload-embedding enable enable-hitl-worker enable-web enable-tts enable-embedding disable disable-hitl-worker disable-web disable-tts disable-embedding status status-hitl-worker status-web status-tts status-embedding logs logs-hitl-worker logs-web logs-tts logs-embedding errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
 
 # インストール（初回のみ）
 install:
@@ -32,6 +34,10 @@ install-web:
 # 読み上げエンジンのみインストール
 install-tts:
 	bash ./install.sh tts
+
+# 埋め込みサービスのみインストール
+install-embedding:
+	bash ./install.sh embedding
 
 # 読み上げエンジン本体（mlx-audio の uv tool venv）をセットアップ
 setup-tts:
@@ -58,6 +64,7 @@ stop:
 # 個別 target を失敗許容で呼ぶ（直接 `make restart-web` した場合は失敗が分かる）。
 restart: restart-base restart-hitl-worker
 	-$(MAKE) restart-web
+	-$(MAKE) restart-embedding
 
 # job_runner 再起動
 restart-base:
@@ -74,6 +81,10 @@ restart-hitl-worker:
 # 読み上げエンジン再起動（モデル設定変更時）
 restart-tts:
 	launchctl kickstart -k $(DOMAIN)/$(TTS_LABEL)
+
+# 埋め込みサービス再起動（コード・モデル設定変更時）
+restart-embedding:
+	launchctl kickstart -k $(DOMAIN)/$(EMBEDDING_LABEL)
 
 # plist再読み込み（設定変更時）
 reload:
@@ -95,6 +106,11 @@ reload-tts:
 	launchctl bootout $(DOMAIN) $(TTS_PLIST) || true
 	launchctl bootstrap $(DOMAIN) $(TTS_PLIST)
 
+# 埋め込みサービス plist再読み込み
+reload-embedding:
+	launchctl bootout $(DOMAIN) $(EMBEDDING_PLIST) || true
+	launchctl bootstrap $(DOMAIN) $(EMBEDDING_PLIST)
+
 # 有効化（自動起動ON）
 enable:
 	launchctl bootstrap $(DOMAIN) $(PLIST)
@@ -110,6 +126,10 @@ enable-web:
 # 読み上げエンジン有効化
 enable-tts:
 	launchctl bootstrap $(DOMAIN) $(TTS_PLIST)
+
+# 埋め込みサービス有効化
+enable-embedding:
+	launchctl bootstrap $(DOMAIN) $(EMBEDDING_PLIST)
 
 # 無効化（自動起動OFF）
 disable:
@@ -127,6 +147,10 @@ disable-web:
 disable-tts:
 	launchctl bootout $(DOMAIN) $(TTS_PLIST)
 
+# 埋め込みサービス無効化
+disable-embedding:
+	launchctl bootout $(DOMAIN) $(EMBEDDING_PLIST)
+
 # 状態確認
 status:
 	launchctl list | grep $(LABEL) || true
@@ -138,6 +162,10 @@ status-hitl-worker:
 # 読み上げエンジン状態確認
 status-tts:
 	@launchctl list | grep $(TTS_LABEL) || true
+
+# 埋め込みサービス状態確認
+status-embedding:
+	@launchctl list | grep $(EMBEDDING_LABEL) || true
 
 # Web サーバー状態確認
 status-web:
@@ -151,6 +179,10 @@ logs:
 # 読み上げエンジン標準ログ表示
 logs-tts:
 	tail -f /tmp/obsidian_tts.log
+
+# 埋め込みサービス標準ログ表示
+logs-embedding:
+	tail -f /tmp/obsidian_embedding.log
 
 # hitl-worker 標準ログ表示
 logs-hitl-worker:
@@ -175,6 +207,10 @@ errorlogs-web:
 # 読み上げエンジンエラーログ表示
 errorlogs-tts:
 	tail -f /tmp/obsidian_tts.err
+
+# 埋め込みサービスエラーログ表示
+errorlogs-embedding:
+	tail -f /tmp/obsidian_embedding.err
 
 # Memory Review Web UI のフロントエンドをビルド（dist を生成、CI 用は npm ci）
 build-web:

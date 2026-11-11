@@ -29,11 +29,12 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 
 ### 環境・保存先
 
-- `LOCAL_MODEL_DIR` — ローカル埋め込みモデルのダウンロードキャッシュ。
+- `LOCAL_MODEL_DIR` — ローカル LLM モデルファイル（GGUF など）の配置ディレクトリ。
 - `AI_LOG_PATH` — AI ログ出力先。
 - `OBSIDIAN_AI_HUB_HOST` / `OBSIDIAN_AI_HUB_PORT` — 待ち受けアドレス / ポート。
 - `HEALTHCARE_SQLITE_PATH` / `HEALTHCARE_EXPORT_DIR` — ヘルスケア DB / エクスポート先。
 - `VAULT_INDEX_SQLITE_PATH` / `VAULT_INDEX_CHROMA_PATH` — Vault インデックス保存先。
+- `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` / `EMBEDDING_BATCH_SIZE` / `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_SERVER_DEVICE` / `EMBEDDING_SERVER_BATCH_SIZE` / `EMBEDDING_LOCAL_FILES_ONLY` / `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX` — 埋め込みモデル（`config.yml` の `embedding` を上書き）。
 - `IMAGE_GENERATION_OUTPUT_DIR` — 生成画像の保存先（`config.yml` の `image_generation.output_dir` を上書き。既定は Vault 外）。
 
 ### 画像生成（任意）
@@ -169,8 +170,9 @@ STT_API_KEY=...
 | `llm` | 用途ごとの LLM プロバイダ・モデル・プロンプト上書き（[LLM プロバイダ](llm.md)） |
 | `agent_skills.root` | Agent Skills のルート |
 | `research` | リサーチの既定出力スタイル・文脈・ディープリサーチ設定 |
-| `vault_index` | Vault 検索インデックスの collection / 保存先 / 埋め込みモデル。保存先は Vault ごとの基準ディレクトリとして使い、実体は `<基準>/<vault_id>/` 配下に分離される |
-| `retrieval` | 汎用 Retrieval 検索（長期記憶）の Chroma 保存先 / collection（埋め込みモデルは `vault_index.embedder_model` を流用） |
+| `vault_index` | Vault 検索インデックスの collection / 保存先。保存先は Vault ごとの基準ディレクトリとして使い、実体は `<基準>/<vault_id>/` 配下に分離される |
+| `embedding` | Vault 検索と Retrieval 検索（長期記憶）が共有する埋め込みモデル。専用のローカルサービスで動かす（[埋め込みモデル](#埋め込みモデル)） |
+| `retrieval` | 汎用 Retrieval 検索（長期記憶）の Chroma 保存先 / collection（埋め込みモデルは `embedding.model` を流用） |
 | `review_draft` | 週次レビュー下書きでの Coach Goal / Focus 上限数（`max_goals`: 既定 5、`max_focuses_per_goal`: 既定 3、最新順） |
 | `coding` | コーディングのオーケストレーターと OpenCode ACP 設定（[コーディング設定](coding.md)） |
 | `image_generation` | 画像生成の保存先・モデル・既定サイズ/品質（[画像生成](../features/image-generation.md)） |
@@ -251,6 +253,48 @@ OpenAI 互換プロバイダの設定例は
 [読み上げ（任意）](#読み上げ任意) と [音声入力（任意）](#音声入力任意) を参照してください。
 
 日次・週次・月次の構造化要約には長期記憶を注入しません。既存の `memory.purposes.summarize-day` / `summarize-week` / `summarize-month` の設定は要約生成では参照されないため、削除できます。
+
+## 埋め込みモデル
+
+Vault 検索と Retrieval 検索（長期記憶）は同じ埋め込みモデルを共有します。モデルは Web プロセスでは
+なく、専用のローカルサービス（`obsidian_ai_hub.embedding_server`）が読み込みます。Web サーバーの
+常駐メモリがモデル分だけ増えることはありません。サービスは LaunchAgent として常駐させるか、
+手動で起動します。
+
+```bash
+uv run hf download cl-nagoya/ruri-v3-310m   # 初回のみ（モデル取得）
+make install-embedding      # LaunchAgent 登録（初回のみ）
+make restart-embedding      # 起動・再起動
+```
+
+```yaml
+embedding:
+  base_url: http://127.0.0.1:8770   # サービスはこのホスト/ポートで待ち受ける
+  model: cl-nagoya/ruri-v3-310m
+  dimension: 768
+  batch_size: 16
+  timeout_seconds: 120
+  server_device: mps                # mps | cuda | cpu
+  server_batch_size: 16
+  local_files_only: true
+  query_prefix: "クエリ: "
+  document_prefix: "文章: "
+```
+
+- `base_url` — 埋め込みサービスのエンドポイント。サービスはこの URL のホスト/ポートで待ち受け、
+  ループバック以外のバインドは拒否します。ループバック以外へ平文 HTTP で送る設定も拒否します。
+- `model` — 使用するモデル名。この名前が索引の指紋として保存されるため、**変更したら
+  `--rebuild-vault` と `--rebuild-retrieval-index` が必要**です。旧モデルの索引は検索に使われません。
+- `dimension` — モデルの出力次元。サービス起動時に実際の次元と照合し、不一致なら起動に失敗します。
+- `query_prefix` / `document_prefix` — モデルが期待するタスク接頭辞。ruri 系はこの 2 つを設定します。
+  接頭辞のないモデルでは両方 `""` にします。
+- `server_device` — サービスの推論デバイス。利用できないデバイスを指定した場合は起動に失敗します
+  （CPU への自動切替はしません）。
+- `server_batch_size` — サービス内部のバッチサイズ。
+- `local_files_only` — `true` なら Hugging Face から自動ダウンロードしません。モデルは事前に取得して
+  ください。
+- 埋め込みに失敗した場合、検索は語句検索へ縮退します。長期記憶の書込みは失敗として扱い、
+  正本を変更しません（黙って別モデルで埋め込むことはありません）。
 
 ## プロンプトの上書き
 

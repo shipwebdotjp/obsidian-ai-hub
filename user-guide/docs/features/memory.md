@@ -139,6 +139,8 @@ uv run -m obsidian_ai_hub --rebuild-retrieval-index
 ```
 
 初回と埋め込みモデル変更後は上記で索引を再構築してください。通常の会話・検索で自動バックフィルは行いません。
+埋め込みは `config/config.yml` の `embedding`（専用のローカル埋め込みサービス）で計算し、Vault 検索と同じモデルを共有します
+（[埋め込みモデル](../settings/configuration.md#埋め込みモデル)）。
 
 ## メンテナンス
 

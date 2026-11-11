@@ -1,8 +1,8 @@
 """Query-relevant memory injection over the generic retrieval index.
 
-Uses a deterministic keyword embedder (stand-in for the SBERT model, which
-is unavailable in tests) with the real SQLite catalog and a real Chroma
-collection on the per-test isolated path.
+Uses a deterministic keyword embedder (stand-in for the Ollama embedding
+model, which the test suite disables) with the real SQLite catalog and a real
+Chroma collection on the per-test isolated path.
 """
 
 from datetime import datetime, timezone

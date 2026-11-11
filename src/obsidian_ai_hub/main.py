@@ -9,7 +9,6 @@ from obsidian_ai_hub import (
     make_today_target,
     notify_today_schedule,
     write_today_schedule,
-    obsidian_inbox_merge,
     rebuild_retrieval,
     rebuild_valut,
     research_agent,
@@ -841,6 +840,10 @@ def main():
         research_kwargs["project_id"] = args.project_id
 
     if args.merge_inbox:
+        # Imported here (not at module scope): inbox merge pulls in Whisper
+        # and torch, which the Web server must never load.
+        from obsidian_ai_hub import obsidian_inbox_merge
+
         run_and_log(
             obsidian_inbox_merge.main,
             "merge_inbox",

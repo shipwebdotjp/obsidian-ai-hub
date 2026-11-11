@@ -190,6 +190,25 @@ def _patch_register_run_and_questions(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_embedding_provider(monkeypatch: pytest.MonkeyPatch):
+    """Never reach a real embedding server from tests.
+
+    Production embeds through a local Ollama daemon, which may or may not be
+    running on the machine executing the suite. Failing construction keeps the
+    suite independent of that daemon and exercises the documented degraded
+    path: vector writes are skipped and search falls back to token matching.
+    Tests that need vectors patch ``retrieval.service.get_embedder_for_model``.
+    """
+    import obsidian_ai_hub.utils.embeddings as embeddings
+    from obsidian_ai_hub.utils.http_embedding import EmbeddingError
+
+    def _unavailable(*args, **kwargs):
+        raise EmbeddingError("embedding provider disabled in tests")
+
+    monkeypatch.setattr(embeddings, "HttpEmbedder", _unavailable)
+
+
+@pytest.fixture(autouse=True)
 def _filesystem_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Redirect all writable application paths under tmp_path."""
     main_vault = tmp_path / "vaults" / "main"

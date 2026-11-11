@@ -8,7 +8,6 @@ mock_modules = [
     "AppKit",
     "objc",
     "EventKit",
-    "sentence_transformers",
     "torch",
     "transformers",
     "langchain",

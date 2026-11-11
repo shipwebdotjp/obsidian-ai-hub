@@ -35,28 +35,24 @@ def reset_embedder_cache() -> None:
 def get_embedder_for_model(model: str):
     """Return a cached embedder for ``model``, or None when unavailable.
 
-    The shared Vault model delegates to the global lazy embedder; other
-    model names get their own process-local instance.
+    Only the configured embedding model can be served: catalog rows recorded
+    with another model need ``--rebuild-retrieval-index`` rather than a
+    second, silently different embedding space.
     """
     if model in _embedders:
         return _embedders[model]
     from obsidian_ai_hub.utils import config
 
+    if model != config.EMBEDDING_MODEL:
+        logger.warning(
+            "No embedder for catalog model %s; rebuild the retrieval index", model
+        )
+        return None
     embedder = None
     try:
-        if model == config.VAULT_INDEX_EMBEDDER_MODEL:
-            from obsidian_ai_hub.utils.embeddings import get_embedder
+        from obsidian_ai_hub.utils.embeddings import get_embedder
 
-            embedder = get_embedder()
-        else:
-            from obsidian_ai_hub.utils.simple_sbert_embeddings import (
-                SimpleSbertEmbeddings,
-            )
-
-            embedder = SimpleSbertEmbeddings(
-                model_name=model,
-                allow_network_fallback=config.VAULT_INDEX_ALLOW_NETWORK_FALLBACK,
-            )
+        embedder = get_embedder()
     except Exception as e:
         logger.warning("Retrieval embedder unavailable for model %s: %s", model, e)
         embedder = None

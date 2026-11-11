@@ -28,8 +28,8 @@ EMPTY_RESULT = {"processed": 0, "skipped": 0, "failed": 0, "checked": 0}
 
 def _run_empty_merge_inbox(monkeypatch, times=1):
     for _ in range(times):
-        with patch.object(
-            main_module.obsidian_inbox_merge, "main", return_value=EMPTY_RESULT
+        with patch(
+            "obsidian_ai_hub.obsidian_inbox_merge.main", return_value=EMPTY_RESULT
         ):
             _run_cli(monkeypatch, ["--merge-inbox"])
 
@@ -69,9 +69,8 @@ def test_multiple_empty_runs_update_job_state_without_growth(monkeypatch, test_m
 def test_non_empty_merge_inbox_keeps_command_run(monkeypatch, test_memory_db_path):
     _run_empty_merge_inbox(monkeypatch, times=2)
 
-    with patch.object(
-        main_module.obsidian_inbox_merge,
-        "main",
+    with patch(
+        "obsidian_ai_hub.obsidian_inbox_merge.main",
         return_value={"processed": 2, "skipped": 1, "failed": 0, "checked": 3},
     ):
         _run_cli(monkeypatch, ["--merge-inbox"])
@@ -91,9 +90,8 @@ def test_non_empty_merge_inbox_keeps_command_run(monkeypatch, test_memory_db_pat
 
 
 def test_skipped_only_run_treated_as_empty_increments_streak(monkeypatch, test_memory_db_path):
-    with patch.object(
-        main_module.obsidian_inbox_merge,
-        "main",
+    with patch(
+        "obsidian_ai_hub.obsidian_inbox_merge.main",
         return_value={"processed": 0, "skipped": 3, "failed": 0, "checked": 3},
     ):
         _run_cli(monkeypatch, ["--merge-inbox"])
@@ -110,8 +108,8 @@ def test_skipped_only_run_treated_as_empty_increments_streak(monkeypatch, test_m
 # --- Failures: keep failed command_run and record error in job_state ---
 
 def test_failed_merge_inbox_records_error_in_job_state(monkeypatch, test_memory_db_path):
-    with patch.object(
-        main_module.obsidian_inbox_merge, "main", side_effect=RuntimeError("boom")
+    with patch(
+        "obsidian_ai_hub.obsidian_inbox_merge.main", side_effect=RuntimeError("boom")
     ):
         with pytest.raises(RuntimeError):
             _run_cli(monkeypatch, ["--merge-inbox"])
@@ -130,8 +128,8 @@ def test_failed_merge_inbox_records_error_in_job_state(monkeypatch, test_memory_
 def test_failure_does_not_change_consecutive_empty_count(monkeypatch, test_memory_db_path):
     _run_empty_merge_inbox(monkeypatch, times=2)
 
-    with patch.object(
-        main_module.obsidian_inbox_merge, "main", side_effect=RuntimeError("boom")
+    with patch(
+        "obsidian_ai_hub.obsidian_inbox_merge.main", side_effect=RuntimeError("boom")
     ):
         with pytest.raises(RuntimeError):
             _run_cli(monkeypatch, ["--merge-inbox"])
@@ -141,14 +139,14 @@ def test_failure_does_not_change_consecutive_empty_count(monkeypatch, test_memor
 
 
 def test_success_after_failure_clears_last_error(monkeypatch, test_memory_db_path):
-    with patch.object(
-        main_module.obsidian_inbox_merge, "main", side_effect=RuntimeError("boom")
+    with patch(
+        "obsidian_ai_hub.obsidian_inbox_merge.main", side_effect=RuntimeError("boom")
     ):
         with pytest.raises(RuntimeError):
             _run_cli(monkeypatch, ["--merge-inbox"])
 
-    with patch.object(
-        main_module.obsidian_inbox_merge, "main", return_value=EMPTY_RESULT
+    with patch(
+        "obsidian_ai_hub.obsidian_inbox_merge.main", return_value=EMPTY_RESULT
     ):
         _run_cli(monkeypatch, ["--merge-inbox"])
 

@@ -24,7 +24,6 @@ def mock_dependencies():
         "pydantic": MagicMock(),
         "langchain_core.tools": MagicMock(),
         "langchain_core.messages": MagicMock(),
-        "sentence_transformers": MagicMock(),
     }
     with patch.dict(sys.modules, mock_modules):
         yield

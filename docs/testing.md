@@ -28,6 +28,11 @@ Use the application APIs to seed and inspect test records.
 - Keep vault, activity, research and healthcare export output under pytest's `tmp_path`.
 - Execute the test through pytest. Do not manually invoke a test function or
   copy its setup into `uv run python -`; doing so bypasses pytest isolation.
+- Tests never call a real embedding server. `tests/conftest.py` disables the
+  embedding client, so vector writes are skipped and search exercises the token
+  fallback. A test that needs vectors patches
+  `retrieval.service.get_embedder_for_model` with a deterministic fake
+  (see `tests/test_retrieval_memory.py`).
 
 ## One-off verification
 

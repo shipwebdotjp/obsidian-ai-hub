@@ -280,10 +280,7 @@ def test_build_index_uses_per_vault_source_and_storage(monkeypatch):
             captured.update(kwargs)
 
     monkeypatch.setattr(sync_valut, "SearchIndex", FakeIndex)
-    monkeypatch.setattr(sync_valut, "_prepare_model_cache_dir", lambda: None)
-    monkeypatch.setattr(
-        sync_valut, "SimpleSbertEmbeddings", lambda **kwargs: object()
-    )
+    monkeypatch.setattr(sync_valut, "get_embedder", lambda: object())
     descriptor = app_config.resolve_vault_descriptor("blog")
     sync_valut.build_vault_search_index("blog")
     sources = captured["sources"]

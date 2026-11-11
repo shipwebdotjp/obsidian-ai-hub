@@ -9,13 +9,13 @@ def current_model_fingerprint() -> str:
     """Return the embedding model fingerprint used for new index writes.
 
     The retrieval index shares the Vault index embedding model
-    (``VAULT_INDEX_EMBEDDER_MODEL``). The model name is stored in the catalog
+    (``EMBEDDING_MODEL``). The model name is stored in the catalog
     so a model change invalidates stale vectors instead of silently mixing
     embedding spaces.
     """
     from obsidian_ai_hub.utils import config
 
-    return str(config.VAULT_INDEX_EMBEDDER_MODEL)
+    return str(config.EMBEDDING_MODEL)
 
 
 def build_memory_index_text(memory: dict) -> str:

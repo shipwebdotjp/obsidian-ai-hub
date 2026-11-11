@@ -9,6 +9,7 @@ BASE="jp.shipweb.obsidian-ai-hub"
 HITL="jp.shipweb.obsidian-ai-hub.hitl-worker"
 WEB="jp.shipweb.obsidian-ai-hub.web"
 TTS="jp.shipweb.obsidian-ai-hub.tts"
+EMBEDDING="jp.shipweb.obsidian-ai-hub.embedding"
 
 args=("${@:-$BASE}")
 
@@ -23,12 +24,14 @@ for arg in "${args[@]}"; do
       names+=("$WEB") ;;
     "$TTS"|tts)
       names+=("$TTS") ;;
+    "$EMBEDDING"|embedding)
+      names+=("$EMBEDDING") ;;
     all)
       # The MLX TTS engine is optional and installed explicitly with `tts`.
-      names+=("$BASE" "$HITL" "$WEB") ;;
+      names+=("$BASE" "$HITL" "$WEB" "$EMBEDDING") ;;
     *)
       echo "Unknown service: $arg" >&2
-      echo "Usage: $0 [base|hitl-worker|web|tts|all]  (all = base + hitl-worker + web; TTS is optional)" >&2
+      echo "Usage: $0 [base|hitl-worker|web|tts|embedding|all]  (all = base + hitl-worker + web + embedding; TTS is optional)" >&2
       exit 1 ;;
   esac
 done
