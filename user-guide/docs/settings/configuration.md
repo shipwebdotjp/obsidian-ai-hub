@@ -34,7 +34,7 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 - `OBSIDIAN_AI_HUB_HOST` / `OBSIDIAN_AI_HUB_PORT` — 待ち受けアドレス / ポート。
 - `HEALTHCARE_SQLITE_PATH` / `HEALTHCARE_EXPORT_DIR` — ヘルスケア DB / エクスポート先。
 - `VAULT_INDEX_SQLITE_PATH` / `VAULT_INDEX_CHROMA_PATH` — Vault インデックス保存先。
-- `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` / `EMBEDDING_BATCH_SIZE` / `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_SERVER_DEVICE` / `EMBEDDING_SERVER_BATCH_SIZE` / `EMBEDDING_LOCAL_FILES_ONLY` / `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX` — 埋め込みモデル（`config.yml` の `embedding` を上書き）。
+- `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` / `EMBEDDING_BATCH_SIZE` / `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_SERVER_DEVICE` / `EMBEDDING_SERVER_BATCH_SIZE` / `EMBEDDING_LOCAL_FILES_ONLY` / `EMBEDDING_IDLE_UNLOAD_SECONDS` / `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX` — 埋め込みモデル（`config.yml` の `embedding` を上書き）。
 - `IMAGE_GENERATION_OUTPUT_DIR` — 生成画像の保存先（`config.yml` の `image_generation.output_dir` を上書き。既定は Vault 外）。
 
 ### 画像生成（任意）
@@ -277,6 +277,7 @@ embedding:
   server_device: mps                # mps | cuda | cpu
   server_batch_size: 16
   local_files_only: true
+  idle_unload_seconds: 900          # 未使用で解放し、次回利用時に再ロードする
   query_prefix: "クエリ: "
   document_prefix: "文章: "
 ```
@@ -293,6 +294,8 @@ embedding:
 - `server_batch_size` — サービス内部のバッチサイズ。
 - `local_files_only` — `true` なら Hugging Face から自動ダウンロードしません。モデルは事前に取得して
   ください。
+- `idle_unload_seconds` — サービスがモデルを解放するまでの未使用時間。解放後は次回の検索・同期で
+  再ロードします（既定 900 秒）。モデルは常駐しないため、使っていない間はメモリを占有しません。
 - 埋め込みに失敗した場合、検索は語句検索へ縮退します。長期記憶の書込みは失敗として扱い、
   正本を変更しません（黙って別モデルで埋め込むことはありません）。
 

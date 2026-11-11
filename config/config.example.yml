@@ -185,6 +185,7 @@ embedding:
   server_device: mps                # mps | cuda | cpu
   server_batch_size: 16
   local_files_only: true            # ネットワークからの自動ダウンロードをしない
+  idle_unload_seconds: 900          # 未使用で解放し、次回利用時に再ロードする
   # ruri models expect task prefixes; set both to "" for models without them.
   query_prefix: "クエリ: "
   document_prefix: "文章: "

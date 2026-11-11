@@ -46,6 +46,7 @@ _APP_ENV_VARS = [
     "EMBEDDING_SERVER_BATCH_SIZE",
     "EMBEDDING_SERVER_DEVICE",
     "EMBEDDING_LOCAL_FILES_ONLY",
+    "EMBEDDING_IDLE_UNLOAD_SECONDS",
     "EMBEDDING_QUERY_PREFIX",
     "EMBEDDING_DOCUMENT_PREFIX",
     "HUGGINGFACE_API_KEY",
@@ -2005,6 +2006,14 @@ EMBEDDING_LOCAL_FILES_ONLY = _bool_value(
         "EMBEDDING_LOCAL_FILES_ONLY", "embedding", "local_files_only", default=True
     ),
     True,
+)
+# The service loads the model on first use and releases it when idle for this
+# many seconds (same policy as STT).
+EMBEDDING_IDLE_UNLOAD_SECONDS = _positive_int(
+    _env_or_config(
+        "EMBEDDING_IDLE_UNLOAD_SECONDS", "embedding", "idle_unload_seconds", default=900
+    ),
+    900,
 )
 # ruri models expect task prefixes; other models usually do not.
 EMBEDDING_QUERY_PREFIX = str(

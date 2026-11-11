@@ -21,7 +21,9 @@ make reload-web           # plist 再読み込み（設定変更時）
 
 Vault 検索と長期記憶の意味検索に使う埋め込みモデルは、Web サーバーとは別の
 ローカルサービス（`obsidian_ai_hub.embedding_server`）が保持します。`make install-all` と
-`make restart` に含まれ、`127.0.0.1:8770` でのみ待ち受けます（[埋め込みモデル](settings/configuration.md#埋め込みモデル)）。
+`make restart` に含まれ、`127.0.0.1:8770` でのみ待ち受けます。モデルは初回利用時に読み込まれ、
+未使用が続くと解放されるため、使っていない間はメモリを占有しません
+（[埋め込みモデル](settings/configuration.md#埋め込みモデル)）。
 
 ```bash
 make install-embedding    # 初回のみ（LaunchAgent 登録）

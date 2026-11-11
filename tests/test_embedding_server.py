@@ -1,6 +1,8 @@
-"""Contract tests for the local embedding service app (fake model, no torch)."""
+"""Contract tests for the local embedding service (fake model, no torch)."""
 
 from __future__ import annotations
+
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -61,6 +63,7 @@ def test_health_reports_model(fake_client):
 
     assert response.status_code == 200
     assert response.json()["model"] == config.EMBEDDING_MODEL
+    assert response.json()["loaded"] is True
 
 
 def test_bind_address_follows_configured_base_url(monkeypatch):
@@ -72,3 +75,64 @@ def test_bind_address_refuses_non_loopback(monkeypatch):
     monkeypatch.setattr(config, "EMBEDDING_BASE_URL", "https://embeddings.example.com")
     with pytest.raises(RuntimeError, match="loopback"):
         server.bind_address()
+
+
+def test_model_loads_on_first_request(monkeypatch):
+    built: list[FakeModel] = []
+
+    def fake_build_model() -> FakeModel:
+        built.append(FakeModel())
+        return built[-1]
+
+    monkeypatch.setattr(server, "build_model", fake_build_model)
+    with TestClient(server.create_app()) as client:
+        assert client.get("/health").json()["loaded"] is False
+        client.post("/embed", json={"model": config.EMBEDDING_MODEL, "input": ["a"]})
+        client.post("/embed", json={"model": config.EMBEDDING_MODEL, "input": ["b"]})
+
+    assert len(built) == 1
+    assert built[0].calls == [["a"], ["b"]]
+
+
+def test_idle_model_is_unloaded_and_reloaded_on_next_request(monkeypatch):
+    built: list[FakeModel] = []
+
+    def fake_build_model() -> FakeModel:
+        built.append(FakeModel())
+        return built[-1]
+
+    monkeypatch.setattr(server, "build_model", fake_build_model)
+    monkeypatch.setattr(server, "_release_device_cache", lambda: None)
+    holder = server.EmbeddingModelHolder()
+
+    holder.encode(["a"])
+    assert holder.loaded is True
+
+    # Pretend the request happened long ago, then reap with a short idle time.
+    holder._last_used = time.monotonic() - 100
+    assert holder.unload_if_idle(50) is True
+    assert holder.loaded is False
+
+    holder.encode(["b"])
+    assert holder.loaded is True
+    assert len(built) == 2
+
+
+def test_recently_used_model_is_kept(monkeypatch):
+    monkeypatch.setattr(server, "build_model", lambda: FakeModel())
+    monkeypatch.setattr(server, "_release_device_cache", lambda: None)
+    holder = server.EmbeddingModelHolder()
+
+    holder.encode(["a"])
+    assert holder.unload_if_idle(60) is False
+    assert holder.loaded is True
+
+
+def test_zero_idle_seconds_disables_unload(monkeypatch):
+    monkeypatch.setattr(server, "build_model", lambda: FakeModel())
+    holder = server.EmbeddingModelHolder()
+
+    holder.encode(["a"])
+    holder._last_used = 0.0
+    assert holder.unload_if_idle(0) is False
+    assert holder.loaded is True
