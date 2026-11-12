@@ -398,6 +398,19 @@ describe("NewsPage", () => {
     );
   });
 
+  it("scrolls the results to the top when the page changes", async () => {
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    const list = screen.getByTestId("news-list-scroll");
+    list.scrollTop = 400;
+
+    await user.click(screen.getByRole("button", { name: "次へ" }));
+
+    await waitFor(() => expect(list.scrollTop).toBe(0));
+  });
+
   it("does not fetch the stale page when a filter changes", async () => {
     useDesktopViewport();
     const user = userEvent.setup();

@@ -479,6 +479,7 @@ export default function NewsPage() {
   const sheetWasOpenRef = useRef(false);
 
   const requestRef = useRef(0);
+  const listScrollRef = useRef<HTMLDivElement>(null);
 
   const filtersSignature = useMemo(
     () =>
@@ -566,6 +567,10 @@ export default function NewsPage() {
     debouncedQuery,
     refreshKey,
   ]);
+
+  useEffect(() => {
+    if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
+  }, [page]);
 
   const closeSheet = useCallback(() => {
     setSheetOpen(false);
@@ -1026,8 +1031,10 @@ export default function NewsPage() {
       )}
 
       <div
+        ref={listScrollRef}
         className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4"
         aria-busy={loading}
+        data-testid="news-list-scroll"
       >
         {renderBody()}
       </div>
