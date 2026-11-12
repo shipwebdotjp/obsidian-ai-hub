@@ -325,7 +325,7 @@ function NewsCard({
         {displayedAt && (
           <span>{formatDateTime(displayedAt, { omitYear: true })}</span>
         )}
-        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
+        <span className="relative rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
           <span className="sr-only">スコア </span>
           {article.score}
         </span>
