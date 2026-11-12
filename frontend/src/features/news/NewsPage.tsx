@@ -82,11 +82,6 @@ function FilterGroup({
 }: FilterGroupProps) {
   const [filterQuery, setFilterQuery] = useState("");
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  const labels = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const option of options) map.set(option.value, option.label);
-    return map;
-  }, [options]);
 
   const normalizedFilter = filterQuery.trim().toLocaleLowerCase();
   const visibleOptions = normalizedFilter
@@ -112,41 +107,28 @@ function FilterGroup({
       }`}
       data-testid={`${testIdPrefix}-group`}
     >
-      <p
-        id={`${testIdPrefix}-label`}
-        className={
-          hideTitle ? "sr-only" : "mb-1 text-xs font-semibold text-slate-600"
-        }
-      >
-        {title}
-      </p>
-      {selected.length > 0 && (
-        <div className="mb-2 flex flex-wrap items-center gap-1">
-          {selected.map((value) => (
-            <span
-              key={value}
-              className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700"
-            >
-              {labels.get(value) ?? value}
-              <button
-                type="button"
-                aria-label={`${labels.get(value) ?? value} の選択を解除`}
-                data-testid={`${testIdPrefix}-remove-${encodeURIComponent(value)}`}
-                onClick={() => onChange(selected.filter((item) => item !== value))}
-                className="cursor-pointer text-slate-500 hover:text-slate-900"
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          <button
-            type="button"
-            data-testid={`${testIdPrefix}-clear`}
-            onClick={() => onChange([])}
-            className="cursor-pointer rounded px-1 text-xs text-blue-700 hover:bg-blue-50"
+      {hideTitle ? (
+        <p id={`${testIdPrefix}-label`} className="sr-only">
+          {title}
+        </p>
+      ) : (
+        <div className="mb-1 flex min-h-5 items-center justify-between gap-2">
+          <p
+            id={`${testIdPrefix}-label`}
+            className="text-xs font-semibold text-slate-600"
           >
-            全解除
-          </button>
+            {title}
+          </p>
+          {selected.length > 0 && (
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-clear`}
+              onClick={() => onChange([])}
+              className="shrink-0 cursor-pointer rounded px-1 text-xs text-blue-700 hover:bg-blue-50"
+            >
+              全解除
+            </button>
+          )}
         </div>
       )}
       {searchable && (
@@ -195,37 +177,100 @@ function CollapsibleFilterSection({
   title,
   count,
   testId,
+  onClear,
   children,
 }: {
   title: string;
   count: number;
   testId: string;
+  onClear: () => void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <section className="rounded border border-slate-200">
-      <button
-        type="button"
-        aria-expanded={open}
-        data-testid={testId}
-        onClick={() => setOpen((value) => !value)}
-        className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-      >
-        <span className="flex items-center gap-2">
-          {title}
-          {count > 0 && (
-            <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
-              {count}
-            </span>
-          )}
-        </span>
-        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-      </button>
+      <div className="flex items-center gap-2 pr-3">
+        <button
+          type="button"
+          aria-expanded={open}
+          data-testid={testId}
+          onClick={() => setOpen((value) => !value)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center justify-between px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          <span className="flex items-center gap-2">
+            {title}
+            {count > 0 && (
+              <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                {count}
+              </span>
+            )}
+          </span>
+          {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
+        {count > 0 && (
+          <button
+            type="button"
+            data-testid={`${testId}-clear`}
+            onClick={onClear}
+            className="shrink-0 cursor-pointer rounded px-1 text-xs text-blue-700 hover:bg-blue-50"
+          >
+            全解除
+          </button>
+        )}
+      </div>
       {open && (
         <div className="border-t border-slate-100 px-3 py-2">{children}</div>
       )}
     </section>
+  );
+}
+
+interface FilterSummaryEntry {
+  key: string;
+  label: string;
+  values: string[];
+}
+
+function FilterSummary({ entries }: { entries: FilterSummaryEntry[] }) {
+  if (entries.length === 0) {
+    return (
+      <p
+        className="min-w-0 flex-1 text-xs text-slate-500"
+        data-testid="news-filter-summary"
+      >
+        <span data-testid="news-filter-summary-empty">
+          ソース・カテゴリ・タグは未選択
+        </span>
+      </p>
+    );
+  }
+
+  return (
+    <div
+      className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+      data-testid="news-filter-summary"
+    >
+      {entries.map((entry) => {
+        const visibleValues = entry.values.slice(0, 2);
+        const remaining = entry.values.length - visibleValues.length;
+        return (
+          <span
+            key={entry.key}
+            className="inline-flex min-w-0 items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs"
+            data-testid={`news-filter-summary-${entry.key}`}
+          >
+            <span className="shrink-0 text-slate-500">{entry.label}</span>
+            <span
+              className="min-w-0 max-w-[12rem] truncate text-slate-700"
+              title={entry.values.join(", ")}
+            >
+              {visibleValues.join(", ")}
+              {remaining > 0 && ` 他${remaining}件`}
+            </span>
+          </span>
+        );
+      })}
+    </div>
   );
 }
 
@@ -427,6 +472,7 @@ export default function NewsPage() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [refreshKey, setRefreshKey] = useState(0);
 
+  const [desktopFiltersOpen, setDesktopFiltersOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [draft, setDraft] = useState<FilterState | null>(null);
   const sheetTriggerRef = useRef<HTMLButtonElement>(null);
@@ -598,6 +644,38 @@ export default function NewsPage() {
       })),
     [data?.tags],
   );
+
+  const filterSummaryEntries = useMemo<FilterSummaryEntry[]>(() => {
+    const sourceNames = new Map<number, string>();
+    for (const source of data?.sources ?? []) {
+      sourceNames.set(source.source_id, source.name);
+    }
+    const entries: FilterSummaryEntry[] = [];
+    if (filters.sourceIds.length > 0) {
+      entries.push({
+        key: "sources",
+        label: "ソース",
+        values: filters.sourceIds.map(
+          (sourceId) => sourceNames.get(sourceId) ?? `#${sourceId}`,
+        ),
+      });
+    }
+    if (filters.categories.length > 0) {
+      entries.push({
+        key: "categories",
+        label: "カテゴリ",
+        values: filters.categories,
+      });
+    }
+    if (filters.tags.length > 0) {
+      entries.push({
+        key: "tags",
+        label: "タグ",
+        values: filters.tags,
+      });
+    }
+    return entries;
+  }, [data?.sources, filters.sourceIds, filters.categories, filters.tags]);
 
   const openSheet = () => {
     setDraft(filters);
@@ -890,21 +968,60 @@ export default function NewsPage() {
       </header>
 
       {isDesktop && (
-        <section className="shrink-0 border-b border-slate-200 bg-white p-3">
-          <div className="grid gap-3 md:grid-cols-3">
-            {sourceGroup(filters, (next) =>
-              setFilters((previous) => ({ ...previous, sourceIds: next })),
-              { grow: true },
-            )}
-            {categoryGroup(filters, (next) =>
-              setFilters((previous) => ({ ...previous, categories: next })),
-              { grow: true },
-            )}
-            {tagGroup(filters, (next) =>
-              setFilters((previous) => ({ ...previous, tags: next })),
-              { grow: true },
-            )}
+        <section
+          className="shrink-0 border-b border-slate-200 bg-white"
+          aria-label="絞り込み条件"
+        >
+          <div className="flex items-center gap-2 px-3 py-2">
+            <button
+              type="button"
+              aria-expanded={desktopFiltersOpen}
+              aria-controls={
+                desktopFiltersOpen ? "news-filter-panel" : undefined
+              }
+              data-testid="news-filter-toggle"
+              onClick={() => setDesktopFiltersOpen((value) => !value)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              絞り込み
+              {activeFilterCount(filters) > 0 && (
+                <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  {activeFilterCount(filters)}
+                </span>
+              )}
+              {desktopFiltersOpen ? (
+                <ChevronUp size={14} aria-hidden="true" />
+              ) : (
+                <ChevronDown size={14} aria-hidden="true" />
+              )}
+            </button>
+            <FilterSummary entries={filterSummaryEntries} />
           </div>
+          {desktopFiltersOpen && (
+            <div
+              id="news-filter-panel"
+              className="border-t border-slate-100 p-3"
+            >
+              <div className="grid gap-3 md:grid-cols-3">
+                {sourceGroup(filters, (next) =>
+                  setFilters((previous) => ({ ...previous, sourceIds: next })),
+                  { grow: true },
+                )}
+                {categoryGroup(filters, (next) =>
+                  setFilters((previous) => ({
+                    ...previous,
+                    categories: next,
+                  })),
+                  { grow: true },
+                )}
+                {tagGroup(filters, (next) =>
+                  setFilters((previous) => ({ ...previous, tags: next })),
+                  { grow: true },
+                )}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1057,6 +1174,11 @@ export default function NewsPage() {
                 title="ソース"
                 count={draft.sourceIds.length}
                 testId="news-source-section"
+                onClear={() =>
+                  setDraft((previous) =>
+                    previous ? { ...previous, sourceIds: [] } : previous,
+                  )
+                }
               >
                 {sourceGroup(
                   draft,
@@ -1071,6 +1193,11 @@ export default function NewsPage() {
                 title="カテゴリ"
                 count={draft.categories.length}
                 testId="news-category-section"
+                onClear={() =>
+                  setDraft((previous) =>
+                    previous ? { ...previous, categories: [] } : previous,
+                  )
+                }
               >
                 {categoryGroup(
                   draft,
@@ -1085,6 +1212,11 @@ export default function NewsPage() {
                 title="タグ"
                 count={draft.tags.length}
                 testId="news-tag-section"
+                onClear={() =>
+                  setDraft((previous) =>
+                    previous ? { ...previous, tags: [] } : previous,
+                  )
+                }
               >
                 {tagGroup(
                   draft,

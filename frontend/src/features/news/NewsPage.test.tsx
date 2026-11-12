@@ -77,6 +77,10 @@ function lastParams() {
   return mockListNews.mock.calls.at(-1)?.[0];
 }
 
+async function toggleDesktopFilters(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByTestId("news-filter-toggle"));
+}
+
 describe("NewsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -202,6 +206,24 @@ describe("NewsPage", () => {
     expect(mockListNews).not.toHaveBeenCalled();
   });
 
+  it("clears a mobile filter group from its section header", async () => {
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    await user.click(screen.getByTestId("news-filter-open"));
+    await user.click(screen.getByTestId("news-source-section"));
+    await user.click(screen.getByTestId("news-source-1"));
+
+    expect(screen.getByTestId("news-source-1")).toBeChecked();
+    await user.click(screen.getByTestId("news-source-section-clear"));
+
+    expect(screen.getByTestId("news-source-1")).not.toBeChecked();
+    expect(
+      screen.queryByTestId("news-source-section-clear"),
+    ).not.toBeInTheDocument();
+  });
+
   it("resets the mobile filter draft to the defaults", async () => {
     const user = userEvent.setup();
     render(<NewsPage />);
@@ -293,6 +315,7 @@ describe("NewsPage", () => {
       );
     });
 
+    await toggleDesktopFilters(user);
     await user.click(screen.getByTestId("news-source-1"));
     await user.click(screen.getByTestId("news-source-2"));
     await user.click(screen.getByTestId("news-category-ai"));
@@ -310,6 +333,71 @@ describe("NewsPage", () => {
     });
   });
 
+  it("collapses desktop filters by default and toggles them from the keyboard", async () => {
+    useDesktopViewport();
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    const toggle = screen.getByTestId("news-filter-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("news-filter-summary-empty")).toBeInTheDocument();
+    expect(screen.queryByTestId("news-source-group")).not.toBeInTheDocument();
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("news-source-group")).toBeInTheDocument();
+    expect(screen.getByTestId("news-filter-summary-empty")).toBeInTheDocument();
+
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("news-source-group")).not.toBeInTheDocument();
+    expect(screen.getByTestId("news-filter-summary-empty")).toBeInTheDocument();
+  });
+
+  it("summarizes selected filters while the desktop panel is collapsed", async () => {
+    useDesktopViewport();
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    await toggleDesktopFilters(user);
+    await user.click(screen.getByTestId("news-source-1"));
+    await user.click(screen.getByTestId("news-category-ai"));
+    await user.click(screen.getByTestId("news-tag-agent"));
+
+    await waitFor(() => {
+      expect(mockListNews).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source_id: [1],
+          category: ["ai"],
+          tag: ["agent"],
+        }),
+      );
+    });
+
+    expect(screen.getByTestId("news-filter-summary-sources")).toHaveTextContent(
+      "Source One",
+    );
+
+    await toggleDesktopFilters(user);
+    expect(screen.getByTestId("news-filter-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.queryByTestId("news-source-group")).not.toBeInTheDocument();
+    expect(screen.getByTestId("news-filter-summary-sources")).toHaveTextContent(
+      "Source One",
+    );
+    expect(
+      screen.getByTestId("news-filter-summary-categories"),
+    ).toHaveTextContent("ai");
+    expect(screen.getByTestId("news-filter-summary-tags")).toHaveTextContent(
+      "agent",
+    );
+  });
+
   it("does not fetch the stale page when a filter changes", async () => {
     useDesktopViewport();
     const user = userEvent.setup();
@@ -324,6 +412,7 @@ describe("NewsPage", () => {
     });
 
     mockListNews.mockClear();
+    await toggleDesktopFilters(user);
     await user.click(screen.getByTestId("news-source-1"));
     await waitFor(() => {
       expect(mockListNews).toHaveBeenLastCalledWith(
@@ -342,6 +431,7 @@ describe("NewsPage", () => {
     render(<NewsPage />);
 
     expect(await screen.findByText("Article One")).toBeInTheDocument();
+    await toggleDesktopFilters(user);
     await user.click(screen.getByTestId("news-source-1"));
     await waitFor(() => {
       expect(mockListNews).toHaveBeenLastCalledWith(
