@@ -22,7 +22,15 @@ export function formatYmdWithDow(ymd: string): string {
   return ymd.replace(/-/g, "/") + `(${dow})`;
 }
 
-export function formatDateTime(isoString: string): string {
+export interface FormatDateTimeOptions {
+  /** 年を省略する（例: 11/12(木) 09:00）。 */
+  omitYear?: boolean;
+}
+
+export function formatDateTime(
+  isoString: string,
+  options: FormatDateTimeOptions = {},
+): string {
   if (!isoString) return "";
   const date = new Date(isoString);
   if (isNaN(date.getTime())) return "";
@@ -33,5 +41,6 @@ export function formatDateTime(isoString: string): string {
   const dow = weekdays[date.getDay()];
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
-  return `${y}/${m}/${d}(${dow}) ${hh}:${mm}`;
+  const datePart = options.omitYear ? `${m}/${d}(${dow})` : `${y}/${m}/${d}(${dow})`;
+  return `${datePart} ${hh}:${mm}`;
 }

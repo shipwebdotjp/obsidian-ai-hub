@@ -104,19 +104,22 @@ function FilterGroup({
   };
 
   return (
-    <fieldset
+    <div
+      role="group"
+      aria-labelledby={`${testIdPrefix}-label`}
       className={`min-w-0 ${framed ? "rounded border border-slate-200 p-3" : ""} ${
-        grow ? "flex h-full min-h-0 flex-col" : ""
+        grow ? "flex h-60 min-h-0 flex-col" : ""
       }`}
       data-testid={`${testIdPrefix}-group`}
     >
-      <legend
+      <p
+        id={`${testIdPrefix}-label`}
         className={
-          hideTitle ? "sr-only" : "px-1 text-xs font-semibold text-slate-600"
+          hideTitle ? "sr-only" : "mb-1 text-xs font-semibold text-slate-600"
         }
       >
         {title}
-      </legend>
+      </p>
       {selected.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1">
           {selected.map((value) => (
@@ -160,7 +163,7 @@ function FilterGroup({
       )}
       <div
         className={`space-y-1 overflow-y-auto pr-1 ${
-          grow ? "min-h-0 max-h-40 flex-1" : "max-h-40"
+          grow ? "min-h-0 flex-1" : "max-h-40"
         }`}
       >
         {visibleOptions.map((option) => (
@@ -184,7 +187,7 @@ function FilterGroup({
           <p className="text-xs text-slate-400">該当する選択肢がありません</p>
         )}
       </div>
-    </fieldset>
+    </div>
   );
 }
 
@@ -263,7 +266,7 @@ function NewsCard({
       className="rounded border border-slate-200 bg-white p-4"
       data-testid="news-card"
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start gap-3">
         <div className="flex min-w-0 items-start gap-1">
           <h2 className="min-w-0 text-sm font-semibold text-slate-900">
             {hasLongSummary ? (
@@ -294,9 +297,6 @@ function NewsCard({
             </a>
           )}
         </div>
-        <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-          スコア {article.score}
-        </span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
         {article.source_name &&
@@ -322,7 +322,13 @@ function NewsCard({
             {article.category}
           </button>
         )}
-        {displayedAt && <span>{formatDateTime(displayedAt)}</span>}
+        {displayedAt && (
+          <span>{formatDateTime(displayedAt, { omitYear: true })}</span>
+        )}
+        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
+          <span className="sr-only">スコア </span>
+          {article.score}
+        </span>
       </div>
       {tags.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
