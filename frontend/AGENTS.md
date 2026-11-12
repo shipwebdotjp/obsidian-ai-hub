@@ -58,7 +58,7 @@
 共有ユーティリティ `src/utils/date.ts` を使用する。
 
 - `formatYmdWithDow(ymd: string): string` — YYYY-MM-DD → `YYYY/MM/DD(曜)`
-- `formatDateTime(isoString: string): string` — ISO 8601 → `YYYY/MM/DD(曜) HH:mm`（ブラウザのローカルタイムゾーン）
+- `formatDateTime(isoString: string, options?: { omitYear?: boolean }): string` — ISO 8601 → `YYYY/MM/DD(曜) HH:mm`（ブラウザのローカルタイムゾーン）。`omitYear: true` で年を省略する
 - 不正な値・未設定値は空文字を返し、呼び出し側で非表示とする
 
 ## 選択状態の伝播
@@ -71,6 +71,12 @@
 
 - 行切替時に詳細パネルを `key` で強制再マウントしない
 - ロード時はローディング表示を出し、切替中は直前の内容を維持する
+
+## スクロール領域と `sr-only`
+
+- Tailwind の `sr-only` は `position: absolute` を伴う。スクロール可能な一覧・カード内に置くときは、置く要素に `relative` を付け、包含ブロックをその場に閉じ込める
+- `relative` がないと、非表示ラベルが記事の文書上の位置に応じて `document` のスクロール高さを押し広げ、ページ全体のスクロールバーや下部の余白を生む
+- 一覧ページに `sr-only` を追加・変更したら、DevTools などで `document.documentElement.scrollHeight` がビューポート高さと一致することを確認する
 
 ## データ属性（E2E テスト用）
 
