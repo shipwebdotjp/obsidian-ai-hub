@@ -93,6 +93,77 @@ def test_execution_logs_apis(loopback_client, test_memory_db_path):
     assert llm_detail["finish_reason"] == "stop"
 
 
+def test_backup_detail_returns_target_results(loopback_client, test_memory_db_path):
+    from obsidian_ai_hub.backup.service import BackupReport, BackupTargetResult
+
+    run_id = str(uuid.uuid4())
+    execution_logger.start_command_run(run_id, "backup", {})
+    execution_logger.record_backup_run_targets(
+        run_id,
+        BackupReport(
+            targets=(
+                BackupTargetResult(
+                    source="/source-one",
+                    destination="/dest-one",
+                    status="failed",
+                    error_message="rsync failed (exit 1): permission denied",
+                ),
+                BackupTargetResult(
+                    source="/source-two",
+                    destination="/dest-two",
+                    status="succeeded",
+                ),
+            )
+        ).targets,
+    )
+    try:
+        raise RuntimeError("Backup failed")
+    except RuntimeError as exc:
+        execution_logger.fail_command_run(run_id, exc, summary="1/2 対象完了")
+
+    res = loopback_client.get(f"/api/v1/execution-logs/commands/{run_id}")
+    assert res.status_code == 200
+    detail = res.json()
+    assert detail["status"] == "failed"
+    assert detail["summary"] == "1/2 対象完了"
+    assert detail["backup_targets"] == [
+        {
+            "target_order": 1,
+            "source": "/source-one",
+            "destination": "/dest-one",
+            "status": "failed",
+            "error_message": "rsync failed (exit 1): permission denied",
+        },
+        {
+            "target_order": 2,
+            "source": "/source-two",
+            "destination": "/dest-two",
+            "status": "succeeded",
+            "error_message": None,
+        },
+    ]
+
+    # A backup run recorded before target results existed stays readable, and
+    # non-backup commands do not gain a target array.
+    old_run_id = str(uuid.uuid4())
+    execution_logger.start_command_run(old_run_id, "backup", {})
+    execution_logger.succeed_command_run(old_run_id, "done")
+
+    old_detail = loopback_client.get(
+        f"/api/v1/execution-logs/commands/{old_run_id}"
+    ).json()
+    assert old_detail["backup_targets"] == []
+
+    other_run_id = str(uuid.uuid4())
+    execution_logger.start_command_run(other_run_id, "other_command", {})
+    execution_logger.succeed_command_run(other_run_id, "done")
+
+    other_detail = loopback_client.get(
+        f"/api/v1/execution-logs/commands/{other_run_id}"
+    ).json()
+    assert other_detail["backup_targets"] is None
+
+
 def test_llm_detail_exposes_agent_run_attribution(loopback_client, test_memory_db_path):
     call_id = "call_agent_attribution_api"
     execution_logger.start_llm_call(

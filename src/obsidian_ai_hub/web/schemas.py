@@ -1243,6 +1243,14 @@ class ExecutionChildLLMCall(BaseModel):
     exception_message: Optional[str] = None
 
 
+class BackupRunTarget(BaseModel):
+    target_order: int
+    source: str
+    destination: str
+    status: Literal["succeeded", "failed"]
+    error_message: Optional[str] = None
+
+
 class CommandRunDetail(BaseModel):
     run_id: str
     command: str
@@ -1255,6 +1263,7 @@ class CommandRunDetail(BaseModel):
     exception_message: Optional[str] = None
     traceback: Optional[str] = None
     llm_calls: list[ExecutionChildLLMCall] = []
+    backup_targets: Optional[list[BackupRunTarget]] = None
 
 
 class LLMToolCallDetail(BaseModel):

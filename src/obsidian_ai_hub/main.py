@@ -508,17 +508,22 @@ def main():
     ran = False
 
     def run_and_log(fn, name: str, cmd_args: dict = None, job_id: str = None,
-                    empty_result_predicate=None):
+                    empty_result_predicate=None, backup_report: bool = False):
         import uuid
         from obsidian_ai_hub.utils import execution_logger
 
         run_id = str(uuid.uuid4())
         token = execution_logger.current_run_id.set(run_id)
 
+        def record_backup_targets(report):
+            if backup_report and isinstance(report, do_backup.BackupReport):
+                execution_logger.record_backup_run_targets(run_id, report.targets)
+
         execution_logger.start_command_run(run_id, name, cmd_args or {})
         print(f"[START] {name} at {datetime.now().isoformat()}")
         try:
             res = fn()
+            record_backup_targets(res)
             execution_logger.succeed_command_run(run_id, res)
             if job_id is not None:
                 is_empty = bool(empty_result_predicate(res)) if empty_result_predicate else False
@@ -541,7 +546,13 @@ def main():
             raise
         except Exception as e:
             print(f"[ERROR] {name}: {type(e).__name__}")
-            execution_logger.fail_command_run(run_id, e)
+            if backup_report and isinstance(e, do_backup.BackupError) and e.report is not None:
+                record_backup_targets(e.report)
+                execution_logger.fail_command_run(
+                    run_id, e, summary=str(e.report)
+                )
+            else:
+                execution_logger.fail_command_run(run_id, e)
             if job_id is not None:
                 execution_logger.upsert_job_state(job_id, error=e)
             raise
@@ -874,7 +885,7 @@ def main():
         run_and_log(lambda: summerize_day.main(args.day_date), "summerize_day", {"day_date": args.day_date})
         ran = True
     if args.backup:
-        run_and_log(do_backup.main, "backup", {})
+        run_and_log(do_backup.main, "backup", {}, backup_report=True)
         ran = True
     if args.notify_today_schedule:
         run_and_log(notify_today_schedule.main, "notify_today_schedule", {})

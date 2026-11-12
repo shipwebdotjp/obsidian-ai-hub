@@ -1,18 +1,23 @@
 """CLI wrapper for the backup synchronization service."""
 
-from obsidian_ai_hub.backup.service import BackupError, run_backup
+from obsidian_ai_hub.backup.service import (
+    BackupError,
+    BackupReport,
+    BackupTargetResult,
+    run_backup,
+)
 
-__all__ = ["BackupError", "main"]
+__all__ = ["BackupError", "BackupReport", "BackupTargetResult", "main"]
 
 
-def main():
+def main() -> BackupReport:
     """Synchronize configured folders using rsync.
 
     Mirrors each configured source into its destination. If any rsync
     invocation fails the script exits with a non-zero code raised as
-    :class:`BackupError`.
+    :class:`BackupError`, which carries the per-target report.
     """
-    run_backup()
+    return run_backup()
 
 
 if __name__ == "__main__":

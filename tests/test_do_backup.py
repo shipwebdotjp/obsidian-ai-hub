@@ -178,6 +178,24 @@ def test_backup_error_includes_rsync_stderr(monkeypatch, tmp_path):
     assert sync_calls[0][2]["encoding"] == "utf-8"
     assert sync_calls[0][2]["errors"] == "backslashreplace"
 
+    # The failing target does not stop later targets, and the report keeps
+    # both outcomes in configured execution order.
+    assert len(sync_calls) == 2
+    report = exc_info.value.report
+    assert report is not None
+    assert report.total == 2
+    assert report.succeeded_count == 1
+    assert report.failed_count == 1
+    assert [
+        (target.source, target.destination, target.status)
+        for target in report.targets
+    ] == [
+        ("/source-one", str(tmp_path / "one"), "failed"),
+        ("/source-two", str(tmp_path / "two"), "succeeded"),
+    ]
+    assert "rsync: permission denied" in (report.targets[0].error_message or "")
+    assert report.summary == "1/2 対象完了"
+
 
 def test_excludes_appended_in_order_after_ds_store(monkeypatch, tmp_path):
     dest = str(tmp_path / "one")
@@ -409,9 +427,12 @@ def test_do_backup_main_wraps_service(monkeypatch, tmp_path):
     )
     _patch_run(monkeypatch, sync_results=[SimpleNamespace(returncode=0, stderr="")])
 
-    do_backup.main()
+    report = do_backup.main()
 
     assert do_backup.BackupError is backup_service.BackupError
+    assert report.total == 1
+    assert report.succeeded_count == 1
+    assert report.failed_count == 0
 
 
 def test_fake_gnu_rsync_receives_args_without_touching_source(monkeypatch, tmp_path):

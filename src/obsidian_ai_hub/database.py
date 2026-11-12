@@ -807,6 +807,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 81:
         run_migration_v82(conn)
 
+    if current_version <= 82:
+        run_migration_v83(conn)
+
     return conn
 
 
@@ -1994,6 +1997,36 @@ def run_migration_v82(conn: sqlite3.Connection) -> None:
         "WHERE review_policy IS NULL OR review_policy NOT IN ('scheduled', 'permanent');"
     )
     conn.execute("PRAGMA user_version = 82;")
+    conn.commit()
+
+
+def run_migration_v83(conn: sqlite3.Connection) -> None:
+    """Run migration for version 83 (backup_run_targets).
+
+    Stores per-target outcomes for a ``--backup`` command run so the execution
+    log can show which configured source -> destination pairs completed. Rows
+    belong to the parent run and are removed with it.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS backup_run_targets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL
+                REFERENCES command_runs(run_id) ON DELETE CASCADE,
+            target_order INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('succeeded', 'failed')),
+            error_message TEXT,
+            UNIQUE (run_id, target_order)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_backup_run_targets_run_order "
+        "ON backup_run_targets(run_id, target_order);"
+    )
+    conn.execute("PRAGMA user_version = 83;")
     conn.commit()
 
 

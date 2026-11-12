@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+from dataclasses import dataclass
+from typing import Literal, Optional
 
 from obsidian_ai_hub.utils import config
 
@@ -18,9 +20,56 @@ logger = logging.getLogger(__name__)
 _DEFAULT_RSYNC_EXECUTABLE = "rsync"
 _OPENRSYNC_MARKER = "openrsync"
 
+BackupTargetStatus = Literal["succeeded", "failed"]
+
+
+@dataclass(frozen=True)
+class BackupTargetResult:
+    """Outcome of one configured source -> destination pair."""
+
+    source: str
+    destination: str
+    status: BackupTargetStatus
+    error_message: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class BackupReport:
+    """Per-target outcomes in configured execution order."""
+
+    targets: tuple[BackupTargetResult, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return len(self.targets)
+
+    @property
+    def succeeded_count(self) -> int:
+        return sum(1 for target in self.targets if target.status == "succeeded")
+
+    @property
+    def failed_count(self) -> int:
+        return sum(1 for target in self.targets if target.status == "failed")
+
+    @property
+    def summary(self) -> str:
+        return f"{self.succeeded_count}/{self.total} 対象完了"
+
+    def __str__(self) -> str:
+        return self.summary
+
 
 class BackupError(RuntimeError):
-    """Raised when configuration or one or more backup synchronizations fail."""
+    """Raised when configuration or one or more backup synchronizations fail.
+
+    When the failure happened after per-target execution started, ``report``
+    keeps every attempted target so the CLI can persist partial results.
+    Validation failures leave it ``None``.
+    """
+
+    def __init__(self, message: str, report: Optional[BackupReport] = None):
+        super().__init__(message)
+        self.report = report
 
 
 def _resolve_executable() -> str:
@@ -77,14 +126,15 @@ def _preflight(executable: str) -> None:
         )
 
 
-def run_backup() -> None:
+def run_backup() -> BackupReport:
     """Mirror configured folders with rsync.
 
     Uses ``-a --inplace --delete --delete-excluded`` to mirror each source into
     its destination. Configuration and the rsync executable are validated
     before any destination directory is created. If any rsync invocation fails,
     every pair is still attempted and a single :class:`BackupError` aggregates
-    the failures at the end.
+    the failures at the end while carrying a :class:`BackupReport` with each
+    target's outcome.
     """
     sync_folders = config.BACKUP_SYNC_FOLDERS
 
@@ -99,6 +149,7 @@ def run_backup() -> None:
     executable = _resolve_executable()
     _preflight(executable)
 
+    results: list[BackupTargetResult] = []
     errors = []
     for pair in sync_folders:
         if not isinstance(pair, dict):
@@ -116,6 +167,14 @@ def run_backup() -> None:
             message = f"Failed to create backup destination {dest!r}: {exc}"
             logger.exception(message)
             errors.append(message)
+            results.append(
+                BackupTargetResult(
+                    source=src,
+                    destination=dest,
+                    status="failed",
+                    error_message=message,
+                )
+            )
             continue
 
         # Per-pair excludes are passed through to rsync unmodified, in listed
@@ -175,11 +234,27 @@ def run_backup() -> None:
             )
             logger.error(message)
             errors.append(message)
+            results.append(
+                BackupTargetResult(
+                    source=src,
+                    destination=dest,
+                    status="failed",
+                    error_message=message,
+                )
+            )
             continue
         except OSError as exc:
             message = f"Failed to run rsync executable {executable!r}: {exc}"
             logger.error(message)
             errors.append(message)
+            results.append(
+                BackupTargetResult(
+                    source=src,
+                    destination=dest,
+                    status="failed",
+                    error_message=message,
+                )
+            )
             continue
 
         if proc.returncode != 0:
@@ -192,6 +267,25 @@ def run_backup() -> None:
                 message = f"{message}: {stderr}"
             logger.error(message)
             errors.append(message)
+            results.append(
+                BackupTargetResult(
+                    source=src,
+                    destination=dest,
+                    status="failed",
+                    error_message=message,
+                )
+            )
+            continue
 
+        results.append(
+            BackupTargetResult(
+                source=src,
+                destination=dest,
+                status="succeeded",
+            )
+        )
+
+    report = BackupReport(targets=tuple(results))
     if errors:
-        raise BackupError("Backup failed:\n" + "\n".join(errors))
+        raise BackupError("Backup failed:\n" + "\n".join(errors), report=report)
+    return report

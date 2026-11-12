@@ -33,6 +33,14 @@ interface ExecutionChildLLMCall {
   exception_message?: string;
 }
 
+interface BackupRunTarget {
+  target_order: number;
+  source: string;
+  destination: string;
+  status: "succeeded" | "failed";
+  error_message?: string | null;
+}
+
 interface CommandRunDetail {
   run_id: string;
   command: string;
@@ -45,6 +53,7 @@ interface CommandRunDetail {
   exception_message?: string;
   traceback?: string;
   llm_calls: ExecutionChildLLMCall[];
+  backup_targets?: BackupRunTarget[] | null;
 }
 
 interface LLMToolCallDetail {
@@ -277,6 +286,10 @@ export default function ExecutionLogPage() {
     minOther: 400,
     storageKey: "execution-logs",
   });
+
+  const backupTargets = cmdDetail?.backup_targets ?? [];
+  const backupSucceeded = backupTargets.filter((t) => t.status === "succeeded");
+  const backupFailed = backupTargets.filter((t) => t.status === "failed");
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-slate-50">
@@ -535,6 +548,71 @@ export default function ExecutionLogPage() {
                   <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">結果要約</h3>
                   <div className="bg-slate-50 border border-slate-200 text-slate-800 text-sm p-4 rounded break-all whitespace-pre-wrap">
                     {cmdDetail.summary}
+                  </div>
+                </div>
+              )}
+
+              {/* Backup target results (only present for backup runs) */}
+              {backupTargets.length > 0 && (
+                <div>
+                  <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                    バックアップ対象 ({backupSucceeded.length}/{backupTargets.length} 完了)
+                  </h3>
+                  <div className="space-y-4">
+                    {backupSucceeded.length > 0 && (
+                      <div data-testid="backup-target-succeeded">
+                        <div className="text-xs font-bold text-emerald-700 mb-2">
+                          完了 ({backupSucceeded.length})
+                        </div>
+                        <div className="border border-emerald-200 rounded divide-y divide-emerald-100 overflow-hidden">
+                          {backupSucceeded.map((target) => (
+                            <div
+                              key={target.target_order}
+                              data-testid="backup-target"
+                              className="p-3 bg-emerald-50/40"
+                            >
+                              <div className="text-xs font-mono text-slate-700 break-all">
+                                {target.source}
+                              </div>
+                              <div className="text-xs font-mono text-slate-500 break-all mt-1">
+                                → {target.destination}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {backupFailed.length > 0 && (
+                      <div data-testid="backup-target-failed">
+                        <div className="text-xs font-bold text-red-700 mb-2">
+                          失敗・完全性未確認 ({backupFailed.length})
+                        </div>
+                        <div className="border border-red-200 rounded divide-y divide-red-100 overflow-hidden">
+                          {backupFailed.map((target) => (
+                            <div
+                              key={target.target_order}
+                              data-testid="backup-target"
+                              className="p-3 bg-rose-50/40"
+                            >
+                              <div className="text-xs font-mono text-slate-700 break-all">
+                                {target.source}
+                              </div>
+                              <div className="text-xs font-mono text-slate-500 break-all mt-1">
+                                → {target.destination}
+                              </div>
+                              {target.error_message && (
+                                <div
+                                  data-testid="backup-target-error"
+                                  className="mt-2 text-xs text-red-800 bg-white border border-red-200 p-2 rounded whitespace-pre-wrap break-all"
+                                >
+                                  {target.error_message}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

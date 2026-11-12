@@ -463,6 +463,80 @@ def test_backup_failure_is_recorded_in_execution_log(monkeypatch, test_memory_db
     assert "Permission denied" in detail["exception_message"]
 
 
+def test_backup_partial_failure_records_targets_and_summary(
+    monkeypatch, test_memory_db_path
+):
+    monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
+
+    from obsidian_ai_hub.backup.service import (
+        BackupError,
+        BackupReport,
+        BackupTargetResult,
+    )
+    from obsidian_ai_hub.utils import execution_logger
+
+    report = BackupReport(
+        targets=(
+            BackupTargetResult(
+                source="/source-one",
+                destination="/dest-one",
+                status="failed",
+                error_message="rsync failed (exit 1): Permission denied",
+            ),
+            BackupTargetResult(
+                source="/source-two",
+                destination="/dest-two",
+                status="succeeded",
+            ),
+        )
+    )
+    error = BackupError("Backup failed:\nrsync failed", report=report)
+    with patch.object(main_module.do_backup, "main", side_effect=error):
+        with pytest.raises(BackupError):
+            main_module.main()
+
+    items, _ = execution_logger.list_execution_logs(kind="command")
+    detail = execution_logger.get_command_run_detail(items[0]["id"])
+    assert detail is not None
+    assert detail["command"] == "backup"
+    assert detail["status"] == "failed"
+    assert detail["summary"] == "1/2 対象完了"
+    assert [
+        (target["source"], target["destination"], target["status"])
+        for target in detail["backup_targets"]
+    ] == [
+        ("/source-one", "/dest-one", "failed"),
+        ("/source-two", "/dest-two", "succeeded"),
+    ]
+    assert "Permission denied" in detail["backup_targets"][0]["error_message"]
+
+
+def test_backup_success_records_targets(monkeypatch, test_memory_db_path):
+    monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
+
+    from obsidian_ai_hub.backup.service import BackupReport, BackupTargetResult
+    from obsidian_ai_hub.utils import execution_logger
+
+    report = BackupReport(
+        targets=(
+            BackupTargetResult(
+                source="/source-one",
+                destination="/dest-one",
+                status="succeeded",
+            ),
+        )
+    )
+    with patch.object(main_module.do_backup, "main", return_value=report):
+        main_module.main()
+
+    items, _ = execution_logger.list_execution_logs(kind="command")
+    detail = execution_logger.get_command_run_detail(items[0]["id"])
+    assert detail is not None
+    assert detail["status"] == "succeeded"
+    assert detail["summary"] == "1/1 対象完了"
+    assert len(detail["backup_targets"]) == 1
+
+
 def test_backup_keyboard_interrupt_is_recorded_as_failed(monkeypatch, test_memory_db_path):
     monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
 

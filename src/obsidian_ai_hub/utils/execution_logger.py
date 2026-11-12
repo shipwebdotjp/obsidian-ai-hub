@@ -4,7 +4,7 @@ import sqlite3
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone, timedelta
 import traceback
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from obsidian_ai_hub.database import get_db_connection
 
@@ -302,11 +302,18 @@ def succeed_command_run(run_id: str, result: Any) -> None:
         conn.close()
 
 
-def fail_command_run(run_id: str, exc: BaseException) -> None:
+def fail_command_run(
+    run_id: str,
+    exc: BaseException,
+    *,
+    summary: Optional[str] = None,
+) -> None:
     """Logs the failure of a command run with traceback.
 
     Only transitions rows still in ``running``; never overwrites a terminal
-    status recorded earlier (see :func:`succeed_command_run`).
+    status recorded earlier (see :func:`succeed_command_run`). ``summary`` is
+    stored for failures that still produced a useful overview (for example a
+    partial backup), while ordinary failures keep it unset.
     """
     conn = get_db_connection()
     try:
@@ -318,14 +325,66 @@ def fail_command_run(run_id: str, exc: BaseException) -> None:
         conn.execute(
             """
             UPDATE command_runs
-            SET finished_at = ?, status = 'failed', exception_type = ?, exception_message = ?, traceback = ?
+            SET finished_at = ?, status = 'failed', summary = COALESCE(?, summary),
+                exception_type = ?, exception_message = ?, traceback = ?
             WHERE run_id = ? AND status = 'running'
             """,
-            (finished_at, exc_type, exc_msg, tb_str, run_id),
+            (finished_at, summary, exc_type, exc_msg, tb_str, run_id),
         )
         conn.commit()
     except Exception as e:
         logger.error("Failed to fail command run: %s", e)
+    finally:
+        conn.close()
+
+
+class BackupTargetLike(Protocol):
+    """Structural type for backup target results persisted with a run."""
+
+    source: str
+    destination: str
+    status: str
+    error_message: Optional[str]
+
+
+def record_backup_run_targets(
+    run_id: str,
+    targets: Sequence[BackupTargetLike],
+) -> None:
+    """Persist per-target backup outcomes for a command run.
+
+    The sequence is stored in the order the targets were attempted. Existing
+    rows for the same order are replaced so a retried log write does not
+    duplicate targets.
+    """
+    if not targets:
+        return
+    conn = get_db_connection()
+    try:
+        with conn:
+            for order, target in enumerate(targets, start=1):
+                conn.execute(
+                    """
+                    INSERT INTO backup_run_targets (
+                        run_id, target_order, source, destination, status, error_message
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, target_order) DO UPDATE SET
+                        source = excluded.source,
+                        destination = excluded.destination,
+                        status = excluded.status,
+                        error_message = excluded.error_message
+                    """,
+                    (
+                        run_id,
+                        order,
+                        target.source,
+                        target.destination,
+                        target.status,
+                        target.error_message,
+                    ),
+                )
+    except Exception as e:
+        logger.error("Failed to record backup run targets: %s", e)
     finally:
         conn.close()
 
@@ -846,6 +905,18 @@ def get_command_run_detail(run_id: str) -> Optional[Dict[str, Any]]:
         )
         children = [dict(r) for r in cursor.fetchall()]
         cmd_detail["llm_calls"] = children
+
+        if cmd_detail.get("command") == "backup":
+            cursor.execute(
+                """
+                SELECT target_order, source, destination, status, error_message
+                FROM backup_run_targets
+                WHERE run_id = ?
+                ORDER BY target_order ASC, id ASC
+                """,
+                (run_id,),
+            )
+            cmd_detail["backup_targets"] = [dict(r) for r in cursor.fetchall()]
 
         return cmd_detail
     finally:

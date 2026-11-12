@@ -67,6 +67,76 @@ def test_migration_v81_adds_agent_run_id_without_touching_existing_logs(tmp_path
         conn.close()
 
 
+def test_migration_v83_creates_backup_targets_with_cascade(tmp_path):
+    import sqlite3
+
+    from obsidian_ai_hub.database import run_migration_v83
+
+    db_path = tmp_path / "v82.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA user_version = 82;")
+        conn.execute(
+            """
+            CREATE TABLE command_runs (
+                run_id TEXT PRIMARY KEY,
+                command TEXT NOT NULL,
+                args_json TEXT,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                summary TEXT,
+                exception_type TEXT,
+                exception_message TEXT,
+                traceback TEXT
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO command_runs (run_id, command, started_at, status) "
+            "VALUES ('legacy-run', 'backup', '2026-01-01T00:00:00Z', 'failed');"
+        )
+        conn.commit()
+
+        run_migration_v83(conn)
+        run_migration_v83(conn)  # idempotent on an already-migrated database
+
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 83
+        conn.execute(
+            """
+            INSERT INTO backup_run_targets (
+                run_id, target_order, source, destination, status, error_message
+            ) VALUES ('legacy-run', 1, '/a', '/b', 'failed', 'rsync failed');
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO backup_run_targets (
+                run_id, target_order, source, destination, status, error_message
+            ) VALUES ('legacy-run', 2, '/c', '/d', 'succeeded', NULL);
+            """
+        )
+        conn.commit()
+
+        rows = conn.execute(
+            "SELECT * FROM backup_run_targets WHERE run_id = 'legacy-run' "
+            "ORDER BY target_order;"
+        ).fetchall()
+        assert [row["status"] for row in rows] == ["failed", "succeeded"]
+        assert rows[0]["error_message"] == "rsync failed"
+
+        conn.execute("DELETE FROM command_runs WHERE run_id = 'legacy-run';")
+        conn.commit()
+        assert (
+            conn.execute("SELECT COUNT(*) FROM backup_run_targets;").fetchone()[0]
+            == 0
+        )
+    finally:
+        conn.close()
+
+
 def test_agent_run_context_attribution_is_separate_from_cli_run_id(
     test_memory_db_path,
 ):

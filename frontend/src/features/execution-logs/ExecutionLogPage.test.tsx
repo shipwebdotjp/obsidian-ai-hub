@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -201,6 +201,71 @@ it("clear button removes the q param", async () => {
     expect(calls.length).toBeGreaterThan(0);
     expect(calls[calls.length - 1]).not.toContain("q=");
   });
+});
+
+it("shows backup target completion in the list and splits target detail results", async () => {
+  const backupSummary = "1/2 対象完了";
+  const backupDetail = {
+    run_id: "cmd-backup",
+    command: "backup",
+    started_at: "2026-07-20T10:00:00Z",
+    finished_at: "2026-07-20T10:02:00Z",
+    status: "failed",
+    summary: backupSummary,
+    exception_type: "BackupError",
+    exception_message: "Backup failed",
+    llm_calls: [],
+    backup_targets: [
+      {
+        target_order: 1,
+        source: "/source-failed",
+        destination: "/dest-failed",
+        status: "failed",
+        error_message: "rsync failed: permission denied",
+      },
+      {
+        target_order: 2,
+        source: "/source-ok",
+        destination: "/dest-ok",
+        status: "succeeded",
+        error_message: null,
+      },
+    ],
+  };
+
+  mockApiGet.mockImplementation((path: string) => {
+    if (path === "/api/v1/execution-logs/commands/cmd-backup") {
+      return Promise.resolve(backupDetail);
+    }
+    return Promise.resolve({
+      items: [
+        {
+          ...sampleCommandItem,
+          id: "cmd-backup",
+          name: "backup",
+          status: "failed",
+          summary: backupSummary,
+        },
+      ],
+      total: 1,
+    });
+  });
+
+  renderPage();
+
+  expect(await screen.findByText(backupSummary)).toBeInTheDocument();
+
+  await userEvent.click(screen.getAllByText("backup")[0].closest("button")!);
+
+  const succeeded = await screen.findByTestId("backup-target-succeeded");
+  const failed = screen.getByTestId("backup-target-failed");
+  expect(within(succeeded).getByText("/source-ok")).toBeInTheDocument();
+  expect(within(succeeded).getByText("/dest-ok", { exact: false })).toBeInTheDocument();
+  expect(within(failed).getByText("/source-failed")).toBeInTheDocument();
+  expect(within(failed).getByText("/dest-failed", { exact: false })).toBeInTheDocument();
+  expect(within(failed).getByTestId("backup-target-error")).toHaveTextContent(
+    "permission denied",
+  );
 });
 
 it("opens the LLM call named by llm_call_id even when it is not in the list page", async () => {
