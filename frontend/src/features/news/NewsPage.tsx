@@ -1,16 +1,55 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  RefreshCw,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import { listNews } from "../../api/client";
 import type { NewsArticle, NewsListParams, NewsListResponse } from "../../api/types";
 import PaginationBar from "../../components/PaginationBar";
 import MarkdownPreview from "../../components/MarkdownPreview";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatDateTime } from "../../utils/date";
 import { getApiErrorMessage } from "../../utils/error";
 
 const PAGE_SIZE = 20;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const DESKTOP_QUERY = "(min-width: 768px)";
 
 type PeriodPreset = "all" | "24h" | "3d" | "7d" | "custom";
+
+interface FilterState {
+  period: PeriodPreset;
+  customFrom: string;
+  customTo: string;
+  minScore: string;
+  sourceIds: number[];
+  categories: string[];
+  tags: string[];
+}
+
+function emptyFilters(): FilterState {
+  return {
+    period: "all",
+    customFrom: "",
+    customTo: "",
+    minScore: "",
+    sourceIds: [],
+    categories: [],
+    tags: [],
+  };
+}
 
 interface FilterOption {
   value: string;
@@ -25,6 +64,9 @@ interface FilterGroupProps {
   selected: string[];
   onChange: (next: string[]) => void;
   searchable?: boolean;
+  grow?: boolean;
+  framed?: boolean;
+  hideTitle?: boolean;
 }
 
 function FilterGroup({
@@ -34,6 +76,9 @@ function FilterGroup({
   selected,
   onChange,
   searchable = false,
+  grow = false,
+  framed = true,
+  hideTitle = false,
 }: FilterGroupProps) {
   const [filterQuery, setFilterQuery] = useState("");
   const selectedSet = useMemo(() => new Set(selected), [selected]);
@@ -60,10 +105,18 @@ function FilterGroup({
 
   return (
     <fieldset
-      className="min-w-0 rounded border border-slate-200 p-3"
+      className={`min-w-0 ${framed ? "rounded border border-slate-200 p-3" : ""} ${
+        grow ? "flex h-full min-h-0 flex-col" : ""
+      }`}
       data-testid={`${testIdPrefix}-group`}
     >
-      <legend className="px-1 text-xs font-semibold text-slate-600">{title}</legend>
+      <legend
+        className={
+          hideTitle ? "sr-only" : "px-1 text-xs font-semibold text-slate-600"
+        }
+      >
+        {title}
+      </legend>
       {selected.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1">
           {selected.map((value) => (
@@ -105,7 +158,11 @@ function FilterGroup({
           className="mb-2 w-full rounded border border-slate-300 px-2 py-1 text-xs"
         />
       )}
-      <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+      <div
+        className={`space-y-1 overflow-y-auto pr-1 ${
+          grow ? "min-h-0 max-h-40 flex-1" : "max-h-40"
+        }`}
+      >
         {visibleOptions.map((option) => (
           <label
             key={option.value}
@@ -131,6 +188,44 @@ function FilterGroup({
   );
 }
 
+function CollapsibleFilterSection({
+  title,
+  count,
+  testId,
+  children,
+}: {
+  title: string;
+  count: number;
+  testId: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="rounded border border-slate-200">
+      <button
+        type="button"
+        aria-expanded={open}
+        data-testid={testId}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+      >
+        <span className="flex items-center gap-2">
+          {title}
+          {count > 0 && (
+            <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
+              {count}
+            </span>
+          )}
+        </span>
+        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+      </button>
+      {open && (
+        <div className="border-t border-slate-100 px-3 py-2">{children}</div>
+      )}
+    </section>
+  );
+}
+
 function safeExternalUrl(value: string | null): string | null {
   if (!value) return null;
   try {
@@ -147,14 +242,21 @@ function NewsCard({
   article,
   expanded,
   onToggle,
+  onFilterSource,
+  onFilterCategory,
+  onFilterTag,
 }: {
   article: NewsArticle;
   expanded: boolean;
   onToggle: () => void;
+  onFilterSource: (sourceId: number) => void;
+  onFilterCategory: (category: string) => void;
+  onFilterTag: (tag: string) => void;
 }) {
   const displayedAt = article.published_at || article.created_at;
   const originalUrl = safeExternalUrl(article.url);
   const tags = article.tags ?? [];
+  const hasLongSummary = Boolean(article.long_summary?.trim());
 
   return (
     <article
@@ -162,27 +264,78 @@ function NewsCard({
       data-testid="news-card"
     >
       <div className="flex items-start justify-between gap-3">
-        <h2 className="min-w-0 text-sm font-semibold text-slate-900">
-          {article.title}
-        </h2>
+        <div className="flex min-w-0 items-start gap-1">
+          <h2 className="min-w-0 text-sm font-semibold text-slate-900">
+            {hasLongSummary ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                data-testid={`news-toggle-${article.id}`}
+                onClick={onToggle}
+                className="cursor-pointer text-left hover:text-blue-800"
+              >
+                {article.title}
+              </button>
+            ) : (
+              article.title
+            )}
+          </h2>
+          {originalUrl && (
+            <a
+              href={originalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="原文を開く"
+              title="原文を開く"
+              data-testid={`news-original-link-${article.id}`}
+              className="mt-0.5 shrink-0 cursor-pointer text-slate-500 hover:text-blue-700"
+            >
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          )}
+        </div>
         <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
           スコア {article.score}
         </span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-        {article.source_name && <span>{article.source_name}</span>}
-        {article.category && <span>{article.category}</span>}
+        {article.source_name &&
+          (article.source_id !== null ? (
+            <button
+              type="button"
+              data-testid={`news-card-source-${article.id}`}
+              onClick={() => onFilterSource(article.source_id as number)}
+              className="cursor-pointer hover:text-blue-700 hover:underline"
+            >
+              {article.source_name}
+            </button>
+          ) : (
+            <span>{article.source_name}</span>
+          ))}
+        {article.category && (
+          <button
+            type="button"
+            data-testid={`news-card-category-${article.id}`}
+            onClick={() => onFilterCategory(article.category as string)}
+            className="cursor-pointer hover:text-blue-700 hover:underline"
+          >
+            {article.category}
+          </button>
+        )}
         {displayedAt && <span>{formatDateTime(displayedAt)}</span>}
       </div>
       {tags.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
           {tags.map((tag, index) => (
-            <span
+            <button
               key={`${tag}-${index}`}
-              className="rounded bg-blue-50 px-2 py-0.5 text-[11px] text-blue-700"
+              type="button"
+              data-testid={`news-card-tag-${article.id}-${index}`}
+              onClick={() => onFilterTag(tag)}
+              className="cursor-pointer rounded bg-blue-50 px-2 py-0.5 text-[11px] text-blue-700 hover:bg-blue-100 hover:underline"
             >
               {tag}
-            </span>
+            </button>
           ))}
         </div>
       )}
@@ -191,41 +344,12 @@ function NewsCard({
           <MarkdownPreview content={article.summary} />
         </div>
       )}
-      <button
-        type="button"
-        aria-expanded={expanded}
-        data-testid={`news-toggle-${article.id}`}
-        onClick={onToggle}
-        className="mt-3 cursor-pointer rounded border border-slate-300 px-3 py-1 text-xs text-slate-700 hover:bg-slate-50"
-      >
-        {expanded ? "閉じる" : "長い要約を表示"}
-      </button>
-      {expanded && (
+      {expanded && hasLongSummary && (
         <div
-          className="mt-3 space-y-3 border-t border-slate-100 pt-3"
+          className="mt-3 border-t border-slate-100 pt-3"
           data-testid={`news-long-${article.id}`}
         >
-          {article.long_summary ? (
-            <MarkdownPreview content={article.long_summary} />
-          ) : (
-            <p
-              className="text-sm text-slate-500"
-              data-testid={`news-no-long-summary-${article.id}`}
-            >
-              長い要約はありません。
-            </p>
-          )}
-          {originalUrl && (
-            <a
-              href={originalUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid={`news-original-link-${article.id}`}
-              className="inline-block text-sm text-blue-700 underline hover:text-blue-900"
-            >
-              原文を開く
-            </a>
-          )}
+          <MarkdownPreview content={article.long_summary as string} />
         </div>
       )}
     </article>
@@ -250,6 +374,22 @@ function presetRange(period: PeriodPreset): { from?: string; to?: string } {
   return { from: shiftYmd(today, -6) };
 }
 
+function withPeriodChange(
+  state: FilterState,
+  period: PeriodPreset,
+): FilterState {
+  if (period === "custom" && !state.customFrom && !state.customTo) {
+    const today = todayJst();
+    return {
+      ...state,
+      period,
+      customFrom: shiftYmd(today, -6),
+      customTo: today,
+    };
+  }
+  return { ...state, period };
+}
+
 function parseMinScore(raw: string): number | null {
   const value = Number(raw);
   if (raw.trim() === "" || !Number.isFinite(value)) return null;
@@ -257,19 +397,23 @@ function parseMinScore(raw: string): number | null {
   return Math.trunc(value);
 }
 
+function activeFilterCount(state: FilterState): number {
+  let count = 0;
+  if (state.period !== "all") count += 1;
+  if (parseMinScore(state.minScore) !== null) count += 1;
+  if (state.sourceIds.length > 0) count += 1;
+  if (state.categories.length > 0) count += 1;
+  if (state.tags.length > 0) count += 1;
+  return count;
+}
+
 export default function NewsPage() {
+  const isDesktop = useMediaQuery(DESKTOP_QUERY);
   const [page, setPage] = useState(1);
   const [queryInput, setQueryInput] = useState("");
   const debouncedQuery = useDebouncedValue(queryInput, 400);
-  const [minScoreInput, setMinScoreInput] = useState("");
-  const debouncedMinScore = useDebouncedValue(minScoreInput, 400);
-  const [period, setPeriod] = useState<PeriodPreset>("24h");
-  const [customFrom, setCustomFrom] = useState("");
-  const [customTo, setCustomTo] = useState("");
-
-  const [sourceIds, setSourceIds] = useState<number[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [filters, setFilters] = useState<FilterState>(emptyFilters);
+  const debouncedMinScore = useDebouncedValue(filters.minScore, 400);
 
   const [data, setData] = useState<NewsListResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -277,28 +421,33 @@ export default function NewsPage() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [refreshKey, setRefreshKey] = useState(0);
 
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [draft, setDraft] = useState<FilterState | null>(null);
+  const sheetTriggerRef = useRef<HTMLButtonElement>(null);
+  const sheetWasOpenRef = useRef(false);
+
   const requestRef = useRef(0);
 
   const filtersSignature = useMemo(
     () =>
       JSON.stringify([
-        sourceIds,
-        categories,
-        selectedTags,
+        filters.sourceIds,
+        filters.categories,
+        filters.tags,
         debouncedMinScore,
-        period,
-        customFrom,
-        customTo,
+        filters.period,
+        filters.customFrom,
+        filters.customTo,
         debouncedQuery,
       ]),
     [
-      sourceIds,
-      categories,
-      selectedTags,
+      filters.sourceIds,
+      filters.categories,
+      filters.tags,
       debouncedMinScore,
-      period,
-      customFrom,
-      customTo,
+      filters.period,
+      filters.customFrom,
+      filters.customTo,
       debouncedQuery,
     ],
   );
@@ -317,15 +466,18 @@ export default function NewsPage() {
       limit: PAGE_SIZE,
       offset: (page - 1) * PAGE_SIZE,
     };
-    if (sourceIds.length > 0) params.source_id = sourceIds;
-    if (categories.length > 0) params.category = categories;
-    if (selectedTags.length > 0) params.tag = selectedTags;
+    if (filters.sourceIds.length > 0) params.source_id = filters.sourceIds;
+    if (filters.categories.length > 0) params.category = filters.categories;
+    if (filters.tags.length > 0) params.tag = filters.tags;
     const minScore = parseMinScore(debouncedMinScore);
     if (minScore !== null) params.min_score = minScore;
     const range =
-      period === "custom"
-        ? { from: customFrom || undefined, to: customTo || undefined }
-        : presetRange(period);
+      filters.period === "custom"
+        ? {
+            from: filters.customFrom || undefined,
+            to: filters.customTo || undefined,
+          }
+        : presetRange(filters.period);
     if (range.from) params.from_date = range.from;
     if (range.to) params.to_date = range.to;
     if (debouncedQuery.trim()) params.q = debouncedQuery.trim();
@@ -352,21 +504,66 @@ export default function NewsPage() {
     };
   }, [
     page,
-    sourceIds,
-    categories,
-    selectedTags,
+    filters.sourceIds,
+    filters.categories,
+    filters.tags,
+    filters.period,
+    filters.customFrom,
+    filters.customTo,
     debouncedMinScore,
-    period,
-    customFrom,
-    customTo,
     debouncedQuery,
     refreshKey,
   ]);
 
+  const closeSheet = useCallback(() => {
+    setSheetOpen(false);
+    setDraft(null);
+  }, []);
+
+  useEffect(() => {
+    if (isDesktop && sheetOpen) closeSheet();
+  }, [isDesktop, sheetOpen, closeSheet]);
+
+  useEffect(() => {
+    if (sheetOpen) {
+      sheetWasOpenRef.current = true;
+      return;
+    }
+    if (sheetWasOpenRef.current) {
+      sheetWasOpenRef.current = false;
+      sheetTriggerRef.current?.focus();
+    }
+  }, [sheetOpen]);
+
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.stopPropagation();
+        closeSheet();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sheetOpen, closeSheet]);
+
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const original = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = original;
+    };
+  }, [sheetOpen]);
+
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const minScoreInvalid =
-    minScoreInput.trim() !== "" && parseMinScore(minScoreInput) === null;
+    filters.minScore.trim() !== "" && parseMinScore(filters.minScore) === null;
+  const draftMinScoreInvalid =
+    draft !== null &&
+    draft.minScore.trim() !== "" &&
+    parseMinScore(draft.minScore) === null;
 
   const sourceOptions = useMemo<FilterOption[]>(
     () =>
@@ -396,13 +593,20 @@ export default function NewsPage() {
     [data?.tags],
   );
 
-  const handlePeriodChange = (next: PeriodPreset) => {
-    setPeriod(next);
-    if (next === "custom" && !customFrom && !customTo) {
-      const today = todayJst();
-      setCustomFrom(shiftYmd(today, -6));
-      setCustomTo(today);
-    }
+  const openSheet = () => {
+    setDraft(filters);
+    setSheetOpen(true);
+  };
+
+  const applyDraft = () => {
+    if (!draft) return;
+    setFilters(draft);
+    setPage(1);
+    closeSheet();
+  };
+
+  const resetDraft = () => {
+    setDraft(emptyFilters());
   };
 
   const toggleExpanded = (articleId: string) => {
@@ -413,6 +617,68 @@ export default function NewsPage() {
       return next;
     });
   };
+
+  const filterBySource = (sourceId: number) => {
+    setFilters((previous) => ({ ...previous, sourceIds: [sourceId] }));
+  };
+  const filterByCategory = (category: string) => {
+    setFilters((previous) => ({ ...previous, categories: [category] }));
+  };
+  const filterByTag = (tag: string) => {
+    setFilters((previous) => ({ ...previous, tags: [tag] }));
+  };
+
+  const sourceGroup = (
+    state: FilterState,
+    onChange: (next: number[]) => void,
+    options: { grow?: boolean; framed?: boolean; hideTitle?: boolean } = {},
+  ) => (
+    <FilterGroup
+      title="ソース"
+      testIdPrefix="news-source"
+      options={sourceOptions}
+      selected={state.sourceIds.map((value) => String(value))}
+      onChange={(next) =>
+        onChange(
+          next
+            .map((value) => Number(value))
+            .filter((value) => Number.isInteger(value) && value > 0),
+        )
+      }
+      {...options}
+    />
+  );
+
+  const categoryGroup = (
+    state: FilterState,
+    onChange: (next: string[]) => void,
+    options: { grow?: boolean; framed?: boolean; hideTitle?: boolean } = {},
+  ) => (
+    <FilterGroup
+      title="カテゴリ"
+      testIdPrefix="news-category"
+      options={categoryOptions}
+      selected={state.categories}
+      onChange={onChange}
+      {...options}
+    />
+  );
+
+  const tagGroup = (
+    state: FilterState,
+    onChange: (next: string[]) => void,
+    options: { grow?: boolean; framed?: boolean; hideTitle?: boolean } = {},
+  ) => (
+    <FilterGroup
+      title="タグ"
+      testIdPrefix="news-tag"
+      options={tagOptions}
+      selected={state.tags}
+      onChange={onChange}
+      searchable
+      {...options}
+    />
+  );
 
   const renderBody = () => {
     if (error) {
@@ -454,136 +720,192 @@ export default function NewsPage() {
             article={article}
             expanded={expandedIds.has(article.id)}
             onToggle={() => toggleExpanded(article.id)}
+            onFilterSource={filterBySource}
+            onFilterCategory={filterByCategory}
+            onFilterTag={filterByTag}
           />
         ))}
       </div>
     );
   };
 
+  const searchInput = (
+    <input
+      type="search"
+      value={queryInput}
+      onChange={(event) => setQueryInput(event.target.value)}
+      placeholder="タイトル・要約・タグ・ソースを検索"
+      aria-label="NEWS を検索"
+      id="news-search"
+      name="news-search"
+      className="w-full min-w-0 rounded border border-slate-300 px-2 py-1 text-sm"
+    />
+  );
+
+  const reloadButton = (
+    <button
+      type="button"
+      onClick={() => setRefreshKey((value) => value + 1)}
+      aria-label="再読み込み"
+      title="再読み込み"
+      className="inline-flex cursor-pointer items-center justify-center rounded border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-50"
+    >
+      <RefreshCw size={16} aria-hidden="true" />
+    </button>
+  );
+
   return (
     <div className="flex h-full flex-col bg-slate-50">
       <header className="shrink-0 border-b border-slate-200 bg-white p-3 sm:p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-base font-semibold">NEWS</h1>
-          <input
-            type="search"
-            value={queryInput}
-            onChange={(event) => setQueryInput(event.target.value)}
-            placeholder="タイトル・要約・タグ・ソースを検索"
-            aria-label="NEWS を検索"
-            id="news-search"
-            name="news-search"
-            className="w-full min-w-0 rounded border border-slate-300 px-2 py-1 text-sm sm:w-auto sm:flex-1"
-          />
-          <label className="flex items-center gap-1 text-xs text-slate-600">
-            スコア下限
-            <input
-              type="number"
-              min={0}
-              max={100}
-              value={minScoreInput}
-              onChange={(event) => setMinScoreInput(event.target.value)}
-              aria-label="スコア下限"
-              aria-invalid={minScoreInvalid}
-              id="news-min-score"
-              name="news-min-score"
-              className="w-20 rounded border border-slate-300 px-2 py-1 text-sm"
-            />
-            {minScoreInvalid && (
-              <span className="text-[11px] text-rose-600">0〜100</span>
+        {isDesktop ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-base font-semibold">NEWS</h1>
+              <div className="w-full min-w-0 sm:w-auto sm:flex-1">{searchInput}</div>
+              <label className="flex items-center gap-1 text-xs text-slate-600">
+                スコア下限
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={filters.minScore}
+                  onChange={(event) =>
+                    setFilters((previous) => ({
+                      ...previous,
+                      minScore: event.target.value,
+                    }))
+                  }
+                  aria-label="スコア下限"
+                  aria-invalid={minScoreInvalid}
+                  id="news-min-score"
+                  name="news-min-score"
+                  className="w-20 rounded border border-slate-300 px-2 py-1 text-sm"
+                />
+                {minScoreInvalid && (
+                  <span className="text-[11px] text-rose-600">0〜100</span>
+                )}
+              </label>
+              <select
+                value={filters.period}
+                onChange={(event) =>
+                  setFilters((previous) =>
+                    withPeriodChange(
+                      previous,
+                      event.target.value as PeriodPreset,
+                    ),
+                  )
+                }
+                aria-label="期間"
+                id="news-period"
+                name="news-period"
+                className="cursor-pointer rounded border border-slate-300 px-2 py-1 text-sm"
+              >
+                <option value="all">すべて</option>
+                <option value="24h">24時間</option>
+                <option value="3d">3日</option>
+                <option value="7d">7日</option>
+                <option value="custom">期間指定</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setRefreshKey((value) => value + 1)}
+                className="cursor-pointer rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                再読み込み
+              </button>
+            </div>
+            {filters.period === "custom" && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <label className="flex items-center gap-1">
+                  開始日
+                  <input
+                    type="date"
+                    value={filters.customFrom}
+                    onChange={(event) =>
+                      setFilters((previous) => ({
+                        ...previous,
+                        customFrom: event.target.value,
+                      }))
+                    }
+                    aria-label="開始日"
+                    id="news-from-date"
+                    name="news-from-date"
+                    className="rounded border border-slate-300 px-2 py-1 text-sm"
+                  />
+                </label>
+                <label className="flex items-center gap-1">
+                  終了日
+                  <input
+                    type="date"
+                    value={filters.customTo}
+                    onChange={(event) =>
+                      setFilters((previous) => ({
+                        ...previous,
+                        customTo: event.target.value,
+                      }))
+                    }
+                    aria-label="終了日"
+                    id="news-to-date"
+                    name="news-to-date"
+                    className="rounded border border-slate-300 px-2 py-1 text-sm"
+                  />
+                </label>
+              </div>
             )}
-          </label>
-          <select
-            value={period}
-            onChange={(event) =>
-              handlePeriodChange(event.target.value as PeriodPreset)
-            }
-            aria-label="期間"
-            id="news-period"
-            name="news-period"
-            className="cursor-pointer rounded border border-slate-300 px-2 py-1 text-sm"
-          >
-            <option value="all">すべて</option>
-            <option value="24h">24時間</option>
-            <option value="3d">3日</option>
-            <option value="7d">7日</option>
-            <option value="custom">期間指定</option>
-          </select>
-          <button
-            type="button"
-            onClick={() => setRefreshKey((value) => value + 1)}
-            className="cursor-pointer rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-50"
-          >
-            再読み込み
-          </button>
-        </div>
-        {period === "custom" && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-            <label className="flex items-center gap-1">
-              開始日
-              <input
-                type="date"
-                value={customFrom}
-                onChange={(event) => setCustomFrom(event.target.value)}
-                aria-label="開始日"
-                id="news-from-date"
-                name="news-from-date"
-                className="rounded border border-slate-300 px-2 py-1 text-sm"
-              />
-            </label>
-            <label className="flex items-center gap-1">
-              終了日
-              <input
-                type="date"
-                value={customTo}
-                onChange={(event) => setCustomTo(event.target.value)}
-                aria-label="終了日"
-                id="news-to-date"
-                name="news-to-date"
-                className="rounded border border-slate-300 px-2 py-1 text-sm"
-              />
-            </label>
-          </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center gap-2">
+              <h1 className="text-base font-semibold">NEWS</h1>
+              <div className="ml-auto flex items-center gap-1">
+                {reloadButton}
+                <button
+                  ref={sheetTriggerRef}
+                  type="button"
+                  data-testid="news-filter-open"
+                  onClick={openSheet}
+                  aria-haspopup="dialog"
+                  aria-expanded={sheetOpen}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 px-2 py-1 text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                  絞り込み
+                  {activeFilterCount(filters) > 0 && (
+                    <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                      {activeFilterCount(filters)}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+            <div className="mt-2">{searchInput}</div>
+          </>
         )}
-        <p className="mt-2 text-xs text-slate-500">
-          保持期間内（最大7日）の記事を表示します。期間は JST の日付単位です。
-        </p>
       </header>
 
-      <section className="shrink-0 border-b border-slate-200 bg-white p-3">
-        <div className="grid gap-3 md:grid-cols-3">
-          <FilterGroup
-            title="ソース"
-            testIdPrefix="news-source"
-            options={sourceOptions}
-            selected={sourceIds.map((value) => String(value))}
-            onChange={(next) =>
-              setSourceIds(
-                next
-                  .map((value) => Number(value))
-                  .filter((value) => Number.isInteger(value) && value > 0),
-              )
-            }
-          />
-          <FilterGroup
-            title="カテゴリ"
-            testIdPrefix="news-category"
-            options={categoryOptions}
-            selected={categories}
-            onChange={setCategories}
-          />
-          <FilterGroup
-            title="タグ"
-            testIdPrefix="news-tag"
-            options={tagOptions}
-            selected={selectedTags}
-            onChange={setSelectedTags}
-            searchable
-          />
-        </div>
-      </section>
+      {isDesktop && (
+        <section className="shrink-0 border-b border-slate-200 bg-white p-3">
+          <div className="grid gap-3 md:grid-cols-3">
+            {sourceGroup(filters, (next) =>
+              setFilters((previous) => ({ ...previous, sourceIds: next })),
+              { grow: true },
+            )}
+            {categoryGroup(filters, (next) =>
+              setFilters((previous) => ({ ...previous, categories: next })),
+              { grow: true },
+            )}
+            {tagGroup(filters, (next) =>
+              setFilters((previous) => ({ ...previous, tags: next })),
+              { grow: true },
+            )}
+          </div>
+        </section>
+      )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4" aria-busy={loading}>
+      <div
+        className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4"
+        aria-busy={loading}
+      >
         {renderBody()}
       </div>
 
@@ -595,6 +917,200 @@ export default function NewsPage() {
         onPageChange={setPage}
         disabled={loading}
       />
+
+      {!isDesktop && sheetOpen && draft && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40"
+          onClick={closeSheet}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="news-filter-sheet-title"
+            data-testid="news-filter-sheet"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[85vh] w-full flex-col rounded-t-xl bg-white shadow-lg"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
+              <h2
+                id="news-filter-sheet-title"
+                className="text-sm font-semibold text-slate-800"
+              >
+                絞り込み
+              </h2>
+              <button
+                type="button"
+                onClick={closeSheet}
+                aria-label="閉じる"
+                data-testid="news-filter-close"
+                className="cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+              <fieldset className="rounded border border-slate-200 p-3">
+                <legend className="px-1 text-xs font-semibold text-slate-600">
+                  期間
+                </legend>
+                <select
+                  value={draft.period}
+                  onChange={(event) =>
+                    setDraft((previous) =>
+                      previous
+                        ? withPeriodChange(
+                            previous,
+                            event.target.value as PeriodPreset,
+                          )
+                        : previous,
+                    )
+                  }
+                  aria-label="期間"
+                  id="news-period"
+                  name="news-period"
+                  className="w-full cursor-pointer rounded border border-slate-300 px-2 py-1 text-sm"
+                >
+                  <option value="all">すべて</option>
+                  <option value="24h">24時間</option>
+                  <option value="3d">3日</option>
+                  <option value="7d">7日</option>
+                  <option value="custom">期間指定</option>
+                </select>
+                {draft.period === "custom" && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                    <label className="flex items-center gap-1">
+                      開始日
+                      <input
+                        type="date"
+                        value={draft.customFrom}
+                        onChange={(event) =>
+                          setDraft((previous) =>
+                            previous
+                              ? { ...previous, customFrom: event.target.value }
+                              : previous,
+                          )
+                        }
+                        aria-label="開始日"
+                        id="news-from-date"
+                        name="news-from-date"
+                        className="rounded border border-slate-300 px-2 py-1 text-sm"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1">
+                      終了日
+                      <input
+                        type="date"
+                        value={draft.customTo}
+                        onChange={(event) =>
+                          setDraft((previous) =>
+                            previous
+                              ? { ...previous, customTo: event.target.value }
+                              : previous,
+                          )
+                        }
+                        aria-label="終了日"
+                        id="news-to-date"
+                        name="news-to-date"
+                        className="rounded border border-slate-300 px-2 py-1 text-sm"
+                      />
+                    </label>
+                  </div>
+                )}
+              </fieldset>
+
+              <fieldset className="rounded border border-slate-200 p-3">
+                <legend className="px-1 text-xs font-semibold text-slate-600">
+                  スコア下限
+                </legend>
+                <label className="flex items-center gap-2 text-xs text-slate-600">
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={draft.minScore}
+                    onChange={(event) =>
+                      setDraft((previous) =>
+                        previous
+                          ? { ...previous, minScore: event.target.value }
+                          : previous,
+                      )
+                    }
+                    aria-label="スコア下限"
+                    aria-invalid={draftMinScoreInvalid}
+                    id="news-min-score"
+                    name="news-min-score"
+                    className="w-24 rounded border border-slate-300 px-2 py-1 text-sm"
+                  />
+                  {draftMinScoreInvalid && (
+                    <span className="text-[11px] text-rose-600">0〜100</span>
+                  )}
+                </label>
+              </fieldset>
+
+              <CollapsibleFilterSection
+                title="ソース"
+                count={draft.sourceIds.length}
+                testId="news-source-section"
+              >
+                {sourceGroup(
+                  draft,
+                  (next) =>
+                    setDraft((previous) =>
+                      previous ? { ...previous, sourceIds: next } : previous,
+                    ),
+                  { framed: false, hideTitle: true },
+                )}
+              </CollapsibleFilterSection>
+              <CollapsibleFilterSection
+                title="カテゴリ"
+                count={draft.categories.length}
+                testId="news-category-section"
+              >
+                {categoryGroup(
+                  draft,
+                  (next) =>
+                    setDraft((previous) =>
+                      previous ? { ...previous, categories: next } : previous,
+                    ),
+                  { framed: false, hideTitle: true },
+                )}
+              </CollapsibleFilterSection>
+              <CollapsibleFilterSection
+                title="タグ"
+                count={draft.tags.length}
+                testId="news-tag-section"
+              >
+                {tagGroup(
+                  draft,
+                  (next) =>
+                    setDraft((previous) =>
+                      previous ? { ...previous, tags: next } : previous,
+                    ),
+                  { framed: false, hideTitle: true },
+                )}
+              </CollapsibleFilterSection>
+            </div>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-100 px-4 py-3">
+              <button
+                type="button"
+                onClick={resetDraft}
+                data-testid="news-filter-reset"
+                className="cursor-pointer rounded border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+              >
+                全解除
+              </button>
+              <button
+                type="button"
+                onClick={applyDraft}
+                data-testid="news-filter-apply"
+                className="cursor-pointer rounded bg-blue-600 px-4 py-1.5 text-xs text-white hover:bg-blue-700"
+              >
+                適用
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

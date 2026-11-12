@@ -19,6 +19,14 @@ import NewsPage from "./NewsPage";
 
 const mockListNews = vi.mocked(listNews);
 
+const DESKTOP_QUERY = "(min-width: 768px)";
+
+let desktopViewport = false;
+
+function useDesktopViewport(): void {
+  desktopViewport = true;
+}
+
 const article1: NewsArticle = {
   id: "a1",
   source_id: 1,
@@ -65,42 +73,214 @@ function makeResponse(overrides: Partial<NewsListResponse> = {}): NewsListRespon
   };
 }
 
+function lastParams() {
+  return mockListNews.mock.calls.at(-1)?.[0];
+}
+
 describe("NewsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    desktopViewport = false;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: desktopViewport && query === DESKTOP_QUERY,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
     mockListNews.mockResolvedValue(makeResponse());
   });
 
-  it("expands a card to show the long summary and original link", async () => {
+  it("loads the first page without a date range", async () => {
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    expect(mockListNews.mock.calls[0]?.[0]).toMatchObject({
+      limit: 20,
+      offset: 0,
+    });
+    expect(mockListNews.mock.calls[0]?.[0]?.from_date).toBeUndefined();
+    expect(mockListNews.mock.calls[0]?.[0]?.to_date).toBeUndefined();
+  });
+
+  it("toggles the long summary from the card title", async () => {
     const user = userEvent.setup();
     render(<NewsPage />);
 
     expect(await screen.findByText("Article One")).toBeInTheDocument();
-    await user.click(screen.getByTestId("news-toggle-a1"));
+    const toggle = screen.getByTestId("news-toggle-a1");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
 
+    await user.click(toggle);
     expect(screen.getByText("Long summary one")).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(toggle);
+    expect(screen.queryByText("Long summary one")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("news-toggle-a2")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Article Two" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the original link only for valid http(s) urls", async () => {
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
     const link = screen.getByTestId("news-original-link-a1");
     expect(link).toHaveAttribute("href", "https://example.com/a1");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
     expect(link.getAttribute("rel")).toContain("noreferrer");
-
-    await user.click(screen.getByTestId("news-toggle-a1"));
-    expect(screen.queryByText("Long summary one")).not.toBeInTheDocument();
-  });
-
-  it("shows an explicit state when the article has no long summary", async () => {
-    const user = userEvent.setup();
-    render(<NewsPage />);
-
-    expect(await screen.findByText("Article Two")).toBeInTheDocument();
-    await user.click(screen.getByTestId("news-toggle-a2"));
-
-    expect(screen.getByTestId("news-no-long-summary-a2")).toBeInTheDocument();
     expect(screen.queryByTestId("news-original-link-a2")).not.toBeInTheDocument();
   });
 
-  it("sends repeated multi-select filters and returns to the first page", async () => {
+  it("keeps mobile filter changes in a draft until applied", async () => {
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    mockListNews.mockClear();
+
+    await user.click(screen.getByTestId("news-filter-open"));
+    await user.click(screen.getByTestId("news-source-section"));
+    await user.click(screen.getByTestId("news-source-1"));
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mockListNews).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("news-filter-apply"));
+
+    await waitFor(() => {
+      expect(lastParams()).toEqual(
+        expect.objectContaining({ source_id: [1], offset: 0 }),
+      );
+    });
+    expect(screen.queryByTestId("news-filter-sheet")).not.toBeInTheDocument();
+  });
+
+  it("discards the mobile filter draft when the sheet is closed", async () => {
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    mockListNews.mockClear();
+
+    await user.click(screen.getByTestId("news-filter-open"));
+    await user.click(screen.getByTestId("news-source-section"));
+    await user.click(screen.getByTestId("news-source-1"));
+    await user.click(screen.getByTestId("news-filter-close"));
+
+    expect(screen.queryByTestId("news-filter-sheet")).not.toBeInTheDocument();
+    expect(mockListNews).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("news-filter-open"));
+    await user.click(screen.getByTestId("news-source-section"));
+    expect(screen.getByTestId("news-source-1")).not.toBeChecked();
+  });
+
+  it("discards the mobile filter draft on Escape", async () => {
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    mockListNews.mockClear();
+
+    await user.click(screen.getByTestId("news-filter-open"));
+    await user.click(screen.getByLabelText("スコア下限"));
+    await user.keyboard("50");
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByTestId("news-filter-sheet")).not.toBeInTheDocument();
+    expect(mockListNews).not.toHaveBeenCalled();
+  });
+
+  it("resets the mobile filter draft to the defaults", async () => {
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    mockListNews.mockClear();
+
+    await user.click(screen.getByTestId("news-filter-open"));
+    await user.click(screen.getByTestId("news-source-section"));
+    await user.click(screen.getByTestId("news-source-1"));
+    await user.click(screen.getByTestId("news-filter-reset"));
+
+    expect(screen.getByTestId("news-source-1")).not.toBeChecked();
+    await user.click(screen.getByTestId("news-filter-apply"));
+
+    await waitFor(() => {
+      expect(lastParams()?.source_id).toBeUndefined();
+    });
+    expect(mockListNews).not.toHaveBeenCalledWith(
+      expect.objectContaining({ source_id: [1] }),
+    );
+  });
+
+  it("replaces only the same filter kind from card metadata", async () => {
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("NEWS を検索"), "one");
+    await waitFor(() => {
+      expect(lastParams()).toEqual(expect.objectContaining({ q: "one" }));
+    });
+
+    await user.click(screen.getByTestId("news-card-source-a1"));
+    await waitFor(() => {
+      expect(lastParams()).toEqual(
+        expect.objectContaining({ source_id: [1], q: "one" }),
+      );
+    });
+
+    await user.click(screen.getByTestId("news-card-source-a2"));
+    await waitFor(() => {
+      expect(lastParams()).toEqual(
+        expect.objectContaining({ source_id: [2], q: "one" }),
+      );
+    });
+
+    await user.click(screen.getByTestId("news-card-tag-a1-0"));
+    await waitFor(() => {
+      expect(lastParams()).toEqual(
+        expect.objectContaining({ tag: ["agent"], q: "one" }),
+      );
+    });
+
+    await user.click(screen.getByTestId("news-card-tag-a2-0"));
+    await waitFor(() => {
+      expect(lastParams()).toEqual(
+        expect.objectContaining({ tag: ["llm"], q: "one" }),
+      );
+    });
+
+    await user.click(screen.getByTestId("news-card-category-a1"));
+    await waitFor(() => {
+      expect(lastParams()).toEqual(
+        expect.objectContaining({
+          category: ["ai"],
+          source_id: [2],
+          tag: ["llm"],
+          q: "one",
+        }),
+      );
+    });
+    expect(lastParams()?.from_date).toBeUndefined();
+    expect(lastParams()?.min_score).toBeUndefined();
+  });
+
+  it("applies desktop filters immediately and returns to the first page", async () => {
+    useDesktopViewport();
     const user = userEvent.setup();
     render(<NewsPage />);
 
@@ -131,6 +311,7 @@ describe("NewsPage", () => {
   });
 
   it("does not fetch the stale page when a filter changes", async () => {
+    useDesktopViewport();
     const user = userEvent.setup();
     render(<NewsPage />);
 
@@ -156,6 +337,7 @@ describe("NewsPage", () => {
   });
 
   it("clears all selected values in a filter group", async () => {
+    useDesktopViewport();
     const user = userEvent.setup();
     render(<NewsPage />);
 
