@@ -2091,6 +2091,68 @@ class NewsListResponse(BaseModel):
     tags: list[str] = Field(default_factory=list)
 
 
+# --- Trend schemas ---
+
+
+class TrendOssRepo(BaseModel):
+    id: str
+    rank: int
+    full_name: str
+    owner: Optional[str] = None
+    repo: Optional[str] = None
+    description: Optional[str] = None
+    stars: Optional[int] = None
+    summary: Optional[str] = None
+    long_summary: Optional[str] = None
+    tags: list[str] = Field(default_factory=list)
+    url: Optional[str] = None
+    first_seen: Optional[str] = None
+    published_at: Optional[str] = None
+    is_new: bool = False
+
+
+class TrendOssListResponse(BaseModel):
+    items: list[TrendOssRepo]
+    total: int
+    limit: int
+    fetched_at: Optional[str] = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class TrendKeywordArticle(BaseModel):
+    id: str
+    title: str
+    summary: Optional[str] = None
+    source_name: Optional[str] = None
+    score: int = 0
+    url: Optional[str] = None
+    published_at: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class TrendKeyword(BaseModel):
+    tag: str
+    velocity: float
+    recent_count: int
+    baseline_count: int
+    is_new: bool = False
+    article_total: int = 0
+    articles: list[TrendKeywordArticle] = Field(default_factory=list)
+
+
+class TrendKeywordWindow(BaseModel):
+    recent_days: int
+    baseline_days: int
+    min_recent: int
+
+
+class TrendKeywordListResponse(BaseModel):
+    items: list[TrendKeyword]
+    total: int
+    limit: int
+    window: TrendKeywordWindow
+
+
 # --- Task Agent schemas ---
 
 

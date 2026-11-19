@@ -77,6 +77,10 @@ import type {
   SttStatus,
   NewsListResponse,
   NewsListParams,
+  TrendOssListResponse,
+  TrendOssParams,
+  TrendKeywordListResponse,
+  TrendKeywordParams,
 } from "./types";
 
 const TOKEN_KEY = "obsidian-ai-hub:api-token";
@@ -820,6 +824,22 @@ export function renderCopilotProfile(): Promise<{ updated_files: string[] }> {
 export function listNews(params: NewsListParams = {}): Promise<NewsListResponse> {
   return request<NewsListResponse>(
     withQuery("/api/v1/news", params as Record<string, unknown>),
+  );
+}
+
+export function listTrendingOss(
+  params: TrendOssParams = {},
+): Promise<TrendOssListResponse> {
+  return request<TrendOssListResponse>(
+    withQuery("/api/v1/trends/opensource", params as Record<string, unknown>),
+  );
+}
+
+export function listTrendingKeywords(
+  params: TrendKeywordParams = {},
+): Promise<TrendKeywordListResponse> {
+  return request<TrendKeywordListResponse>(
+    withQuery("/api/v1/trends/keywords", params as Record<string, unknown>),
   );
 }
 

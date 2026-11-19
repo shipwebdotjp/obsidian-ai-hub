@@ -53,6 +53,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'features/memory',
         'features/news',
+        'features/trends',
         'features/research',
         'features/agents',
         'features/image-generation',

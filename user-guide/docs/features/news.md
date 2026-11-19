@@ -9,6 +9,10 @@ title: NEWS
 一覧で確認できます。記事の表示元は外部 PostgreSQL の `articles` で、
 obsidian-ai-hub は読み取りだけを行います。
 
+GitHub Trending のリポジトリ（`category = 'opensource'`）は NEWS には表示しません。
+人気の軸で動くため、ニュースの新着順に混ざるのを避けています。
+OSS と急上昇キーワードは [トレンド](trends.md) 画面で確認できます。
+
 ## 表示される内容
 
 各カードには次が表示されます。

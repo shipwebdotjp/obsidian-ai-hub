@@ -7,12 +7,18 @@ contract is exercised without a live PostgreSQL server.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
+from obsidian_ai_hub.news.normalize import (
+    article_display,
+    as_datetime,
+    as_int,
+    clean_text,
+    parse_tags,
+)
 from obsidian_ai_hub.news.repository import ArticleReader
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -31,100 +37,22 @@ class _NormalizedArticle:
     score: int
 
 
-def _clean_text(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-def _first_text(*values: Any) -> str | None:
-    for value in values:
-        text = _clean_text(value)
-        if text is not None:
-            return text
-    return None
-
-
-def _as_int(value: Any, default: int = 0) -> int:
-    if value is None or value == "":
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _as_datetime(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        parsed = value
-    elif isinstance(value, str) and value.strip():
-        try:
-            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    else:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def parse_tags(value: Any) -> list[str]:
-    """Return a safe string list from the external ``tags`` column.
-
-    The column is TEXT and normally contains a JSON array string. Lists are
-    accepted as-is for defensiveness. Anything else (invalid JSON, a scalar,
-    a JSON object) becomes an empty tag list.
-    """
-    if value is None or value == "":
-        return []
-    parsed: Any = value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except (json.JSONDecodeError, TypeError):
-            return []
-    if not isinstance(parsed, list):
-        return []
-    tags: list[str] = []
-    seen: set[str] = set()
-    for item in parsed:
-        if not isinstance(item, str):
-            continue
-        tag = item.strip()
-        if not tag or tag in seen:
-            continue
-        seen.add(tag)
-        tags.append(tag)
-    return tags
-
-
 def _normalize_article(row: dict[str, Any]) -> _NormalizedArticle:
     source_id_raw = row.get("rss_source_id")
-    source_id = (
-        _as_int(source_id_raw, default=-1) if source_id_raw is not None else None
-    )
+    source_id = as_int(source_id_raw, default=-1) if source_id_raw is not None else None
     if source_id is not None and source_id < 0:
         source_id = None
-    source_name = _clean_text(row.get("source_name"))
-    category = _clean_text(row.get("category"))
+    source_name = clean_text(row.get("source_name"))
+    category = clean_text(row.get("category"))
     tags = parse_tags(row.get("tags"))
-    score = _as_int(row.get("importance_score"), default=0)
-    published_at = _as_datetime(row.get("published_at"))
-    created_at = _as_datetime(row.get("created_at"))
+    score = as_int(row.get("importance_score"), default=0)
+    published_at = as_datetime(row.get("published_at"))
+    created_at = as_datetime(row.get("created_at"))
 
-    title = (
-        _first_text(row.get("title_ja"), row.get("title_en"), row.get("title")) or ""
-    )
-    summary = _first_text(
-        row.get("summary_ja"), row.get("summary_en"), row.get("summary")
-    )
-    long_summary = _first_text(
-        row.get("long_summary_ja"),
-        row.get("long_summary_en"),
-        row.get("long_summary"),
-    )
+    display = article_display(row)
+    title = display["title"]
+    summary = display["summary"]
+    long_summary = display["long_summary"]
 
     article = {
         "id": str(row.get("id") or ""),
@@ -136,9 +64,9 @@ def _normalize_article(row: dict[str, Any]) -> _NormalizedArticle:
         "category": category,
         "tags": tags,
         "score": score,
-        "url": _clean_text(row.get("url")),
-        "published_at": published_at.isoformat() if published_at else None,
-        "created_at": created_at.isoformat() if created_at else None,
+        "url": display["url"],
+        "published_at": display["published_at"],
+        "created_at": display["created_at"],
     }
 
     search_text = " ".join(

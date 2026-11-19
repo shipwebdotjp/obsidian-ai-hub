@@ -4,15 +4,17 @@ The application never writes to this database. The DSN must belong to a role
 whose default transaction mode is read-only (see
 ``scripts/create_ai_news_reader.sql``). Only ``articles`` and ``rss_sources``
 are read.
+
+GitHub Trending rows (``category = 'opensource'``) are not news: their
+``published_at`` is refreshed on every crawl, so they would keep occupying the
+newest slots. They are excluded here and surfaced by the trends feature
+instead.
 """
 
 from collections.abc import Callable
 from typing import Any, Protocol
 
-try:  # pragma: no cover - exercised only when psycopg is unavailable
-    import psycopg
-except ImportError:  # pragma: no cover
-    psycopg = None
+from obsidian_ai_hub.utils import readonly_pg
 
 
 _ARTICLE_SQL = """
@@ -39,13 +41,9 @@ SELECT
     s.importance_score AS source_importance_score
 FROM articles AS a
 LEFT JOIN rss_sources AS s ON s.id = a.rss_source_id
+WHERE a.category IS DISTINCT FROM 'opensource'
 ORDER BY COALESCE(a.published_at, a.created_at) DESC, a.id DESC
 """
-
-
-_DB_ERRORS: tuple[type[BaseException], ...] = ()
-if psycopg is not None:
-    _DB_ERRORS = (psycopg.Error,)
 
 
 class NewsDataSourceError(RuntimeError):
@@ -58,18 +56,6 @@ class ArticleReader(Protocol):
         ...
 
 
-def _default_connect(dsn: str) -> Any:
-    import psycopg
-    from psycopg.rows import dict_row
-
-    return psycopg.connect(
-        dsn,
-        connect_timeout=5,
-        options=("-c default_transaction_read_only=on -c statement_timeout=10000"),
-        row_factory=dict_row,
-    )
-
-
 class NewsRepository:
     """Fetch article rows from the external database with a read-only session."""
 
@@ -79,7 +65,7 @@ class NewsRepository:
         connect: Callable[[str], Any] | None = None,
     ) -> None:
         self._dsn = dsn
-        self._connect = connect or _default_connect
+        self._connect = connect or readonly_pg.open_readonly
 
     @property
     def dsn(self) -> str:
@@ -99,7 +85,7 @@ class NewsRepository:
                 with conn.cursor() as cur:
                     cur.execute(_ARTICLE_SQL)
                     rows = cur.fetchall()
-        except _DB_ERRORS as exc:
+        except readonly_pg.DB_ERRORS as exc:
             raise NewsDataSourceError(
                 "NEWS data source connection or read failed"
             ) from exc

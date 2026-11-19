@@ -22,6 +22,7 @@ from obsidian_ai_hub.web.routes import (
     scheduler_jobs,
     stt,
     task_agent,
+    trends,
     tts,
     vault,
 )
@@ -37,6 +38,7 @@ router.include_router(line.router)
 router.include_router(memory.router)
 router.include_router(research.router)
 router.include_router(news.router)
+router.include_router(trends.router)
 router.include_router(media.router)
 router.include_router(tts.router)
 router.include_router(stt.router)

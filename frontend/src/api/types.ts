@@ -1618,3 +1618,76 @@ export interface NewsListParams {
   limit?: number;
   offset?: number;
 }
+
+export interface TrendOssRepo {
+  id: string;
+  rank: number;
+  full_name: string;
+  owner: string | null;
+  repo: string | null;
+  description: string | null;
+  stars: number | null;
+  summary: string | null;
+  long_summary: string | null;
+  tags: string[];
+  url: string | null;
+  first_seen: string | null;
+  published_at: string | null;
+  is_new: boolean;
+}
+
+export interface TrendOssListResponse {
+  items: TrendOssRepo[];
+  total: number;
+  limit: number;
+  fetched_at: string | null;
+  tags: string[];
+}
+
+export interface TrendOssParams {
+  q?: string;
+  tag?: string[];
+  limit?: number;
+}
+
+export interface TrendKeywordArticle {
+  id: string;
+  title: string;
+  summary: string | null;
+  source_name: string | null;
+  score: number;
+  url: string | null;
+  published_at: string | null;
+  created_at: string | null;
+}
+
+export interface TrendKeyword {
+  tag: string;
+  velocity: number;
+  recent_count: number;
+  baseline_count: number;
+  is_new: boolean;
+  article_total: number;
+  articles: TrendKeywordArticle[];
+}
+
+export interface TrendKeywordWindow {
+  recent_days: number;
+  baseline_days: number;
+  min_recent: number;
+}
+
+export interface TrendKeywordListResponse {
+  items: TrendKeyword[];
+  total: number;
+  limit: number;
+  window: TrendKeywordWindow;
+}
+
+export interface TrendKeywordParams {
+  q?: string;
+  recent_days?: number;
+  baseline_days?: number;
+  min_recent?: number;
+  limit?: number;
+}

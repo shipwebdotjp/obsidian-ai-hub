@@ -22,6 +22,7 @@ import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatDateTime } from "../../utils/date";
 import { getApiErrorMessage } from "../../utils/error";
+import { safeExternalUrl } from "../../utils/url";
 
 const PAGE_SIZE = 20;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
@@ -272,18 +273,6 @@ function FilterSummary({ entries }: { entries: FilterSummaryEntry[] }) {
       })}
     </div>
   );
-}
-
-function safeExternalUrl(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:"
-      ? parsed.toString()
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function NewsCard({

@@ -51,7 +51,7 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 - LLM: `OPENAI_API_KEY`、`GEMINI_API_KEY`、`OPENCODE_API_KEY`
 - 検索 / 調査: `TAVILY_API_KEY`、`HUGGINGFACE_API_KEY`
 - Open WebUI: `OPEN_WEB_UI_API_KEY`、`OPEN_WEB_UI_BASE_URL`
-- NEWS: `POSTGRES_DB_URL` — 外部ニュース DB の読み取り専用ロール `ai_news_reader` の DSN（[NEWS](../features/news.md)）
+- NEWS / トレンド: `POSTGRES_DB_URL` — 外部ニュース DB の読み取り専用ロール `ai_news_reader` の DSN（[NEWS](../features/news.md)、[トレンド](../features/trends.md)）
 - LINE: `LINE_MESSAGING_TOKEN`、`LINE_CHANNEL_SECRET`、`LINE_ALLOWED_USER_IDS`、`LINE_TARGET_ID`
 - Apple: `APPLE_CALENDAR_NAME`
 - `OBSIDIAN_AI_HUB_WEB_URL` — LINE 通知などに載せる公開ベース URL

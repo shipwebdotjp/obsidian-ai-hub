@@ -734,3 +734,55 @@ v74 の初期値 `skipped` は、API 呼出し中の例外や停止後にも「�
   延長しないという方針による。
 - フィルタ選択肢は絞り込み前の保持記事全体から作るため、選択中の条件で 0 件でも
   他の選択肢は消えない。
+
+### 追記（2026-11-19）: トレンドの分離
+
+GitHub Trending（`category = 'opensource'`）は「人気」の軸で動き、ニュースは
+「新規性」の軸で動く。同じ `articles` の `published_at` 時間軸に載せていたため、
+再登場した定常人気 OSS の `published_at` が毎回更新され、NEWS の新着上位に
+居座っていた。そこで NEWS から opensource を外し、トレンドを別画面・別 API に
+分けた。
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-11-19 |
+| カテゴリ | 外部データベース・Web UI |
+| 決定内容 | NEWS API は `category IS DISTINCT FROM 'opensource'` で GitHub Trending を除外する。トレンド画面（`/trends`）は同じ外部 DB から、現在の OSS ランキング（`articles`）と急上昇キーワード（`tag_daily_stats`）を読み取り専用で表示する。トレンドの履歴・コピーは保存しない。 |
+
+### 結論に至った経緯
+
+「ニュースで同じ OSS を毎回見る」という不満と、「トレンドを候補として一覧し、
+興味のあるものを深掘りしたい」という要求は別の軸である。表示元は同じ外部 DB の
+まま、読み取り対象と画面を分けることで、収集・要約の二重管理を避ける。
+
+スキーマ変更は行わず、既存の `articles`（opensource 行）と
+`tag_daily_stats`（90 日保持）で第 1 段を実装する。初登場・常連・スター増加を
+履歴として正確に追う必要が出た時点で、ai-news-brief-ja 側に `trending_repos`
+専用テーブルを置く第 2 段へ移行する。
+
+### 読み取り権限
+
+`ai_news_reader` の `SELECT` を `articles`、`rss_sources`、`tag_daily_stats` の
+3 テーブルに広げる。`scripts/create_ai_news_reader.sql` を更新し、管理者が
+明示実行する。書込み権限・別 DSN へのフォールバックは追加しない。
+
+### 操作シナリオ契約（トレンド）
+
+| 段階 | 入力と正本 | 識別子 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
+| --- | --- | --- | --- | --- | --- |
+| 接続 | `POSTGRES_DB_URL`（`ai_news_reader` の DSN） | ロール ACL（PostgreSQL が正本） | トレンドリポジトリ | 未設定・接続不能・SELECT 拒否は 503。OSS とキーワードは独立して失敗する | なし |
+| 読取（OSS） | `articles.category = 'opensource'` | `articles.id` | Web API の正規化 | 予期しない例外は 500 として表面化 | なし |
+| 読取（キーワード） | `tag_daily_stats` の直近 N 日 / 直前 M 日 | `tag` | Web API の velocity 計算 | 同上 | なし |
+| 表示 | API 応答（現在のランキングと保持期間内の記事） | `articles.id` / `tag` | React トレンド画面 | 取得失敗はエラー表示。ローカル保存なし | なし |
+
+### トレードオフ
+
+- トレンドの履歴は持たない。`created_at` は現在の連続ランキング期間の初日で、
+  ランキングから外れて戻るとリセットされる。常連判定やスター増加速度は第 2 段まで
+  提供しない。
+- `published_at` は opensource 行では毎回のクロール日時であり、公開日ではない。
+  トレンド画面の「最終取得」にだけ使う。
+- `tag_daily_stats` には opensource のタグも含まれる。キーワードの件数は
+  「ニュース記事だけの話題」に限定されない。
+- velocity の日付境界はデータベースの `CURRENT_DATE` に依存する。
+- キーワードに添える関連記事は NEWS の保持期間（最大 7 日）内に限られる。

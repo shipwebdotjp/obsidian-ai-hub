@@ -6,6 +6,7 @@ import TokenPrompt from "./components/TokenPrompt";
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import MemoryPage from "./features/memories/MemoryPage";
 import NewsPage from "./features/news/NewsPage";
+import TrendsPage from "./features/trends/TrendsPage";
 import ResearchPage from "./features/research/ResearchPage";
 import AgentsPage from "./features/agents/AgentsPage";
 import AgentHandoffPage from "./features/agents/AgentHandoffPage";
@@ -209,6 +210,7 @@ export default function App() {
           <Route path="/" element={<Navigate to={ROUTES.MEMORIES} replace />} />
           <Route path={ROUTES.MEMORIES} element={<MemoryPage />} />
           <Route path={ROUTES.NEWS} element={<NewsPage />} />
+          <Route path={ROUTES.TRENDS} element={<TrendsPage />} />
           <Route path={ROUTES.RESEARCH} element={<ResearchPage />} />
           <Route path={ROUTES.AGENT_HANDOFF} element={<AgentHandoffPage />} />
           <Route path={ROUTES.AGENTS} element={<AgentsPage />} />

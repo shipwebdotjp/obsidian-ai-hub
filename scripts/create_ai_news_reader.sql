@@ -1,4 +1,5 @@
--- Create (or update) the least-privilege read-only role used by the NEWS page.
+-- Create (or update) the least-privilege read-only role used by the NEWS and
+-- trends pages.
 --
 -- Run explicitly as an administrator. The application never executes this
 -- file and never writes to the news database.
@@ -64,9 +65,14 @@ GRANT CONNECT ON DATABASE :"db_name" TO ai_news_reader;
 REVOKE ALL PRIVILEGES ON SCHEMA public FROM ai_news_reader;
 GRANT USAGE ON SCHEMA public TO ai_news_reader;
 
--- Tables: SELECT on exactly the two tables the NEWS page reads.
-REVOKE ALL PRIVILEGES ON TABLE public.articles, public.rss_sources FROM ai_news_reader;
-GRANT SELECT ON TABLE public.articles, public.rss_sources TO ai_news_reader;
+-- Tables: SELECT on exactly the three tables the NEWS and trends pages read.
+REVOKE ALL PRIVILEGES ON TABLE
+    public.articles, public.rss_sources, public.tag_daily_stats
+FROM ai_news_reader;
+GRANT SELECT ON TABLE
+    public.articles, public.rss_sources, public.tag_daily_stats
+TO ai_news_reader;
 
 COMMENT ON ROLE ai_news_reader IS
-    'Read-only role for obsidian-ai-hub NEWS (articles and rss_sources only)';
+    'Read-only role for obsidian-ai-hub NEWS/trends '
+    '(articles, rss_sources, tag_daily_stats)';

@@ -20,10 +20,23 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
 
   const isExecutionLogsActive = location.pathname.startsWith("/execution-logs");
   const [logsMenuOpen, setLogsMenuOpen] = useState(() => isExecutionLogsActive);
+  const isNewsActive =
+    location.pathname.startsWith("/news") ||
+    location.pathname.startsWith("/trends");
+  const [newsMenuOpen, setNewsMenuOpen] = useState(() => isNewsActive);
 
   useEffect(() => {
     if (location.pathname.startsWith("/execution-logs")) {
       setLogsMenuOpen(true);
+    }
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (
+      location.pathname.startsWith("/news") ||
+      location.pathname.startsWith("/trends")
+    ) {
+      setNewsMenuOpen(true);
     }
   }, [location.pathname]);
 
@@ -105,9 +118,31 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
         <NavLink to={ROUTES.MEMORIES} className={linkClass} onClick={onClose}>
           メモリ
         </NavLink>
-        <NavLink to={ROUTES.NEWS} className={linkClass} onClick={onClose}>
-          NEWS
-        </NavLink>
+        <div>
+          <button
+            type="button"
+            onClick={() => setNewsMenuOpen((prev) => !prev)}
+            aria-expanded={newsMenuOpen}
+            className={`flex w-full items-center justify-between rounded px-3 py-2 text-sm text-slate-700 hover:bg-slate-200 ${
+              isNewsActive ? "font-semibold text-slate-900" : ""
+            }`}
+          >
+            <span>NEWS</span>
+            <span className="text-xs text-slate-400">
+              {newsMenuOpen ? "▼" : "▶"}
+            </span>
+          </button>
+          {newsMenuOpen && (
+            <div className="ml-3 mt-1 space-y-1 border-l-2 border-slate-200 pl-2">
+              <NavLink to={ROUTES.NEWS} end className={linkClass} onClick={onClose}>
+                ニュース
+              </NavLink>
+              <NavLink to={ROUTES.TRENDS} className={linkClass} onClick={onClose}>
+                トレンド
+              </NavLink>
+            </div>
+          )}
+        </div>
         <NavLink to={ROUTES.RESEARCH} className={linkClass} onClick={onClose}>
           リサーチ
         </NavLink>

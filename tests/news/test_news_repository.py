@@ -59,6 +59,8 @@ def test_repository_reads_only_articles_and_sources() -> None:
     assert conn.cursor_obj.executed is not None
     assert "FROM articles" in conn.cursor_obj.executed
     assert "LEFT JOIN rss_sources" in conn.cursor_obj.executed
+    # GitHub Trending rows are not news; they are served by the trends feature.
+    assert "category IS DISTINCT FROM 'opensource'" in conn.cursor_obj.executed
 
 
 def test_repository_requires_dsn() -> None:
