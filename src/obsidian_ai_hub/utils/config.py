@@ -1593,6 +1593,7 @@ if IS_TEST_ENV:
     PLUGINS_TOOLS_DIR = TEST_WORKSPACE / "plugins" / "tools"
     AGENT_SKILLS_PRIMARY_ROOT = TEST_WORKSPACE / "primary_skills"
     AGENT_SKILLS_ROOT = TEST_WORKSPACE / "skills"
+    AGENT_SKILL_RUN_DIR = TEST_WORKSPACE / "skill-runs"
     WEB_STATUS_PATH = TEST_WORKSPACE / "web_status.json"
 else:
     WEB_STATUS_PATH = Path("~/.config/obsidian-ai-hub/web_status.json").expanduser()
@@ -1604,6 +1605,13 @@ else:
         AGENT_SKILLS_ROOT = Path(str(_skills_dir_raw)).expanduser()
     else:
         AGENT_SKILLS_ROOT = Path("~/.config/obsidian-ai-hub/skills").expanduser()
+    _skill_run_dir_raw = os.getenv("OBSIDIAN_AI_HUB_SKILL_RUN_DIR")
+    if _skill_run_dir_raw:
+        AGENT_SKILL_RUN_DIR = Path(_skill_run_dir_raw).expanduser()
+    else:
+        AGENT_SKILL_RUN_DIR = Path(
+            "~/.config/obsidian-ai-hub/skill-runs"
+        ).expanduser()
     _plugins_dir_raw = _env_or_config(
         "OBSIDIAN_AI_HUB_PLUGINS_DIR", "plugins", "tools_dir"
     )

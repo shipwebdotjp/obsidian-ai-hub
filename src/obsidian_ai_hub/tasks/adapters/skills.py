@@ -1,7 +1,8 @@
 """Adapter for the Agent Skills tool bundle (``skills`` capability).
 
 The ``skills`` registry entry is a multi-tool bundle (``load_skill``,
-``read_skill_resource``, ``run_skill_script``), not a single ``BaseTool``.
+``read_skill_resource``, ``run_skill_script``, ``read_skill_script_output``),
+not a single ``BaseTool``.
 The saved step inputs select the skill tool by name; the remaining inputs
 are validated by that tool's own ``args_schema`` at invoke time.
 """

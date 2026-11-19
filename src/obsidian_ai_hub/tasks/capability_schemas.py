@@ -126,7 +126,12 @@ class SkillInputs(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    skill: Literal["load_skill", "read_skill_resource", "run_skill_script"] = Field(
+    skill: Literal[
+        "load_skill",
+        "read_skill_resource",
+        "run_skill_script",
+        "read_skill_script_output",
+    ] = Field(
         description="実行するskillツール名。"
     )
 

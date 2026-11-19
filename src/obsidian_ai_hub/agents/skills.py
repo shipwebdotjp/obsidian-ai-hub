@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import secrets
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -25,6 +28,10 @@ MAX_OUTPUT_CHARS = 20_000
 MAX_SCRIPT_ARGS = 20
 SCRIPT_TIMEOUT_SECONDS = 60
 PYTHON_SCRIPT_TIMEOUT_SECONDS = 180
+SKILL_OUTPUT_STREAMS = ("stdout", "stderr")
+SKILL_RUN_RETENTION_SECONDS = 7 * 24 * 60 * 60
+MAX_SKILL_RUN_DIRS = 200
+_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class SkillInfo:
@@ -245,6 +252,85 @@ def _page_text(
     }
 
 
+def _skill_run_root() -> Path:
+    """Directory that holds persisted script outputs."""
+    return Path(config.AGENT_SKILL_RUN_DIR).expanduser()
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _prune_skill_runs(root: Path, now: Optional[float] = None) -> None:
+    """Best-effort cleanup of old persisted script outputs."""
+    try:
+        entries = [p for p in root.iterdir() if p.is_dir()]
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.warning("Failed to list skill run outputs under %s: %s", root, exc)
+        return
+
+    current = time.time() if now is None else now
+    keep: List[Path] = []
+    for entry in entries:
+        if current - _mtime(entry) > SKILL_RUN_RETENTION_SECONDS:
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            keep.append(entry)
+
+    if len(keep) > MAX_SKILL_RUN_DIRS:
+        keep.sort(key=_mtime)
+        for entry in keep[: len(keep) - MAX_SKILL_RUN_DIRS]:
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def _persist_script_output(
+    stdout: Optional[str],
+    stderr: Optional[str],
+) -> str:
+    """Write the untruncated stdout/stderr of one run and return its run id."""
+    root = _skill_run_root()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        root.chmod(0o700)
+    except OSError as exc:
+        logger.warning("Failed to tighten permissions on %s: %s", root, exc)
+
+    for _ in range(5):
+        run_id = f"{int(time.time())}-{secrets.token_hex(16)}"
+        run_dir = root / run_id
+        try:
+            run_dir.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        try:
+            run_dir.chmod(0o700)
+            for stream, text in (("stdout", stdout), ("stderr", stderr)):
+                if text is None:
+                    continue
+                path = run_dir / f"{stream}.txt"
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        handle.write(text)
+                except BaseException:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                    raise
+        except BaseException:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
+        return run_id
+
+    raise OSError("Failed to allocate a unique run id for skill script output.")
+
+
 def _resolve_uv_executable() -> Optional[str]:
     """Resolve the uv executable from PATH.
 
@@ -295,6 +381,24 @@ class RunSkillScriptInput(BaseModel):
     name: str = Field(description="Skill name.")
     relative_path: str = Field(description="Script path relative to scripts/ directory under the skill.")
     args: List[str] = Field(default_factory=list, description="Array of string arguments (max 20).")
+
+
+class ReadSkillScriptOutputInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    output_id: str = Field(
+        description="stdout_output_id or stderr_output_id returned by run_skill_script."
+    )
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Character offset to start reading from. Use next_offset from a previous response to continue.",
+    )
+    limit: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=MAX_PAGE_CHARS,
+        description=f"Maximum characters to return (default {MAX_OUTPUT_CHARS}, max {MAX_PAGE_CHARS}).",
+    )
 
 
 # --- Tool Implementations ---
@@ -610,8 +714,96 @@ def _run_skill_script_impl(
         "stderr": stderr_trunc,
         "truncated": was_truncated,
         "timeout": is_timeout,
+        "stdout_total_chars": len(stdout_raw),
+        "stderr_total_chars": len(stderr_raw),
+        "stdout_output_id": None,
+        "stderr_output_id": None,
+        "output_persistence_error": None,
     }
+
+    if was_truncated:
+        try:
+            _prune_skill_runs(_skill_run_root())
+            run_id = _persist_script_output(
+                stdout_raw if out_t else None,
+                stderr_raw if err_t else None,
+            )
+        except OSError as exc:
+            logger.warning("Failed to persist skill script output: %s", exc)
+            res["output_persistence_error"] = (
+                f"Full output could not be saved: {exc}"
+            )
+        else:
+            if out_t:
+                res["stdout_output_id"] = f"{run_id}:stdout"
+            if err_t:
+                res["stderr_output_id"] = f"{run_id}:stderr"
+
     return json.dumps(res, ensure_ascii=False)
+
+
+def _read_skill_script_output_impl(
+    output_id: str,
+    offset: int = 0,
+    limit: Optional[int] = None,
+) -> str:
+    """Return one page of a persisted script output identified by output_id."""
+    run_id, separator, stream = output_id.partition(":")
+    if (
+        not separator
+        or stream not in SKILL_OUTPUT_STREAMS
+        or not _RUN_ID_PATTERN.fullmatch(run_id)
+    ):
+        return json.dumps(
+            {"error": "Invalid output_id. Use stdout_output_id or stderr_output_id from run_skill_script."},
+            ensure_ascii=False,
+        )
+
+    root = _skill_run_root()
+    target = root / run_id / f"{stream}.txt"
+    try:
+        resolved = target.resolve(strict=True)
+        resolved.relative_to(root.resolve(strict=True))
+    except (FileNotFoundError, ValueError):
+        return json.dumps(
+            {"error": f"Skill script output '{output_id}' was not found or has expired."},
+            ensure_ascii=False,
+        )
+    except OSError as exc:
+        return json.dumps(
+            {"error": f"Failed to resolve skill script output '{output_id}': {exc}"},
+            ensure_ascii=False,
+        )
+
+    try:
+        content_str = resolved.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return json.dumps(
+            {"error": "Skill script output is not valid UTF-8 text."},
+            ensure_ascii=False,
+        )
+    except OSError as exc:
+        return json.dumps(
+            {"error": f"Failed to read skill script output: {exc}"},
+            ensure_ascii=False,
+        )
+
+    if offset >= len(content_str) and content_str:
+        return json.dumps(
+            {
+                "error": (
+                    f"offset {offset} is beyond the end of '{output_id}' "
+                    f"(total_chars={len(content_str)})."
+                )
+            },
+            ensure_ascii=False,
+        )
+
+    page = _page_text(content_str, offset, limit, MAX_OUTPUT_CHARS)
+    return json.dumps(
+        {"output_id": output_id, "stream": stream, **page},
+        ensure_ascii=False,
+    )
 
 
 def create_skill_tools(index: Optional[SkillIndex] = None) -> List[BaseTool]:
@@ -655,8 +847,23 @@ def create_skill_tools(index: Optional[SkillIndex] = None) -> List[BaseTool]:
         actual_args = args if args is not None else []
         return _run_skill_script_impl(name, relative_path, actual_args, frozen_index)
 
+    @tool(args_schema=ReadSkillScriptOutputInput)
+    def read_skill_script_output(
+        output_id: str,
+        offset: int = 0,
+        limit: Optional[int] = None,
+    ) -> str:
+        """Read the untruncated output of an earlier run_skill_script call.
+
+        Use ``stdout_output_id`` or ``stderr_output_id`` from that result.
+        Returns JSON with ``content`` and pagination fields; continue with
+        ``offset=next_offset`` until ``next_offset`` is null.
+        """
+        return _read_skill_script_output_impl(output_id, offset=offset, limit=limit)
+
     load_skill.name = "load_skill"  # type: ignore[attr-defined]
     read_skill_resource.name = "read_skill_resource"  # type: ignore[attr-defined]
     run_skill_script.name = "run_skill_script"  # type: ignore[attr-defined]
+    read_skill_script_output.name = "read_skill_script_output"  # type: ignore[attr-defined]
 
-    return [load_skill, read_skill_resource, run_skill_script]
+    return [load_skill, read_skill_resource, run_skill_script, read_skill_script_output]

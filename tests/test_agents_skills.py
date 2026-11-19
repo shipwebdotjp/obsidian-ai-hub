@@ -14,7 +14,9 @@ from obsidian_ai_hub.agents.skills import (
     discover_skills,
     _load_skill_impl,
     _read_skill_resource_impl,
+    _read_skill_script_output_impl,
     _run_skill_script_impl,
+    _prune_skill_runs,
 )
 from obsidian_ai_hub.agents import registry
 
@@ -393,6 +395,124 @@ def test_run_skill_script_python_without_uv_fails_without_spawning(tmp_path, mon
     assert res["stdout"] == ""
 
 
+def test_run_skill_script_persists_truncated_output_for_paging(tmp_path, monkeypatch):
+    run_root = tmp_path / "skill-runs"
+    monkeypatch.setattr(
+        "obsidian_ai_hub.utils.config.AGENT_SKILL_RUN_DIR", run_root
+    )
+
+    skill_dir = tmp_path / "loud_skill"
+    skill_dir.mkdir()
+    scripts_dir = skill_dir / "scripts"
+    scripts_dir.mkdir()
+    loud_script = scripts_dir / "loud.sh"
+    loud_script.write_text(
+        "#!/bin/bash\n"
+        "i=1\n"
+        "while [ $i -le 4000 ]; do echo \"line-$i\"; i=$((i+1)); done\n",
+        encoding="utf-8",
+    )
+    loud_script.chmod(loud_script.stat().st_mode | stat.S_IXUSR)
+
+    index = SkillIndex({
+        "loud_skill": SkillInfo(
+            "loud_skill", "Loud Skill", skill_dir, skill_dir / "SKILL.md"
+        )
+    })
+
+    expected = "".join(f"line-{i}\n" for i in range(1, 4_001))
+    res = json.loads(_run_skill_script_impl("loud_skill", "loud.sh", [], index))
+
+    assert res["success"] is True
+    assert res["truncated"] is True
+    assert res["stdout_total_chars"] == len(expected)
+    assert res["stdout"].startswith("line-1\n")
+    assert res["stdout"].endswith("…(truncated)")
+    assert res["stderr_output_id"] is None
+    output_id = res["stdout_output_id"]
+    assert output_id and output_id.endswith(":stdout")
+
+    # The persisted file pages back to the exact, untruncated output.
+    pages = []
+    offset = 0
+    while offset is not None:
+        page = json.loads(
+            _read_skill_script_output_impl(output_id, offset=offset, limit=15_000)
+        )
+        assert page["total_chars"] == len(expected)
+        pages.append(page["content"])
+        offset = page["next_offset"]
+    assert "".join(pages) == expected
+
+    # Persisted files are private and each run gets its own directory.
+    run_dir = run_root / output_id.split(":")[0]
+    assert run_dir.stat().st_mode & 0o777 == 0o700
+    assert (run_dir / "stdout.txt").stat().st_mode & 0o777 == 0o600
+    second_run = json.loads(_run_skill_script_impl("loud_skill", "loud.sh", [], index))
+    assert second_run["stdout_output_id"] != output_id
+
+    # No persistence when nothing was truncated.
+    quiet_script = scripts_dir / "quiet.sh"
+    quiet_script.write_text("#!/bin/bash\necho short\n", encoding="utf-8")
+    quiet_script.chmod(quiet_script.stat().st_mode | stat.S_IXUSR)
+    quiet = json.loads(
+        _run_skill_script_impl("loud_skill", "quiet.sh", [], index)
+    )
+    assert quiet["stdout_output_id"] is None
+    assert quiet["stdout_total_chars"] == len("short\n")
+
+
+def test_read_skill_script_output_rejects_unknown_or_unsafe_ids(tmp_path, monkeypatch):
+    run_root = tmp_path / "skill-runs"
+    monkeypatch.setattr(
+        "obsidian_ai_hub.utils.config.AGENT_SKILL_RUN_DIR", run_root
+    )
+    run_root.mkdir()
+    (run_root / "run-1").mkdir()
+    (run_root / "run-1" / "stdout.txt").write_text("hello", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("secret", encoding="utf-8")
+
+    ok = json.loads(_read_skill_script_output_impl("run-1:stdout"))
+    assert ok["content"] == "hello"
+
+    assert "Invalid output_id" in _read_skill_script_output_impl("../run-1:stdout")
+    assert "Invalid output_id" in _read_skill_script_output_impl("run-1:stdin")
+    assert "Invalid output_id" in _read_skill_script_output_impl("run-1")
+    assert "not found or has expired" in _read_skill_script_output_impl("missing:stdout")
+
+    # A symlink pointing outside the run root is rejected.
+    (run_root / "run-2").mkdir()
+    (run_root / "run-2" / "stdout.txt").symlink_to(tmp_path / "outside.txt")
+    assert "not found or has expired" in _read_skill_script_output_impl(
+        "run-2:stdout"
+    )
+
+
+def test_prune_skill_runs_removes_old_and_excess_directories(tmp_path, monkeypatch):
+    run_root = tmp_path / "skill-runs"
+    run_root.mkdir()
+    now = 1_000_000_000.0
+
+    old_dir = run_root / "old"
+    old_dir.mkdir()
+    os.utime(old_dir, (now - 30 * 24 * 60 * 60, now - 30 * 24 * 60 * 60))
+    fresh_dir = run_root / "fresh"
+    fresh_dir.mkdir()
+
+    _prune_skill_runs(run_root, now=now)
+    assert not old_dir.exists()
+    assert fresh_dir.exists()
+
+    monkeypatch.setattr(skills_module, "MAX_SKILL_RUN_DIRS", 1)
+    second = run_root / "second"
+    second.mkdir()
+    os.utime(fresh_dir, (now - 10, now - 10))
+    os.utime(second, (now - 5, now - 5))
+    _prune_skill_runs(run_root, now=now)
+    assert not fresh_dir.exists()
+    assert second.exists()
+
+
 def test_registry_resolution_and_runtime_prompt_catalog(tmp_path, monkeypatch):
     primary_root = tmp_path / "primary_skills"
     primary_root.mkdir()
@@ -409,8 +529,13 @@ def test_registry_resolution_and_runtime_prompt_catalog(tmp_path, monkeypatch):
     # 1. Check registry multi-tool expansion for tool_id "skills"
     tools = registry.resolve_tools(["skills"])
     tool_names = [t.name for t in tools]
-    assert len(tools) == 3
-    assert set(tool_names) == {"load_skill", "read_skill_resource", "run_skill_script"}
+    assert len(tools) == 4
+    assert set(tool_names) == {
+        "load_skill",
+        "read_skill_resource",
+        "run_skill_script",
+        "read_skill_script_output",
+    }
 
     # 2. Check runtime catalog block when skills enabled
     # We test generate_agent_stream system prompt generation indirectly by checking that system prompt block includes skills
