@@ -130,10 +130,17 @@ def test_load_skill_happy_path_and_char_limit(tmp_path):
         "demo": SkillInfo("demo", "Demo Skill", skill_dir, skill_dir / "SKILL.md")
     })
 
-    body = _load_skill_impl("demo", index)
-    assert len(body) < 25_000
-    assert "…(truncated)" in body
-    assert body.startswith("A" * 100)
+    first = json.loads(_load_skill_impl("demo", index))
+    assert first["total_chars"] == 25_000
+    assert len(first["content"]) == skills_module.MAX_BODY_CHARS
+    assert first["truncated"] is True
+    assert first["next_offset"] == skills_module.MAX_BODY_CHARS
+
+    second = json.loads(_load_skill_impl("demo", index, offset=first["next_offset"]))
+    assert second["content"] == "A" * (25_000 - skills_module.MAX_BODY_CHARS)
+    assert second["truncated"] is False
+    assert second["next_offset"] is None
+    assert first["content"] + second["content"] == big_body
 
 
 def test_read_skill_resource_happy_path_binary_and_security_rejections(tmp_path):
@@ -160,8 +167,10 @@ def test_read_skill_resource_happy_path_binary_and_security_rejections(tmp_path)
     })
 
     # 1. Happy path
-    res = _read_skill_resource_impl("res_skill", "notes.txt", index)
-    assert res == "Hello text resource"
+    res = json.loads(_read_skill_resource_impl("res_skill", "notes.txt", index))
+    assert res["content"] == "Hello text resource"
+    assert res["total_chars"] == len("Hello text resource")
+    assert res["next_offset"] is None
 
     # 2. Binary rejection
     res_bin = _read_skill_resource_impl("res_skill", "data.bin", index)
@@ -178,6 +187,56 @@ def test_read_skill_resource_happy_path_binary_and_security_rejections(tmp_path)
     # 5. Path traversal rejection
     res_trav = _read_skill_resource_impl("res_skill", "../secret.txt", index)
     assert "Path traversal" in res_trav or "escapes skill directory" in res_trav
+
+
+def test_read_skill_resource_pagination_resumes_and_clamps(tmp_path):
+    skill_dir = tmp_path / "page_skill"
+    skill_dir.mkdir()
+    content = "".join(f"{i:05d}" for i in range(1_000))
+    (skill_dir / "runbook.md").write_text(content, encoding="utf-8")
+
+    index = SkillIndex({
+        "page_skill": SkillInfo("page_skill", "Page Skill", skill_dir, skill_dir / "SKILL.md")
+    })
+
+    # Explicit limit pages through the file without gaps or overlap.
+    first = json.loads(
+        _read_skill_resource_impl("page_skill", "runbook.md", index, limit=4_000)
+    )
+    assert first["offset"] == 0
+    assert first["limit"] == 4_000
+    assert first["content"] == content[:4_000]
+    assert first["truncated"] is True
+    assert first["next_offset"] == 4_000
+
+    rest = json.loads(
+        _read_skill_resource_impl(
+            "page_skill", "runbook.md", index, offset=first["next_offset"], limit=4_000
+        )
+    )
+    assert rest["content"] == content[4_000:]
+    assert rest["truncated"] is False
+    assert rest["next_offset"] is None
+
+    # limit is capped so one call cannot return an unbounded page.
+    capped = json.loads(
+        _read_skill_resource_impl(
+            "page_skill", "runbook.md", index, limit=skills_module.MAX_PAGE_CHARS * 10
+        )
+    )
+    assert len(capped["content"]) <= skills_module.MAX_PAGE_CHARS
+
+    # Reading past the end reports the real length instead of silently returning "".
+    past_end = json.loads(
+        _read_skill_resource_impl(
+            "page_skill",
+            "runbook.md",
+            index,
+            offset=len(content) + 1,
+        )
+    )
+    assert "beyond the end" in past_end["error"]
+    assert str(len(content)) in past_end["error"]
 
 
 def test_run_skill_script_execution_argv_cwd_exit_code_timeout_and_limits(tmp_path):
@@ -361,3 +420,30 @@ def test_registry_resolution_and_runtime_prompt_catalog(tmp_path, monkeypatch):
     assert len(summary) == 1
     assert summary[0]["name"] == "demo"
     assert summary[0]["description"] == "Demo Skill for System Prompt"
+
+
+def test_skill_tools_accept_pagination_arguments(tmp_path):
+    skill_dir = tmp_path / "paged"
+    skill_dir.mkdir()
+    body = ("line\n" * 6_000)[:25_000].rstrip("\n")
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: paged\ndescription: Paged Skill\n---\n{body}",
+        encoding="utf-8",
+    )
+
+    index = SkillIndex({
+        "paged": SkillInfo("paged", "Paged Skill", skill_dir, skill_dir / "SKILL.md")
+    })
+    tools = {t.name: t for t in skills_module.create_skill_tools(index)}
+
+    first = json.loads(tools["load_skill"].invoke({"name": "paged"}))
+    assert first["next_offset"] == skills_module.MAX_BODY_CHARS
+
+    second = json.loads(
+        tools["load_skill"].invoke(
+            {"name": "paged", "offset": first["next_offset"], "limit": 1_000}
+        )
+    )
+    assert second["offset"] == first["next_offset"]
+    assert second["content"] == body[first["next_offset"]:first["next_offset"] + 1_000]
+

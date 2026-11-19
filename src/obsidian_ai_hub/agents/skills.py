@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 MAX_BODY_CHARS = 20_000
 MAX_RESOURCE_CHARS = 20_000
+MAX_PAGE_CHARS = 60_000
 MAX_OUTPUT_CHARS = 20_000
 MAX_SCRIPT_ARGS = 20
 SCRIPT_TIMEOUT_SECONDS = 60
@@ -217,6 +218,33 @@ def _truncate_text(text: str, limit: int = 20_000) -> Tuple[str, bool]:
     return text[:limit] + "\n…(truncated)", True
 
 
+def _page_text(
+    text: str,
+    offset: int,
+    limit: Optional[int],
+    default_limit: int,
+) -> Dict[str, object]:
+    """Return one resumable page of text plus pagination metadata.
+
+    ``offset`` and ``limit`` are clamped so a caller cannot request an
+    unbounded response. Text is sliced by characters, which is stable for the
+    UTF-8 skill files this tool serves.
+    """
+    total = len(text)
+    start = max(offset, 0)
+    page_limit = min(limit if limit is not None else default_limit, MAX_PAGE_CHARS)
+    page_limit = max(page_limit, 1)
+    end = min(start + page_limit, total)
+    return {
+        "content": text[start:end],
+        "offset": start,
+        "limit": page_limit,
+        "total_chars": total,
+        "truncated": end < total,
+        "next_offset": end if end < total else None,
+    }
+
+
 def _resolve_uv_executable() -> Optional[str]:
     """Resolve the uv executable from PATH.
 
@@ -232,12 +260,34 @@ def _resolve_uv_executable() -> Optional[str]:
 class LoadSkillInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(description="Skill name to load.")
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Character offset to start reading from. Use next_offset from a previous response to continue.",
+    )
+    limit: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=MAX_PAGE_CHARS,
+        description=f"Maximum characters to return (default {MAX_BODY_CHARS}, max {MAX_PAGE_CHARS}).",
+    )
 
 
 class ReadSkillResourceInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(description="Skill name.")
     relative_path: str = Field(description="Path relative to skill directory (excluding SKILL.md and scripts/).")
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Character offset to start reading from. Use next_offset from a previous response to continue.",
+    )
+    limit: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=MAX_PAGE_CHARS,
+        description=f"Maximum characters to return (default {MAX_RESOURCE_CHARS}, max {MAX_PAGE_CHARS}).",
+    )
 
 
 class RunSkillScriptInput(BaseModel):
@@ -250,7 +300,12 @@ class RunSkillScriptInput(BaseModel):
 # --- Tool Implementations ---
 
 
-def _load_skill_impl(name: str, index: SkillIndex) -> str:
+def _load_skill_impl(
+    name: str,
+    index: SkillIndex,
+    offset: int = 0,
+    limit: Optional[int] = None,
+) -> str:
     info = index.skills.get(name)
     if not info:
         return json.dumps({"error": f"Skill '{name}' not found."}, ensure_ascii=False)
@@ -260,11 +315,28 @@ def _load_skill_impl(name: str, index: SkillIndex) -> str:
         return json.dumps({"error": f"Failed to parse SKILL.md for skill '{name}'."}, ensure_ascii=False)
 
     _, _, body = parsed
-    truncated_body, _ = _truncate_text(body, MAX_BODY_CHARS)
-    return truncated_body
+    if offset >= len(body) and body:
+        return json.dumps(
+            {
+                "error": (
+                    f"offset {offset} is beyond the end of SKILL.md "
+                    f"(total_chars={len(body)})."
+                )
+            },
+            ensure_ascii=False,
+        )
+
+    page = _page_text(body, offset, limit, MAX_BODY_CHARS)
+    return json.dumps({"name": name, "path": "SKILL.md", **page}, ensure_ascii=False)
 
 
-def _read_skill_resource_impl(name: str, relative_path: str, index: SkillIndex) -> str:
+def _read_skill_resource_impl(
+    name: str,
+    relative_path: str,
+    index: SkillIndex,
+    offset: int = 0,
+    limit: Optional[int] = None,
+) -> str:
     info = index.skills.get(name)
     if not info:
         return json.dumps({"error": f"Skill '{name}' not found."}, ensure_ascii=False)
@@ -302,8 +374,22 @@ def _read_skill_resource_impl(name: str, relative_path: str, index: SkillIndex) 
     except Exception as exc:
         return json.dumps({"error": f"Failed to read resource file: {exc}"}, ensure_ascii=False)
 
-    truncated_str, _ = _truncate_text(content_str, MAX_RESOURCE_CHARS)
-    return truncated_str
+    if offset >= len(content_str) and content_str:
+        return json.dumps(
+            {
+                "error": (
+                    f"offset {offset} is beyond the end of '{relative_path}' "
+                    f"(total_chars={len(content_str)})."
+                )
+            },
+            ensure_ascii=False,
+        )
+
+    page = _page_text(content_str, offset, limit, MAX_RESOURCE_CHARS)
+    return json.dumps(
+        {"name": name, "path": relative_path, **page},
+        ensure_ascii=False,
+    )
 
 
 def _run_skill_script_impl(
@@ -533,14 +619,29 @@ def create_skill_tools(index: Optional[SkillIndex] = None) -> List[BaseTool]:
     frozen_index = index if index is not None else discover_skills()
 
     @tool(args_schema=LoadSkillInput)
-    def load_skill(name: str) -> str:
-        """Load and return SKILL.md body for a skill by name."""
-        return _load_skill_impl(name, frozen_index)
+    def load_skill(name: str, offset: int = 0, limit: Optional[int] = None) -> str:
+        """Load SKILL.md body for a skill by name.
+
+        Returns JSON with ``content`` and pagination fields. If ``next_offset``
+        is not null, the body continues; call again with that offset.
+        """
+        return _load_skill_impl(name, frozen_index, offset=offset, limit=limit)
 
     @tool(args_schema=ReadSkillResourceInput)
-    def read_skill_resource(name: str, relative_path: str) -> str:
-        """Read a UTF-8 text resource under a skill directory (excluding SKILL.md and scripts/)."""
-        return _read_skill_resource_impl(name, relative_path, frozen_index)
+    def read_skill_resource(
+        name: str,
+        relative_path: str,
+        offset: int = 0,
+        limit: Optional[int] = None,
+    ) -> str:
+        """Read a UTF-8 text resource under a skill directory (excluding SKILL.md and scripts/).
+
+        Returns JSON with ``content`` and pagination fields. If ``next_offset``
+        is not null, the file continues; call again with that offset.
+        """
+        return _read_skill_resource_impl(
+            name, relative_path, frozen_index, offset=offset, limit=limit
+        )
 
     @tool(args_schema=RunSkillScriptInput)
     def run_skill_script(name: str, relative_path: str, args: Optional[List[str]] = None) -> str:

@@ -143,6 +143,15 @@ URL に `?prompt=...` を付けると、その文面が入力欄にあらかじ�
 - /（スラッシュ）コマンドで会話中にスキルやテンプレートのコマンドパレットを呼び出せます。
 - 使用バックエンド（OpenCode ACP など）はコーディング側と共通の実行基盤を利用します。
 
+### Agent Skills の読み込み
+
+`skills` ツールを付与したエージェントは、`load_skill` で `SKILL.md` の本文を、`read_skill_resource` で Skill 内の参照ファイル（`references/` など）を読みます。
+
+- 1回に返す量は既定で 20,000 文字、`limit` で最大 60,000 文字まで指定できます。
+- 長い本文・参照ファイルは分割して返されます。結果の `next_offset` が `null` でなければ、同じツールを `offset=next_offset` で呼び直すと続きを読めます。`total_chars` で全体の長さを確認できます。
+- 末尾を超えた `offset` を指定した場合は、実際の `total_chars` を示すエラーが返ります。
+- 返り値は `content`（本文）と `offset` / `limit` / `total_chars` / `truncated` / `next_offset` を持つ JSON です。
+
 ### Agent Skills のスクリプト実行（`run_skill_script`）
 
 `skills` ツールを付与したエージェントは、Skill の `scripts/` 配下にあるスクリプトを実行できます。
