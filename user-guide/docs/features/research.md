@@ -114,7 +114,9 @@ research:
       retriever: tavily,mcp
       fast_llm: openai:gpt-5.6-terra
       smart_llm: openai:gpt-5.6-sol
-      strategic_llm: openai:gpt-5.6-terra
+      strategic_llm: openai:gpt-5.4
+      # last30days MCP サーバーのバイナリ。空なら無効。
+      last30days_mcp_bin: ""
 ```
 
 ディープリサーチ（GPT Researcher）を使うには、`TAVILY_API_KEY` などの資格情報が必要です。
@@ -122,6 +124,21 @@ research:
 `retriever` に `mcp` を含めると、Web 検索に加えて `vectorsearch_dir` 配下の MCP サーバー
 （`vectorsearch_mcp_script`、既定 `mcp_jw_publication_search.py`）によるローカル知識ベース検索を
 併用します。相対パスは `vectorsearch_dir` を基準に解決されます。
+
+`last30days_mcp_bin` に last30days の MCP サーバーバイナリ
+（`last30days-pp-mcp`）の絶対パスを指定すると、ディープリサーチの MCP ソースとして
+`last30days` サーバーも起動します。既定は空文字で無効です。
+
+- 対象は GPT Researcher を使うディープリサーチとコードベース調査の最終段階のみです。
+- バイナリは last30days-skill 側でビルドしたものを指定します。実行には Python 3.12+ が必要です。
+- ブラウザ Cookie の利用許可（`LAST30DAYS_MCP_ALLOW_BROWSER_COOKIES`）はアプリが
+  サーバー起動時に付与します。実際の Cookie 利用には last30days 側の同意設定も必要です。
+- サーバーは `preflight`（読み取り専用の確認）も公開するため、LLM がこれを選ぶことがあります。
+  調査結果の本文には影響しません。
+- MCP のツール呼び出しは `strategic_llm` が行います。function tools を既定の
+  reasoning 付きで受け付けないモデル（`gpt-5.6` 系など）では 400 エラーになり
+  MCP 結果が 0 件になるため、`strategic_llm` には `openai:gpt-5.4` のような
+  対応モデルを指定してください。
 
 ## 次に読む
 

@@ -660,9 +660,12 @@ def _source_for_mode(mode: str) -> str:
 
 
 async def _run_gpt_researcher(query: str) -> str:
+    last30days_mcp_enabled = bool(config.RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN)
     logger.info(
-        "GPT Researcher started source=gpt-researcher query_len=%d models=%s",
+        "GPT Researcher started source=gpt-researcher query_len=%d "
+        "last30days_mcp=%s models=%s",
         len(query or ""),
+        "on" if last30days_mcp_enabled else "off",
         _model_names_for_mode(RESEARCH_MODE_DEEP),
     )
     try:
@@ -673,29 +676,55 @@ async def _run_gpt_researcher(query: str) -> str:
         ) from exc
 
     with _gpt_researcher_environment():
-        mcp_script = config.RESEARCH_VECTORSEARCH_MCP_SCRIPT
-        if mcp_script and not os.path.isabs(mcp_script):
-            mcp_script = os.path.join(config.RESEARCH_VECTORSEARCH_DIR, mcp_script)
         researcher = GPTResearcher(
             query=query,
             report_type="research_report",
-            mcp_configs=[
-                {
-                    "name": "my_knowledge_search",
-                    "command": "uv",
-                    "args": [
-                        "--directory",
-                        config.RESEARCH_VECTORSEARCH_DIR,
-                        "run",
-                        mcp_script,
-                    ],
-                }
-            ],
+            mcp_configs=_build_gpt_researcher_mcp_configs(),
             verbose=False,
         )
         await researcher.conduct_research()
         report = await researcher.write_report()
     return (report or "").strip()
+
+
+def _build_gpt_researcher_mcp_configs() -> list[dict]:
+    """Build the MCP server configs passed to GPT Researcher.
+
+    ``my_knowledge_search`` is always present. The optional ``last30days``
+    server is appended only when ``research.deep.gpt_researcher``
+    ``last30days_mcp_bin`` is set, so an empty value keeps prior behavior.
+    ``args`` must be a list: GPT Researcher forwards it as-is to the stdio
+    client.
+    """
+    mcp_script = config.RESEARCH_VECTORSEARCH_MCP_SCRIPT
+    if mcp_script and not os.path.isabs(mcp_script):
+        mcp_script = os.path.join(config.RESEARCH_VECTORSEARCH_DIR, mcp_script)
+
+    mcp_configs: list[dict] = [
+        {
+            "name": "my_knowledge_search",
+            "command": "uv",
+            "args": [
+                "--directory",
+                config.RESEARCH_VECTORSEARCH_DIR,
+                "run",
+                mcp_script,
+            ],
+        }
+    ]
+
+    last30days_bin = config.RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN
+    if last30days_bin:
+        mcp_configs.append(
+            {
+                "name": "last30days",
+                "command": os.path.expanduser(last30days_bin),
+                "args": [],
+                "env": {"LAST30DAYS_MCP_ALLOW_BROWSER_COOKIES": "true"},
+            }
+        )
+
+    return mcp_configs
 
 
 def _run_web_search(query: str) -> str:

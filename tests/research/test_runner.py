@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -858,6 +861,84 @@ def test_gpt_researcher_llm_kwargs_rejects_non_serializable():
     ):
         with runner._gpt_researcher_environment():
             pass
+
+
+def test_build_gpt_researcher_mcp_configs_without_last30days(monkeypatch):
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN", ""
+    )
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_VECTORSEARCH_MCP_SCRIPT", "mcp_search.py"
+    )
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_VECTORSEARCH_DIR", "/path/to/vectorsearch"
+    )
+
+    mcp_configs = runner._build_gpt_researcher_mcp_configs()
+
+    assert [c["name"] for c in mcp_configs] == ["my_knowledge_search"]
+    # A relative MCP script still resolves against vectorsearch_dir.
+    assert mcp_configs[0]["args"] == [
+        "--directory",
+        "/path/to/vectorsearch",
+        "run",
+        "/path/to/vectorsearch/mcp_search.py",
+    ]
+
+
+def test_build_gpt_researcher_mcp_configs_adds_last30days(monkeypatch):
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_VECTORSEARCH_MCP_SCRIPT", "/abs/mcp_search.py"
+    )
+    monkeypatch.setattr(
+        runner.config,
+        "RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN",
+        "/opt/last30days/last30days-pp-mcp",
+    )
+
+    mcp_configs = runner._build_gpt_researcher_mcp_configs()
+
+    assert [c["name"] for c in mcp_configs] == [
+        "my_knowledge_search",
+        "last30days",
+    ]
+    assert mcp_configs[1] == {
+        "name": "last30days",
+        "command": "/opt/last30days/last30days-pp-mcp",
+        "args": [],
+        "env": {"LAST30DAYS_MCP_ALLOW_BROWSER_COOKIES": "true"},
+    }
+
+
+def test_run_gpt_researcher_passes_mcp_configs(monkeypatch):
+    captured: dict = {}
+
+    class FakeGPTResearcher:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def conduct_research(self):
+            return None
+
+        async def write_report(self):
+            return "report body"
+
+    fake_module = types.ModuleType("gpt_researcher")
+    fake_module.GPTResearcher = FakeGPTResearcher
+    monkeypatch.setitem(sys.modules, "gpt_researcher", fake_module)
+    monkeypatch.setattr(
+        runner.config,
+        "RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN",
+        "/opt/last30days/last30days-pp-mcp",
+    )
+
+    report = asyncio.run(runner._run_gpt_researcher("query"))
+
+    assert report == "report body"
+    assert [c["name"] for c in captured["mcp_configs"]] == [
+        "my_knowledge_search",
+        "last30days",
+    ]
 
 
 @pytest.mark.parametrize("mode", ["internal", "web", "deep"])

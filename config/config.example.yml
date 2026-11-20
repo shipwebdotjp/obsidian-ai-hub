@@ -153,11 +153,17 @@ research:
       retriever: tavily,mcp
       fast_llm: openai:gpt-5.6-terra
       smart_llm: openai:gpt-5.6-sol
-      strategic_llm: openai:gpt-5.6-terra
+      # MCP のツール呼び出しには function tools 対応モデルが必要
+      # (gpt-5.6 系は既定の reasoning のままだと 400 で失敗する)。
+      strategic_llm: openai:gpt-5.4
       embedding: huggingface:cl-nagoya/ruri-v3-70m
       smart_token_limit: 16000
       browse_chunk_max_length: 8192
       language: japanese
+      # last30days MCP サーバーのバイナリ（deep モードのみ有効）。
+      # 空なら無効。バイナリは last30days-skill 側でビルドし、実行には
+      # Python 3.12+ が必要。
+      last30days_mcp_bin: ""
   vectorsearch_dir: /path/to/your/vectorsearch
   vectorsearch_python: uv
   vectorsearch_script: your_vectorsearch_script

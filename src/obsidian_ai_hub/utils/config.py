@@ -748,6 +748,11 @@ RESEARCH_GPT_RESEARCHER_BROWSE_CHUNK_MAX_LENGTH = str(
 RESEARCH_GPT_RESEARCHER_LANGUAGE = str(
     _config_value("research", "deep", "gpt_researcher", "language", default="japanese")
 )
+RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN = str(
+    _config_value(
+        "research", "deep", "gpt_researcher", "last30days_mcp_bin", default=""
+    )
+)
 
 
 def _load_gpt_researcher_llm_kwargs() -> dict | None:
