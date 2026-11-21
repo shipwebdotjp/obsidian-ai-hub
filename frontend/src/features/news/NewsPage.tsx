@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -18,11 +19,14 @@ import { listNews } from "../../api/client";
 import type { NewsArticle, NewsListParams, NewsListResponse } from "../../api/types";
 import PaginationBar from "../../components/PaginationBar";
 import MarkdownPreview from "../../components/MarkdownPreview";
+import { ClipboardIcon } from "../../components/ClipboardIcon";
+import { useCopyMessage } from "../../hooks/useCopyMessage";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatDateTime } from "../../utils/date";
 import { getApiErrorMessage } from "../../utils/error";
 import { safeExternalUrl } from "../../utils/url";
+import { buildNewsMarkdown } from "./newsMarkdown";
 
 const PAGE_SIZE = 20;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
@@ -278,14 +282,18 @@ function FilterSummary({ entries }: { entries: FilterSummaryEntry[] }) {
 function NewsCard({
   article,
   expanded,
+  copied,
   onToggle,
+  onCopyMarkdown,
   onFilterSource,
   onFilterCategory,
   onFilterTag,
 }: {
   article: NewsArticle;
   expanded: boolean;
+  copied: boolean;
   onToggle: () => void;
+  onCopyMarkdown: () => void;
   onFilterSource: (sourceId: number) => void;
   onFilterCategory: (category: string) => void;
   onFilterTag: (tag: string) => void;
@@ -301,7 +309,7 @@ function NewsCard({
       data-testid="news-card"
     >
       <div className="flex items-start gap-3">
-        <div className="flex min-w-0 items-start gap-1">
+        <div className="flex min-w-0 flex-1 items-start gap-1">
           <h2 className="min-w-0 text-sm font-semibold text-slate-900">
             {hasLongSummary ? (
               <button
@@ -331,6 +339,30 @@ function NewsCard({
             </a>
           )}
         </div>
+        <button
+          type="button"
+          onClick={onCopyMarkdown}
+          aria-label="Markdownをコピー"
+          title="Markdownをコピー"
+          data-testid={`news-copy-markdown-${article.id}`}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50"
+        >
+          {copied ? (
+            <>
+              <Check
+                size={14}
+                className="text-emerald-600"
+                aria-hidden="true"
+              />
+              <span className="text-emerald-700">コピーしました</span>
+            </>
+          ) : (
+            <>
+              <ClipboardIcon />
+              <span>Markdown</span>
+            </>
+          )}
+        </button>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
         {article.source_name &&
@@ -460,6 +492,7 @@ export default function NewsPage() {
   const [error, setError] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [refreshKey, setRefreshKey] = useState(0);
+  const { copiedMessageId, handleCopyMessage } = useCopyMessage();
 
   const [desktopFiltersOpen, setDesktopFiltersOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -797,7 +830,11 @@ export default function NewsPage() {
             key={article.id}
             article={article}
             expanded={expandedIds.has(article.id)}
+            copied={copiedMessageId === article.id}
             onToggle={() => toggleExpanded(article.id)}
+            onCopyMarkdown={() =>
+              void handleCopyMessage(buildNewsMarkdown(article), article.id)
+            }
             onFilterSource={filterBySource}
             onFilterCategory={filterByCategory}
             onFilterTag={filterByTag}

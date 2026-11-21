@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../api/client", () => ({
   listNews: vi.fn(),
@@ -18,6 +18,11 @@ import type { NewsArticle, NewsListResponse } from "../../api/types";
 import NewsPage from "./NewsPage";
 
 const mockListNews = vi.mocked(listNews);
+
+const originalClipboard = Object.getOwnPropertyDescriptor(
+  navigator,
+  "clipboard",
+);
 
 const DESKTOP_QUERY = "(min-width: 768px)";
 
@@ -102,6 +107,14 @@ describe("NewsPage", () => {
     mockListNews.mockResolvedValue(makeResponse());
   });
 
+  afterEach(() => {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      delete (navigator as { clipboard?: Clipboard }).clipboard;
+    }
+  });
+
   it("loads the first page without a date range", async () => {
     render(<NewsPage />);
 
@@ -144,6 +157,28 @@ describe("NewsPage", () => {
     expect(link.getAttribute("rel")).toContain("noopener");
     expect(link.getAttribute("rel")).toContain("noreferrer");
     expect(screen.queryByTestId("news-original-link-a2")).not.toBeInTheDocument();
+  });
+
+  it("copies an article as Markdown with frontmatter", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    await user.click(screen.getByTestId("news-copy-markdown-a1"));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const markdown = writeText.mock.calls[0]?.[0] as string;
+    expect(markdown.startsWith("---\n")).toBe(true);
+    expect(markdown).toContain('title: "Article One"');
+    expect(markdown).toContain('  - "agent"');
+    expect(markdown).toContain("# Article One");
+    expect(markdown).toContain("## サマリ");
+    expect(markdown).toContain("## 本文");
   });
 
   it("keeps mobile filter changes in a draft until applied", async () => {
