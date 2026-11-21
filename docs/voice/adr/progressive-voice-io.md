@@ -4,7 +4,7 @@
 | --- | --- |
 | 決定日 | 2026-10-31 |
 | カテゴリ | Web UI・AI エージェント・プライバシー・API契約 |
-| 状態 | 採用（P0 は実装済み。P1〜P3 は未着手。[ロードマップ](../roadmap.md)） |
+| 状態 | 採用（P0〜P3 は実装済み。P4 は保留。P5a/P5c は保留（2026-11-21）。[ロードマップ](../roadmap.md)） |
 | 関連 | [STT 仕様](../../stt/specification.md) / [TTS 仕様](../../tts/specification.md) / [Composer 音声入力のADR](../../stt/adr/composer-voice-input.md) / [ローカルTTSのADR](../../tts/adr/local-tts-architecture.md) |
 
 ## 背景
@@ -107,7 +107,7 @@ composer に画像・Vault参照・スキルが無いとき、クライアント
 
 ## 影響
 
-- 新しいAPI面: `.../audio-runs`、`/stt/streams` 系、`/tts/speech`。
+- 新しいAPI面: 実装済みの `/stt/streams` 系と `/tts/speech`、P4で実施する場合の `.../audio-runs`。
   いずれも既存 Bearer 認証の内側で、セッション/ストリームに紐づく。
 - （P4で実施する場合）新しいDB列: `agent_runs.input_mode`（既定 `text`）。既存行は `text` とみなす。
 - TTS キャッシュのキー体系がメッセージ全文からセグメントへ変わる。旧キーのファイルは
@@ -137,5 +137,6 @@ composer に画像・Vault参照・スキルが無いとき、クライアント
   クライアントの文キュー（先読み2）・逐次再生・P0抑止・停止、
   iPhone の ManagedMediaSource 管理モード（追記ウィンドウ）を実装した。
   残りは実機での通し確認と、iPhone のジェスチャーなし自動再生の扱い（手動開始を既定とする）。
+  これらは P5a として 2026-11-21 に保留した。
 - P4（直Run）: 保留。実施する場合も P2 の `finish` に統合する。
 - フェーズ・受け入れ条件・リスクは [ロードマップ](../roadmap.md) を正とする。

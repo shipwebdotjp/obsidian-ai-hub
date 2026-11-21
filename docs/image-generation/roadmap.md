@@ -10,26 +10,32 @@
 - 位置づけ: 生きた計画（実装のたびに更新する。完了した項目は履歴として残さず削除してよい）
 - 現行版の利用者向け説明: [画像生成](../../user-guide/docs/features/image-generation.md)
 - 決定記録: [画像生成 Capability（generated_media・スキーマ v66）](../../ai_wiki/10-Decisions-Integrations.md#画像生成-capabilitygenerated_mediaスキーマ-v66)
+- 最終確認: 2026-11-21
+- 状態の語彙: 実装済み / 一部実装 / 未着手 / 保留 / 評価待ち
 
 ## 現行版のスコープ（実装済み）
 
 | 領域 | 実装 |
 | --- | --- |
-| ツール | `image_generate`（テキスト→画像）。Agent Registry builtin。Agent / Task / Workflow へ自動派生 |
-| 保存 | `media/generation.py`（OpenAI Images API）+ `media/store.py`（原子的書込み + `generated_media` 行） |
+| ツール | `image_generate`（テキスト→画像）と `image_edit`（画像編集・バリエーション・マスク）。Agent Registry builtin。Agent / Task / Workflow へ自動派生 |
+| 保存 | `media/generation.py`（OpenAI Images API）+ `media/store.py`（原子的書込み + `generated_media` 行）、`media/ingest.py`（添付・パスの取り込み） |
 | 正本/識別子 | `generated_media.media_id`（サーバー生成）。パスはクライアント非依存 |
 | 配信 | `GET /api/v1/media/{media_id}` と `/download`（Bearer 認証、containment 再検証） |
-| UI | Agent チャット / Task 詳細 / Workflow 実行の各ツール結果・イベント・Node 出力にインライン表示 + ダウンロード |
-| 設定 | `image_generation.{output_dir,model,default_size,default_quality,max_count,timeout_seconds}` + 環境変数 |
+| ギャラリー | `GET /api/v1/media`（一覧・検索・フィルタ・キーセットページング）、`/info`、`DELETE /api/v1/media/{media_id}`、`frontend` の `/media` 画面 |
+| 作成元 | `generated_media.session_id` / `run_id` / `task_id` / `workflow_run_id` と、ギャラリー詳細からのリンク |
+| 表示 | Agent チャット / Task 詳細 / Workflow 実行の各ツール結果・イベント・Node 出力にインライン表示 + ダウンロード。Markdown の `![...](/api/v1/media/<id>)` にも対応 |
+| 設定 | `image_generation.{output_dir,input_dir,model,default_size,default_quality,max_count,timeout_seconds,max_input_bytes}` + 環境変数 |
 | ポリシー | Task Capability の既定承認は `plan_required` |
 
 ### 既知の制約（現行版）
 
-- テキストからの生成のみ。入力画像を使う編集・バリエーションは不可。
-- 生成物を一覧・検索・削除する UI / API がない（保存先を直接見るしかない）。
-- 入力画像の添付は会話の LLM 入力としてのみ使われ、ツールから参照できない。
-- `generated_media` は Workflow 実行との紐付け列を持たない（Task の `task_id` までは記録）。
-- 画像生成 API 呼び出しは実行ログ・トークン/コスト集計の対象外。
+- 画像以外のメディア（音声・動画）は未対応。`media_type` は `image` のみ運用。
+- 生成物を Vault 内へ置く統合（R6）は未実装。現状は `output_dir` を Vault サブフォルダにすれば閲覧できる。
+- モデル allowlist・呼び出しごとのモデル指定・日次/月次の予算上限（R7）は未実装。
+- 画像生成 API 呼び出しは実行ログ・トークン/コスト集計の対象外（R8。画像領域の次の着手）。
+- 保存画像の実体検証（Pillow）・EXIF 除去・モデレーション分類・デコンプレッションボム対策（R9）は未実装。
+- 孤児ファイルの自動回収（R3）は見送り。手動削除と親連動削除のみ。
+- Task / Workflow から画像を選ぶメディアピッカーと、ギャラリーからの共有アップロードUIは未実装。`POST /api/v1/media/upload` は実装済み。
 - モデル既定は `gpt-image-2.5-sunburst`。`gpt-image-2.5` は存在せず、`512x512` はモデル最小未満。
 
 ---
@@ -106,7 +112,7 @@
 - 会話: 添付の自動取り込み + `use_current_attachment` / `source_media_id`。
 - Task/Workflow: `source_path` / `source_media_id`。
 - **新しいアップロード UI は作らない**（手元の新規ファイルを Task/Workflow へ入れる導線は
-  R2 のメディアピッカー/共有アップロードで対応する）。
+  R2 のメディアピッカー/共有アップロードUIで対応する予定。どちらも未着手）。
 
 **影響範囲**: `media/generation.py`, `media/ingest.py`(新), `media/store.py`, `agents/registry.py`,
 `database.py`（migration v67）, `tasks/capability_schemas.py`, `web/routes/agents.py`（添付取込）,
@@ -123,14 +129,18 @@
 
 ## R2. メディアギャラリー（一覧・検索・詳細）— P0
 
+**状態: 実装済み（2026-09-26。一覧・検索・詳細・ダウンロード・手動削除）。メディアピッカーと共有アップロードUIは未着手（アップロードAPIは実装済み）。**
+
 **目的**: 生成物（将来は添付・音声・動画も）を Web UI で一覧・検索・閲覧・ダウンロードする。
 
-**現状/制約**: 一覧 API / 画面がない。`generated_media` の読み出しは `media_id` 単体のみ
-（`media/store.py:get_generated_media`）。
+**現状**: `GET /api/v1/media`（検索・ソース/種別フィルタ・キーセットページング）、
+`GET /api/v1/media/{id}/info`、`DELETE /api/v1/media/{id}`、`POST /api/v1/media/upload` と、
+frontend の `/media` 画面（グリッド・検索・詳細モーダル・ダウンロード・削除）がある。
+Task / Workflow から画像を選ぶメディアピッカーと、ギャラリーからのアップロードUIは未着手。
 
-**設計案**
+**設計案（実装済みの範囲）**
 - 読み出し API:
-  - `GET /api/v1/media?media_type=&source=&session_id=&task_id=&q=&limit=&cursor=`
+  - `GET /api/v1/media?media_type=&source=&session_id=&task_id=&workflow_run_id=&q=&limit=&cursor=`
     逆方向キーセット（`created_at DESC, media_id`）でページング。既存の
     [会話履歴のページング方針](../../ai_wiki/10-Decisions-Web.md) に合わせる。
   - `GET /api/v1/media/{id}` は既存（バイナリ）。詳細メタは別途
@@ -141,22 +151,27 @@
 - DB: `generated_media(created_at)`, `(session_id)` は既存。`media_type`/`source`/`task_id` の
   索引を必要に応じて追加。
 
-**追加: メディアピッカーと共有アップロード（Task/Workflow から画像を選ぶ）**
+**追加: メディアピッカーと共有アップロード（一部実装）**
 
 Task / Workflow から編集入力に使う画像の与え方について:
 
-- **R1 MVP では専用のアップロード UI を作らない。** 次の順で既存資産を使って入力できる:
+- **R1 MVP では専用のアップロードUIを作らなかった。** 現在は `POST /api/v1/media/upload` が
+  実装済みで、再起動記録の写真など限られた画面から利用している。汎用のメディアピッカーと
+  ギャラリーからのアップロードUIは未着手。
+- 画像の入力経路は次の順で拡張する:
   1. **ギャラリー / メディアピッカーで選ぶ**（`media_id`）。生成済み・会話でアップロード済みの
-     画像はこれで再利用できる。ピッカーは共有コンポーネントとして作る。
+     画像はこれで再利用できる。ピッカーは共有コンポーネントとして作る（未着手）。
   2. **`source_path`**（Vault / 出力ディレクトリ内の既存ファイル）。
-- それでも「手元の新規ファイルを Task/Workflow に使いたい」頻度が高いなら、**汎用のメディア
-  アップロード**を後から足す（Task/Workflow 専用にはしない）:
-  - `POST /api/v1/media/uploads`（multipart）→ `media/ingest.py` で取り込み → `media_id` を返す。
+- 「手元の新規ファイルを Task/Workflow に使いたい」頻度が高いなら、**汎用のメディア
+  アップロード**をピッカーに接続する（Task/Workflow 専用にはしない）:
+  - `POST /api/v1/media/upload`（multipart）→ `media/ingest.py` で取り込み → `media_id` を返す。
+     APIは実装済み。
   - 同じメディアピッカーに「アップロード」を付ける。ギャラリーにも載る。
   - Workflow の入力フォームは `InputsSchemaForm` に `format: media`（UI ウィジェットヒント）を足し、
     Task 作成フォームも同ピッカーを使う。既存の `x-ui` ウィジェット機構（`capability_schemas._FIELD_WIDGETS`）
     と同じ考え方で拡張する。
-- 順序: **R2 のギャラリー/ピッカーを先に**作り、必要になったらアップロードを追加する。
+- 順序: ギャラリーとアップロードAPIは実装済み。ピッカー/アップロードUIは、Task / Workflow から
+  画像を選ぶ需要が具体化した時点で追加する。
 
 **影響範囲**: `media/store.py`（list クエリ）, `media/ingest.py`（アップロード時）,
 `web/routes/media.py`, `web/api.py`, frontend `features/media/`（一覧 + ピッカー）,
@@ -206,13 +221,14 @@ Task / Workflow から編集入力に使う画像の与え方について:
 `tasks/store.py`, `workflow/store.py`（削除フック）, `web/routes/media.py`, frontend（削除 UI）。
 
 **リスク/不可逆性**: 削除は不可逆。**ゲート: 要**（削除の操作シナリオ契約、部分削除/ファイル欠落時の挙動）。
-Workflow 実行単位の削除は R4（`workflow_run_id` の記録）完了まで正確に行えない点に注意。
+Workflow 実行単位の削除は R4（`workflow_run_id` の記録）完了済みで、この列を使って行える。
 
 ---
 
 ## R4. 作成元（Agent 会話 / Task / Workflow）との紐付け — P1
 
-**状態: `workflow_run_id` の記録を実装済み（2026-09-26、R3 の前提として前倒し）。**
+**状態: 実装済み（2026-09-26。`workflow_run_id` の記録を R3 の前提として前倒し。
+ギャラリー詳細からのセッション / Task / Workflow 実行へのリンクも実装済み）。**
 `generated_media.workflow_run_id`（migration v68）へ bridge Task 経由で記録する。
 
 **目的**: どの会話・Task・Workflow 実行が生成したかを記録し、生成元から辿れるようにする。
@@ -227,7 +243,8 @@ Workflow 実行単位の削除は R4（`workflow_run_id` の記録）完了ま�
 - bridge Task の `workflow_run_id` を `_task_context` 経由で trusted ctx へ伝播し、
   `image_generate` / `image_edit` が `generated_media.workflow_run_id` に記録する。
 - 削除は R3 の親連動削除がこの列を使う。
-- 残: ギャラリー詳細からセッション / Task / Workflow 実行ページへのリンク（R2 と同時）。
+- ギャラリー詳細からセッション / Task / Workflow 実行ページへのリンクは実装済み。
+- 残: なし。
 
 **影響範囲**: `workflow/runners.py`, `tasks/adapters/registry_tools.py`, `media/store.py`,
 `database.py`（列）, frontend（リンク）。
@@ -280,6 +297,8 @@ user guide（`image-generation.md` / `agents.md`）。
 
 ## R6. Vault 連携（メディア保存 / ノート挿入）— P1
 
+**状態: 未着手。**
+
 **目的**: 生成画像を Vault 内に置き、デイリーノート等から Obsidian でそのまま閲覧・埋め込みできるようにする。
 （現行は `output_dir` を Vault サブフォルダにすれば閲覧は可能。以下はより統合された体験。）
 
@@ -305,6 +324,8 @@ user guide（`image-generation.md` / `agents.md`）。
 
 ## R7. プロバイダ / モデル拡張とコスト統制 — P1
 
+**状態: 未着手。**
+
 **目的**: モデル選択と支出を安全に制御する。
 
 **現状/制約**
@@ -329,18 +350,26 @@ user guide（`image-generation.md` / `agents.md`）。
 
 ## R8. 可観測性（実行ログ / メトリクス）— P1
 
+**状態: 未着手（画像領域の次の着手）。**
+
 **目的**: 画像 API 呼び出しを LLM 呼び出しと同様に記録し、障害調査とコスト把握に使う。
 
 **現状/制約**
-- `utils/execution_logger` は LLM 呼び出し（`start_llm_call` / `succeed_llm_call` / `fail_llm_call`）のみ。
-  画像生成は記録されない。
+- `utils/execution_logger` は LLM 呼び出しと command run を記録する。画像生成は記録されない。
+- 画像生成の呼び出しは `agents/registry.py` の `image_generate` / `image_edit` の2箇所。
 
-**設計案**
-- `media/generation.py` の provider 呼び出しを実行ログに記録（provider / model / size / quality /
-  count / 所要時間 / 成否 / エラー種別）。既存の実行ログ画面で確認可能にする。
-- 集計（日次枚数、失敗率、平均レイテンシ）をダッシュボード/ヘルスに任意表示。
+**設計案（2026-11-21 決定）**
+- `command_runs` を再利用し、`image.generate` / `image.edit` として1回のツール呼び出しを1行で記録する。
+  新しいテーブル・migration は追加しない。
+- `args_json` に prompt 全文、model / size / quality / output_format / count / source_media_id /
+  session_id / run_id / task_id / workflow_run_id を入れる。絶対パスは入れない。
+- `summary` に生成した `media_id` の配列と件数を入れる。画像バイト列は保存しない。
+- 失敗時は `fail_command_run` に例外を渡す。prompt は args に残る。
+- プロンプトは `generated_media.prompt` にも残る。実行ログ側は30日のログ掃除で消える。
+- 既存の実行ログ画面で確認可能にする。集計（日次枚数、失敗率、平均レイテンシ）は
+  必要になった時点で追加する。
 
-**影響範囲**: `utils/execution_logger.py`, `database.py`（ひな型）, `media/generation.py`,
+**影響範囲**: `utils/execution_logger.py`, `agents/registry.py`,
 `features/execution-logs`。
 
 **リスク/不可逆性**: なし（記録）。**ゲート: 不要**。
@@ -348,6 +377,8 @@ user guide（`image-generation.md` / `agents.md`）。
 ---
 
 ## R9. 入力検証・エラー処理・モデレーション強化 — P1
+
+**状態: 未着手。**
 
 **目的**: 異常系と悪性入力に対して安全かつ分かりやすく振る舞う。
 
@@ -371,6 +402,8 @@ user guide（`image-generation.md` / `agents.md`）。
 
 ## R10. 画像以外のメディア（音声・動画）— P2
 
+**状態: 未着手。**
+
 **目的**: 同じ保存・配信・表示の仕組みで他メディアを扱う。
 
 **現状/制約**: テーブルは `media_type` を持ち `type=image` のみ運用。カードは画像前提の分岐あり
@@ -390,6 +423,8 @@ user guide（`image-generation.md` / `agents.md`）。
 
 ## R11. CLI / 運用ツール — P2
 
+**状態: 未着手。**
+
 **目的**: 端末から直接生成・確認できるようにする。
 
 **設計案**
@@ -404,6 +439,8 @@ user guide（`image-generation.md` / `agents.md`）。
 ---
 
 ## R12. プリセット・スケジュール生成 — P2
+
+**状態: 未着手。**
 
 **目的**: よく使う画風/構図を再利用し、定期的に生成する。
 
@@ -421,6 +458,8 @@ user guide（`image-generation.md` / `agents.md`）。
 
 ## R13. テスト・運用の拡充 — 継続
 
+**状態: 継続。**
+
 - Gallery / 編集 / 削除の縦断テスト（fake provider、隔離 DB）。
 - 削除・保持・孤児回収の失敗系（部分削除、ファイル欠落、権限エラー）。
 - frontend: ギャラリー・カード・フィルタの unit テスト（文言は検証しない）。
@@ -431,38 +470,38 @@ user guide（`image-generation.md` / `agents.md`）。
 
 ## 優先順位（案）
 
-| 優先 | 項目 | 種別 | ゲート |
-| --- | --- | --- | --- |
-| P0 | R1 画像編集 | 外部送信 + 書込み | 要 |
-| P0 | R2 ギャラリー（一覧・詳細） | 読取 | 不要 |
-| P0 | R3 削除・親連動削除・孤児回収（親連動+手動は完了） | 削除（不可逆） | 要 |
-| P1 | R4 作成元の紐付け（`workflow_run_id` 完了） | メタデータ | 不要 |
-| P1 | R6 Vault 連携 | Vault 書込み（不可逆） | 要 |
-| P1 | R7 モデル拡張・コスト統制 | 外部送信 | 要 |
-| P1 | R8 可観測性 | 記録 | 不要 |
-| P1 | R9 検証・エラー・モデレーション | 外部送信/書込み | 要 |
-| P2 | R5 応答への埋め込み | 表示 | 不要 |
-| P2 | R10 画像以外のメディア | ツール次第 | ツール時 |
-| P2 | R11 CLI | ツール次第 | 削除時 |
-| P2 | R12 プリセット・定期生成 | 外部送信 | 要 |
+| 優先 | 項目 | 状態 | 種別 | ゲート |
+| --- | --- | --- | --- | --- |
+| P0 | R1 画像編集 | 実装済み | 外部送信 + 書込み | 要 |
+| P0 | R2 ギャラリー（一覧・詳細） | 実装済み（ピッカー/アップロードUIは未着手） | 読取 | 不要 |
+| P0 | R3 削除・親連動削除・孤児回収 | 実装済み（孤児回収は見送り） | 削除（不可逆） | 要 |
+| P1 | R4 作成元の紐付け | 実装済み | メタデータ | 不要 |
+| P1 | R6 Vault 連携 | 未着手 | Vault 書込み（不可逆） | 要 |
+| P1 | R7 モデル拡張・コスト統制 | 未着手 | 外部送信 | 要 |
+| P1 | R8 可観測性 | 未着手（画像領域の次） | 記録 | 不要 |
+| P1 | R9 検証・エラー・モデレーション | 未着手 | 外部送信/書込み | 要 |
+| P2 | R5 応答への埋め込み | 実装済み | 表示 | 不要 |
+| P2 | R10 画像以外のメディア | 未着手 | ツール次第 | ツール時 |
+| P2 | R11 CLI | 未着手 | ツール次第 | 削除時 |
+| P2 | R12 プリセット・定期生成 | 未着手 | 外部送信 | 要 |
 
-推奨着手順: **R2 → R1 → R3**（閲覧できる → 編集できる → 片付けられる）。
-R2 は読取のみでリスクが低く、R1/R3 の確認にも必要な土台になる。
+推奨着手順: **R8 → 必要になった順に R6 / R7 / R9**。R1〜R5 は実装済み。
+R2 の残り（メディアピッカー/アップロードUI）は、Task / Workflow から画像を選ぶ需要が
+具体化した時点で追加する。
 
 ## 決定済み
 
 - **入力画像の与え方**: `media_id` を正本にし、入口（添付 / `source_path`）で自動取り込み（R1）。
 - **保持期間**: 設定を追加せず、親（会話 / Task / Workflow 実行）の既存削除と同時に削除する（R3）。
-- **Task/Workflow 用の新規アップロード UI**: R1 MVP では作らない。R2 のメディアピッカーで
-  既存メディアを選び、必要なら汎用アップロードを後から追加する。
+- **Task/Workflow 用の新規アップロード UI**: R1 MVP では作らなかった。`POST /api/v1/media/upload`
+  は実装済み。メディアピッカーとギャラリーのアップロードUIは、需要が具体化した時点で追加する。
 - **削除**: 親連動削除は生成物（`source='generated'`）のみ、入力は残す。手動 `DELETE` API も提供。
   ファイル削除は best-effort（ファイル→行の順）。孤児回収は見送り（R3 / [ADR](../image-generation/adr/media-deletion-policy.md)）。
+- **R8 の記録先**: `command_runs` を再利用し、`image.generate` / `image.edit` として記録する。
+  prompt も `args_json` に保存する（2026-11-21）。
 
 ## 未決事項（実装前に決める）
 
-- `image_generation.input_dir` を新設するか、Vault と出力ディレクトリの許可ルートだけで足りるか。
-- メディアピッカー/共有アップロードを R2 と同時に入れるか、R1 完了後に分けるか。
 - 画像ファイルを Vault に置く既定にするか（Vault 肥大化とのトレードオフ）。
-- 画像 API 呼び出しの実行ログを既存テーブルに載せるか、専用テーブルにするか。
 - コスト上限の単位（枚数 / 概算金額）と、上限超過時の停止範囲（全体 / エージェント単位）。
 - 認可: 現状は単一ユーザー前提。複数主体を許す場合のメディア所有権。

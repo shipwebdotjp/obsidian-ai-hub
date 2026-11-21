@@ -9,6 +9,13 @@ MVPの範囲と現在の外部契約は [specification.md](specification.md) を
 に従う。少なくとも対象ID・入力schema・承認範囲・保存と再開・重複時の扱い・失敗時の
 停止先を定めた操作シナリオ契約と、fake外部Adapterを使う隔離済み縦断テストを作る。
 
+## 実装状況（2026-11-21）
+
+- 1, 4〜9: 未着手。
+- 2: 通知は一部実装済み。`waiting_approval` / `waiting_reapproval` / `failed` / `interrupted` /
+  `incomplete` を `origin='user'` の Task で通知する。Inbox / 定期実行 / LINE / Push からの外部入口は未着手。
+- 3: 未着手。Task worker は Web サーバーの FastAPI lifespan に同居する。
+
 ## 優先順位
 
 ### 1. カレンダー／リマインダーへの直接書込み
