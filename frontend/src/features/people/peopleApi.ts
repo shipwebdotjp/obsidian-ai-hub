@@ -17,6 +17,8 @@ import {
   PersonRelationUpdateRequest,
   PersonRelationEvidenceCreateRequest,
   PersonRelationEvidenceUpdateRequest,
+  PersonRelationListParams,
+  PersonRelationSummaryListResponse,
   RelationDuplicateMergeResponse,
   PersonPropertyDefinition,
   PersonPropertyDefinitionCreateRequest,
@@ -178,6 +180,22 @@ export async function fetchPersonRelations(
 ): Promise<PersonRelation[]> {
   const url = `${PEOPLE_API}/${encodeURIComponent(personId)}/relations`;
   return apiGet<PersonRelation[]>(url);
+}
+
+export async function fetchPersonRelationList(
+  params: PersonRelationListParams = {}
+): Promise<PersonRelationSummaryListResponse> {
+  return apiGet<PersonRelationSummaryListResponse>(
+    withQuery(RELATIONS_API, { ...params })
+  );
+}
+
+export async function fetchPersonRelationDetail(
+  relationId: string
+): Promise<PersonRelation> {
+  return apiGet<PersonRelation>(
+    `${RELATIONS_API}/${encodeURIComponent(relationId)}`
+  );
 }
 
 export async function createPersonRelation(

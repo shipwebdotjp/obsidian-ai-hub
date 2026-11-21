@@ -416,6 +416,40 @@ def update_person_relation_type(
 
 
 @router.get(
+    "/person-relations",
+    response_model=schemas.PersonRelationSummaryListResponse,
+)
+def list_person_relations(
+    person_id: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    relation_type_id: Optional[str] = Query(None),
+    status: Optional[Literal["upcoming", "active", "ended", "undated"]] = Query(None),
+    from_date: Optional[str] = Query(None, alias="from"),
+    to_date: Optional[str] = Query(None, alias="to"),
+    include_inactive_types: bool = Query(False),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.list_person_relations(
+            person_id=person_id,
+            q=q,
+            relation_type_id=relation_type_id,
+            status=status,
+            from_date=from_date,
+            to_date=to_date,
+            include_inactive_types=include_inactive_types,
+            limit=limit,
+            offset=offset,
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except (ValueError, service.InvalidDateError) as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get(
     "/people/{person_id}/relations",
     response_model=list[schemas.PersonRelation],
 )
@@ -472,6 +506,20 @@ def create_person_relation(
         ) from e
     except (ValueError, service.InvalidDateError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get(
+    "/person-relations/{relation_id}",
+    response_model=schemas.PersonRelation,
+)
+def get_person_relation(
+    relation_id: str,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.get_person_relation(relation_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
 
 
 @router.patch(

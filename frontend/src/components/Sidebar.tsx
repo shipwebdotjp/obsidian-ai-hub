@@ -168,8 +168,11 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
         </NavLink>
         <hr className="my-2 border-slate-200" />
 
-        <NavLink to={ROUTES.PEOPLE} className={linkClass} onClick={onClose}>
+        <NavLink to={ROUTES.PEOPLE} className={linkClass} onClick={onClose} end>
           人物管理
+        </NavLink>
+        <NavLink to={ROUTES.RELATION_EXPLORER} className={linkClass} onClick={onClose}>
+          関係エクスプローラー
         </NavLink>
         <NavLink to={ROUTES.PROJECTS} className={linkClass} onClick={onClose}>
           プロジェクト管理

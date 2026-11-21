@@ -24,6 +24,7 @@ import SummaryDashboardPage from "./features/summary-dashboard/SummaryDashboardP
 import HealthcarePage from "./features/healthcare/HealthcarePage";
 import RecurringEventsPage from "./features/recurring-events/RecurringEventsPage";
 import PeoplePage from "./features/people/PeoplePage";
+import RelationsExplorerPage from "./features/people/RelationsExplorerPage";
 import ProjectsPage from "./features/projects/ProjectsPage";
 import CoachOverviewPage from "./features/coach/CoachOverviewPage";
 import GoalDetailPage from "./features/coach/GoalDetailPage";
@@ -240,6 +241,7 @@ export default function App() {
           <Route path={ROUTES.HEALTHCARE} element={<HealthcarePage />} />
           <Route path={ROUTES.RECURRING_EVENTS} element={<RecurringEventsPage />} />
           <Route path={ROUTES.PEOPLE} element={<PeoplePage />} />
+          <Route path={ROUTES.RELATION_EXPLORER} element={<RelationsExplorerPage />} />
           <Route path={ROUTES.PROJECTS} element={<ProjectsPage />} />
           <Route path={ROUTES.COACH} element={<CoachOverviewPage />} />
           <Route path={ROUTES.COACH_GOAL_DETAIL} element={<GoalDetailPage />} />

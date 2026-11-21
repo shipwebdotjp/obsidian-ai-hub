@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import unicodedata
 import uuid
 from collections.abc import Collection
 from datetime import datetime
@@ -11,6 +12,7 @@ from obsidian_ai_hub.utils.dates import (
     get_partial_date_bounds,
     parse_and_normalize_partial_date,
 )
+from obsidian_ai_hub.web.services.person_properties import register_nfkc_casefold
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -850,6 +852,209 @@ def list_person_relations_for_person(
                 continue
             results.append(rel)
         return results
+    finally:
+        conn.close()
+
+
+def list_person_relations(
+    *,
+    person_id: Optional[str] = None,
+    q: Optional[str] = None,
+    relation_type_id: Optional[str] = None,
+    status: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    include_inactive_types: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """List relations across people with filters and page-based pagination.
+
+    ``person_id`` matches either endpoint. ``q`` matches the display name,
+    normalized name, or alias of either endpoint. ``from_date`` / ``to_date``
+    are partial dates and select relations whose period overlaps the range
+    (undated relations are treated as unbounded, matching
+    ``temporal_ranges_overlap``). Inactive relation types are hidden by
+    default and can be included explicitly.
+    """
+    if status and status not in ("upcoming", "active", "ended", "undated"):
+        raise ValueError(f"Invalid status filter: {status}")
+    if limit < 1 or limit > 100:
+        raise ValueError("Limit must be between 1 and 100")
+    if offset < 0:
+        raise ValueError("Offset must be non-negative")
+
+    person_id_value = person_id.strip() if person_id and person_id.strip() else None
+    q_value = q.strip() if q and q.strip() else None
+    relation_type_value = (
+        relation_type_id.strip()
+        if relation_type_id and relation_type_id.strip()
+        else None
+    )
+
+    today = datetime.now(JST).strftime("%Y-%m-%d")
+    from_min: Optional[str] = None
+    to_max: Optional[str] = None
+    if from_date and str(from_date).strip():
+        from_min, _ = get_partial_date_bounds(
+            parse_and_normalize_partial_date(str(from_date))
+        )
+    if to_date and str(to_date).strip():
+        _, to_max = get_partial_date_bounds(
+            parse_and_normalize_partial_date(str(to_date))
+        )
+    if from_min and to_max and from_min > to_max:
+        raise ValueError("from must be less than or equal to to")
+
+    conditions: list[str] = []
+    params: list[Any] = []
+
+    if person_id_value:
+        conditions.append("(r.subject_person_id = ? OR r.object_person_id = ?)")
+        params.extend([person_id_value, person_id_value])
+    if relation_type_value:
+        conditions.append("r.relation_type_id = ?")
+        params.append(relation_type_value)
+    if not include_inactive_types:
+        conditions.append("t.is_active = 1")
+
+    if status == "upcoming":
+        conditions.append("r.started_on_min IS NOT NULL AND r.started_on_min > ?")
+        params.append(today)
+    elif status == "ended":
+        conditions.append("r.ended_on_max IS NOT NULL AND r.ended_on_max < ?")
+        params.append(today)
+    elif status == "active":
+        conditions.append("NOT (r.started_on_min IS NULL AND r.ended_on_max IS NULL)")
+        conditions.append("(r.started_on_min IS NULL OR r.started_on_min <= ?)")
+        params.append(today)
+        conditions.append("(r.ended_on_max IS NULL OR r.ended_on_max >= ?)")
+        params.append(today)
+    elif status == "undated":
+        conditions.append("r.started_on_min IS NULL AND r.ended_on_max IS NULL")
+
+    if from_min:
+        conditions.append("(r.ended_on_max IS NULL OR r.ended_on_max >= ?)")
+        params.append(from_min)
+    if to_max:
+        conditions.append("(r.started_on_min IS NULL OR r.started_on_min <= ?)")
+        params.append(to_max)
+
+    if q_value:
+        pattern = f"%{unicodedata.normalize('NFKC', q_value).casefold()}%"
+        name_clause = """
+            (
+                nfkc_casefold({alias}.display_name) LIKE ? OR
+                nfkc_casefold({alias}.normalized_name) LIKE ? OR
+                EXISTS (
+                    SELECT 1 FROM person_aliases pa
+                    WHERE pa.person_id = {alias}.person_id
+                      AND (nfkc_casefold(pa.display_name) LIKE ?
+                           OR nfkc_casefold(pa.normalized_name) LIKE ?)
+                )
+            )
+        """
+        conditions.append(
+            "("
+            + name_clause.format(alias="s")
+            + " OR "
+            + name_clause.format(alias="o")
+            + ")"
+        )
+        params.extend([pattern] * 8)
+
+    where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
+    base_from = """
+        FROM person_relations r
+        JOIN person_relation_types t ON t.relation_type_id = r.relation_type_id
+        JOIN people s ON s.person_id = r.subject_person_id
+        JOIN people o ON o.person_id = r.object_person_id
+    """
+    count_sql = f"SELECT COUNT(*) AS total {base_from}{where_clause}"
+    data_sql = f"""
+        SELECT r.relation_id, r.subject_person_id, r.object_person_id,
+               r.relation_type_id, r.started_on, r.ended_on, r.note,
+               r.created_at, r.updated_at,
+               t.slug, t.forward_label, t.reverse_label, t.directionality,
+               t.description, t.is_builtin, t.is_active,
+               t.created_at AS type_created_at, t.updated_at AS type_updated_at,
+               s.display_name AS subject_display_name,
+               o.display_name AS object_display_name,
+               (SELECT COUNT(*) FROM person_relation_evidence e
+                WHERE e.relation_id = r.relation_id) AS evidence_count
+        {base_from}{where_clause}
+        ORDER BY r.updated_at DESC, r.relation_id DESC
+        LIMIT ? OFFSET ?
+    """
+
+    conn = get_db_connection()
+    try:
+        register_nfkc_casefold(conn)
+        cursor = conn.cursor()
+        if person_id_value:
+            cursor.execute(
+                "SELECT person_id FROM people WHERE person_id = ?",
+                (person_id_value,),
+            )
+            if cursor.fetchone() is None:
+                raise FileNotFoundError(f"Person not found: {person_id_value}")
+        cursor.execute(count_sql, params)
+        total = cursor.fetchone()["total"]
+        cursor.execute(data_sql, [*params, limit, offset])
+        rows = [dict(r) for r in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        items.append(
+            {
+                "relation_id": row["relation_id"],
+                "subject": {
+                    "person_id": row["subject_person_id"],
+                    "display_name": row["subject_display_name"],
+                },
+                "object": {
+                    "person_id": row["object_person_id"],
+                    "display_name": row["object_display_name"],
+                },
+                "relation_type": {
+                    "relation_type_id": row["relation_type_id"],
+                    "slug": row["slug"],
+                    "forward_label": row["forward_label"],
+                    "reverse_label": row["reverse_label"],
+                    "directionality": row["directionality"],
+                    "description": row["description"],
+                    "is_builtin": bool(row["is_builtin"]),
+                    "is_active": bool(row["is_active"]),
+                    "created_at": row["type_created_at"],
+                    "updated_at": row["type_updated_at"],
+                },
+                "started_on": row["started_on"],
+                "ended_on": row["ended_on"],
+                "note": row["note"],
+                "status": compute_relation_status(
+                    row["started_on"], row["ended_on"], today
+                ),
+                "evidence_count": row["evidence_count"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+        )
+
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def get_person_relation(relation_id: str) -> dict[str, Any]:
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        return get_person_relation_by_id_in_tx(cursor, relation_id)
     finally:
         conn.close()
 

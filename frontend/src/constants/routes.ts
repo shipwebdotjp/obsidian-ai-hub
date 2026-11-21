@@ -14,6 +14,7 @@ export const ROUTES = {
   HEALTHCARE: "/healthcare",
   RECURRING_EVENTS: "/recurring-events",
   PEOPLE: "/people",
+  RELATION_EXPLORER: "/people/relations",
   PROJECTS: "/projects",
   COACH: "/coach",
   COACH_GOAL_DETAIL: "/coach/goals/:goalId",

@@ -1,5 +1,6 @@
 import { splitList } from "../../utils/list";
 import React, { useEffect, useState, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { getErrorMessage } from "../../utils/error";
 import { ApiError } from "../../api/client";
 import { Person, PersonAlias } from "../../api/types";
@@ -98,6 +99,11 @@ const TABS_CONFIG: TabDefinition[] = [
 ];
 
 export default function PeoplePage() {
+  const [searchParams] = useSearchParams();
+  const initialPersonId = searchParams.get("person") || "";
+  const handledPersonRef = useRef<string | null>(null);
+  const initialLoadSucceededRef = useRef(false);
+
   // 1. All useState declarations grouped at the top
   const [activeTab, setActiveTab] = useState<Tab>("candidates");
   const [loading, setLoading] = useState(false);
@@ -215,6 +221,7 @@ export default function PeoplePage() {
         peopleApi.fetchPersonRelationTypes(),
         peopleApi.fetchPropertyDefinitions(),
       ]);
+      initialLoadSucceededRef.current = true;
       setPrincipalPerson(principalData);
       setCandidates(candsData);
       setRejectedCandidates(rejectedCandsData);
@@ -225,6 +232,7 @@ export default function PeoplePage() {
       setPropertyDefinitions(defsData);
       return true;
     } catch (e) {
+      initialLoadSucceededRef.current = false;
       setError("データの読み込みに失敗しました");
       return false;
     } finally {
@@ -357,6 +365,25 @@ export default function PeoplePage() {
       setError("人物の詳細の取得に失敗しました");
     }
   };
+
+  useEffect(() => {
+    if (!initialPersonId || handledPersonRef.current === initialPersonId) return;
+    // people は初期状態が [] のため、読み込み成功前に「見つからない」と
+    // 判定しない。loadAllData が成功すると people の更新で再評価される。
+    if (!initialLoadSucceededRef.current) return;
+    const person = people.find((p) => p.person_id === initialPersonId);
+    if (!person) {
+      handledPersonRef.current = initialPersonId;
+      setError("指定された人物が見つかりませんでした。");
+      return;
+    }
+    handledPersonRef.current = initialPersonId;
+    setActiveTab("list");
+    void handleSelectPerson(person);
+    // handleSelectPerson は毎レンダーで作り直されるが、同じ人物に対して
+    // 繰り返し選択しないよう handledPersonRef で制御する。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPersonId, people]);
 
   const handleRelationStatusFilterChange = (status: RelationStatus | "all") => {
     setRelationStatusFilter(status);

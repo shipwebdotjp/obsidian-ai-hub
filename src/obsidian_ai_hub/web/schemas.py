@@ -1735,6 +1735,32 @@ class PersonRelation(BaseModel):
     relation_type: Optional[PersonRelationType] = None
 
 
+class PersonRelationParty(BaseModel):
+    person_id: str
+    display_name: str
+
+
+class PersonRelationSummary(BaseModel):
+    relation_id: str
+    subject: PersonRelationParty
+    object: PersonRelationParty
+    relation_type: PersonRelationType
+    started_on: Optional[str] = None
+    ended_on: Optional[str] = None
+    note: Optional[str] = None
+    status: Literal["upcoming", "active", "ended", "undated"]
+    evidence_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class PersonRelationSummaryListResponse(BaseModel):
+    items: list[PersonRelationSummary]
+    total: int
+    limit: int
+    offset: int
+
+
 class PersonRelationCreateRequest(BaseModel):
     subject_person_id: str
     object_person_id: str

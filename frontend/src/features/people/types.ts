@@ -281,6 +281,44 @@ export interface PersonRelation {
   evidence: PersonRelationEvidence[];
 }
 
+export interface PersonRelationParty {
+  person_id: string;
+  display_name: string;
+}
+
+export interface PersonRelationSummary {
+  relation_id: string;
+  subject: PersonRelationParty;
+  object: PersonRelationParty;
+  relation_type: PersonRelationType;
+  started_on: string | null;
+  ended_on: string | null;
+  note: string | null;
+  status: RelationStatus;
+  evidence_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PersonRelationSummaryListResponse {
+  items: PersonRelationSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface PersonRelationListParams {
+  person_id?: string;
+  q?: string;
+  relation_type_id?: string;
+  status?: RelationStatus;
+  from?: string;
+  to?: string;
+  include_inactive_types?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
 export interface PersonRelationCreateRequest {
   subject_person_id: string;
   object_person_id: string;
