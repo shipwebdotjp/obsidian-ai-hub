@@ -24,6 +24,8 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
     location.pathname.startsWith("/news") ||
     location.pathname.startsWith("/trends");
   const [newsMenuOpen, setNewsMenuOpen] = useState(() => isNewsActive);
+  const isPeopleActive = location.pathname.startsWith(ROUTES.PEOPLE);
+  const [peopleMenuOpen, setPeopleMenuOpen] = useState(() => isPeopleActive);
 
   useEffect(() => {
     if (location.pathname.startsWith("/execution-logs")) {
@@ -37,6 +39,12 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
       location.pathname.startsWith("/trends")
     ) {
       setNewsMenuOpen(true);
+    }
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (location.pathname.startsWith(ROUTES.PEOPLE)) {
+      setPeopleMenuOpen(true);
     }
   }, [location.pathname]);
 
@@ -168,12 +176,56 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
         </NavLink>
         <hr className="my-2 border-slate-200" />
 
-        <NavLink to={ROUTES.PEOPLE} className={linkClass} onClick={onClose} end>
-          人物管理
-        </NavLink>
-        <NavLink to={ROUTES.RELATION_EXPLORER} className={linkClass} onClick={onClose}>
-          関係エクスプローラー
-        </NavLink>
+        <div>
+          <div className="flex items-center gap-1">
+            <NavLink
+              to={ROUTES.PEOPLE}
+              className={({ isActive }) => {
+                if (isActive) {
+                  return `${linkClass({ isActive: true })} flex-1`;
+                }
+                return `block flex-1 rounded px-3 py-2 text-sm hover:bg-slate-200 ${
+                  isPeopleActive
+                    ? "font-semibold text-slate-900"
+                    : "text-slate-700"
+                }`;
+              }}
+              onClick={onClose}
+              end
+            >
+              人物管理
+            </NavLink>
+            <button
+              type="button"
+              data-testid="people-submenu-toggle"
+              aria-label={
+                peopleMenuOpen
+                  ? "人物管理のサブメニューを閉じる"
+                  : "人物管理のサブメニューを開く"
+              }
+              aria-expanded={peopleMenuOpen}
+              aria-controls="people-submenu"
+              onClick={() => setPeopleMenuOpen((prev) => !prev)}
+              className="cursor-pointer rounded px-2 py-2 text-xs text-slate-400 hover:bg-slate-200"
+            >
+              {peopleMenuOpen ? "▼" : "▶"}
+            </button>
+          </div>
+          {peopleMenuOpen && (
+            <div
+              id="people-submenu"
+              className="ml-3 mt-1 space-y-1 border-l-2 border-slate-200 pl-2"
+            >
+              <NavLink
+                to={ROUTES.RELATION_EXPLORER}
+                className={linkClass}
+                onClick={onClose}
+              >
+                関係エクスプローラー
+              </NavLink>
+            </div>
+          )}
+        </div>
         <NavLink to={ROUTES.PROJECTS} className={linkClass} onClick={onClose}>
           プロジェクト管理
         </NavLink>

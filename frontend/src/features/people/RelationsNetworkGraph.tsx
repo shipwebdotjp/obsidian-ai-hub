@@ -1,4 +1,10 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react";
+import { Maximize2, Minus, Plus } from "lucide-react";
 import { PersonRelationSummary } from "./types";
 
 export interface NetworkNode {
@@ -47,7 +53,7 @@ export interface NetworkModelOptions {
 }
 
 const DEFAULT_MAX_NODES = 300;
-const NODE_RADIUS = 18;
+const NODE_RADIUS = 24;
 const MIN_COMPONENT_RADIUS = 36;
 const CELL_PADDING = 80;
 const MIN_CELL_SIZE = 180;
@@ -55,6 +61,9 @@ const MAX_ROW_WIDTH = 1100;
 const MAX_COMPONENTS = 48;
 const PARALLEL_EDGE_OFFSET = 5;
 const RING_GAP = 52;
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 4;
+const ZOOM_STEP = 1.25;
 
 function componentRadiusFor(count: number): number {
   if (count <= 1) return 0;
@@ -70,6 +79,23 @@ function componentRadiusFor(count: number): number {
 interface NodeOffset {
   x: number;
   y: number;
+}
+
+interface ZoomAnchor {
+  contentX: number;
+  contentY: number;
+  viewportX: number;
+  viewportY: number;
+  ratio: number;
+}
+
+interface PanState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  scrollLeft: number;
+  scrollTop: number;
+  active: boolean;
 }
 
 /**
@@ -476,7 +502,7 @@ export function buildNetworkModel(
   };
 }
 
-function truncatedName(name: string, max = 5): string {
+function truncatedName(name: string, max = 4): string {
   const characters = Array.from(name);
   return characters.length > max
     ? `${characters.slice(0, max).join("")}…`
@@ -504,6 +530,291 @@ export default function RelationsNetworkGraph({
     () => buildNetworkModel(relations, { maxNodes }),
     [relations, maxNodes],
   );
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const scaleRef = useRef(1);
+  const pendingZoom = useRef<ZoomAnchor | null>(null);
+  const panState = useRef<PanState | null>(null);
+  const suppressClick = useRef(false);
+  const wheelZoom = useRef({
+    factor: 1,
+    clientX: 0,
+    clientY: 0,
+    raf: 0,
+  });
+  const [scale, setScale] = useState(1);
+  const [isPanning, setIsPanning] = useState(false);
+
+  useEffect(() => {
+    scaleRef.current = 1;
+    setScale(1);
+    pendingZoom.current = null;
+    const element = scrollRef.current;
+    if (element) {
+      element.scrollLeft = 0;
+      element.scrollTop = 0;
+    }
+  }, [relations]);
+
+  const renderedScale = () => {
+    const content = contentRef.current;
+    if (!content || model.width <= 0) return scale;
+    const width = content.getBoundingClientRect().width;
+    return width > 0 ? width / model.width : scale;
+  };
+
+  const applyScale = (
+    nextScale: number,
+    clientX?: number,
+    clientY?: number,
+  ) => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const currentScale = renderedScale();
+    const lowerBound = Math.min(MIN_ZOOM, currentScale);
+    const clamped = Math.min(MAX_ZOOM, Math.max(lowerBound, nextScale));
+    if (
+      Math.abs(clamped - currentScale) < 0.001 &&
+      Math.abs(clamped - scaleRef.current) < 0.001
+    ) {
+      return;
+    }
+
+    const rect = element.getBoundingClientRect();
+    const viewportX =
+      clientX !== undefined ? clientX - rect.left : element.clientWidth / 2;
+    const viewportY =
+      clientY !== undefined ? clientY - rect.top : element.clientHeight / 2;
+    const contentX = element.scrollLeft + viewportX;
+    const contentY = element.scrollTop + viewportY;
+
+    pendingZoom.current = {
+      contentX,
+      contentY,
+      viewportX,
+      viewportY,
+      ratio: clamped / currentScale,
+    };
+    scaleRef.current = clamped;
+    setScale(clamped);
+  };
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    const pending = pendingZoom.current;
+    if (!element || !pending) return;
+    element.scrollLeft =
+      pending.contentX * pending.ratio - pending.viewportX;
+    element.scrollTop = pending.contentY * pending.ratio - pending.viewportY;
+    pendingZoom.current = null;
+  }, [scale]);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      const state = wheelZoom.current;
+      state.factor *= event.deltaY < 0 ? 1.1 : 1 / 1.1;
+      state.clientX = event.clientX;
+      state.clientY = event.clientY;
+      if (state.raf) return;
+      state.raf = window.requestAnimationFrame(() => {
+        state.raf = 0;
+        const factor = state.factor;
+        state.factor = 1;
+        applyScale(scaleRef.current * factor, state.clientX, state.clientY);
+      });
+    };
+
+    element.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      element.removeEventListener("wheel", handleWheel);
+      if (wheelZoom.current.raf) {
+        window.cancelAnimationFrame(wheelZoom.current.raf);
+        wheelZoom.current.raf = 0;
+        wheelZoom.current.factor = 1;
+      }
+    };
+  }, [model.width]);
+
+  const fitToView = () => {
+    const element = scrollRef.current;
+    if (
+      !element ||
+      !model.width ||
+      !model.height ||
+      element.clientWidth === 0 ||
+      element.clientHeight === 0
+    ) {
+      return;
+    }
+    const currentScale = renderedScale();
+    const nextScale = Math.min(
+      MAX_ZOOM,
+      Math.min(
+        element.clientWidth / model.width,
+        element.clientHeight / model.height,
+      ),
+    );
+    if (Math.abs(nextScale - currentScale) < 0.001) {
+      element.scrollLeft = 0;
+      element.scrollTop = 0;
+      scaleRef.current = nextScale;
+      if (Math.abs(scale - nextScale) >= 0.001) setScale(nextScale);
+      return;
+    }
+    pendingZoom.current = {
+      contentX: 0,
+      contentY: 0,
+      viewportX: 0,
+      viewportY: 0,
+      ratio: nextScale / currentScale,
+    };
+    scaleRef.current = nextScale;
+    setScale(nextScale);
+  };
+
+  const resetZoom = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const currentScale = renderedScale();
+    if (Math.abs(currentScale - 1) < 0.001) {
+      element.scrollLeft = 0;
+      element.scrollTop = 0;
+      scaleRef.current = 1;
+      if (Math.abs(scale - 1) >= 0.001) setScale(1);
+      return;
+    }
+    pendingZoom.current = {
+      contentX: 0,
+      contentY: 0,
+      viewportX: 0,
+      viewportY: 0,
+      ratio: 1 / currentScale,
+    };
+    scaleRef.current = 1;
+    setScale(1);
+  };
+
+  const handlePointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.pointerType === "touch" || event.button !== 0) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    suppressClick.current = false;
+    panState.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      scrollLeft: element.scrollLeft,
+      scrollTop: element.scrollTop,
+      active: false,
+    };
+  };
+
+  const handlePointerMove = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const pan = panState.current;
+    const element = scrollRef.current;
+    if (!pan || !element || pan.pointerId !== event.pointerId) return;
+    const deltaX = event.clientX - pan.startX;
+    const deltaY = event.clientY - pan.startY;
+    if (!pan.active) {
+      if (Math.hypot(deltaX, deltaY) < 4) return;
+      pan.active = true;
+      setIsPanning(true);
+      try {
+        element.setPointerCapture(event.pointerId);
+      } catch {
+        // The pointer may already be released; scrolling still works.
+      }
+    }
+    element.scrollLeft = pan.scrollLeft - deltaX;
+    element.scrollTop = pan.scrollTop - deltaY;
+  };
+
+  const endPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const element = scrollRef.current;
+    const pan = panState.current;
+    if (pan?.pointerId === event.pointerId) {
+      if (pan.active) {
+        suppressClick.current = true;
+        window.setTimeout(() => {
+          suppressClick.current = false;
+        }, 0);
+      }
+      panState.current = null;
+      setIsPanning(false);
+    }
+    try {
+      if (element?.hasPointerCapture(event.pointerId)) {
+        element.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // The pointer may already be released.
+    }
+  };
+
+  const handleCanvasClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!suppressClick.current) return;
+    suppressClick.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const handleCanvasKeyDown = (
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ) => {
+    const element = scrollRef.current;
+    if (!element || event.target !== element) return;
+    const step = 48;
+    switch (event.key) {
+      case "ArrowLeft":
+        event.preventDefault();
+        element.scrollLeft -= step;
+        break;
+      case "ArrowRight":
+        event.preventDefault();
+        element.scrollLeft += step;
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        element.scrollTop -= step;
+        break;
+      case "ArrowDown":
+        event.preventDefault();
+        element.scrollTop += step;
+        break;
+      case "+":
+      case "=":
+        event.preventDefault();
+        applyScale(scaleRef.current * ZOOM_STEP);
+        break;
+      case "-":
+      case "_":
+        event.preventDefault();
+        applyScale(scaleRef.current / ZOOM_STEP);
+        break;
+      case "0":
+        event.preventDefault();
+        resetZoom();
+        break;
+      case "f":
+      case "F":
+        event.preventDefault();
+        fitToView();
+        break;
+      default:
+        break;
+    }
+  };
+
   const activeEdge = model.edges.find(
     (edge) => edge.relation_id === activeEdgeId,
   );
@@ -530,32 +841,104 @@ export default function RelationsNetworkGraph({
       data-testid="relations-network-graph"
       className="rounded-xl border border-slate-200 bg-white p-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[11px] text-slate-500">
-        <span>
-          人物 {model.nodes.length} 人 / 関係 {model.edges.length} 件 / つながり{" "}
-          {model.components.length} 組
-        </span>
-        {model.omitted_nodes > 0 && (
-          <span className="text-amber-700">
-            表示上限のため {model.omitted_components} 組（{model.omitted_nodes} 人 /{" "}
-            {model.omitted_edges} 関係）を省略
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+          <span>
+            人物 {model.nodes.length} 人 / 関係 {model.edges.length} 件 / つながり{" "}
+            {model.components.length} 組
           </span>
-        )}
-        {model.self_loop_count > 0 && (
-          <span className="text-amber-700">
-            自己関係 {model.self_loop_count} 件は表示対象外
-          </span>
-        )}
+          {model.omitted_nodes > 0 && (
+            <span className="text-amber-700">
+              表示上限のため {model.omitted_components} 組（{model.omitted_nodes} 人 /{" "}
+              {model.omitted_edges} 関係）を省略
+            </span>
+          )}
+          {model.self_loop_count > 0 && (
+            <span className="text-amber-700">
+              自己関係 {model.self_loop_count} 件は表示対象外
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-0.5 rounded border border-slate-200 bg-white p-1 shadow-sm">
+          <button
+            type="button"
+            data-testid="relations-network-zoom-out"
+            aria-label="縮小"
+            title="縮小"
+            onClick={() => applyScale(scaleRef.current / ZOOM_STEP)}
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded text-slate-700 hover:bg-slate-100"
+          >
+            <Minus size={14} />
+          </button>
+          <button
+            type="button"
+            data-testid="relations-network-zoom-reset"
+            aria-label="100%に戻す"
+            aria-live="polite"
+            title="100%に戻す"
+            onClick={resetZoom}
+            className="h-7 min-w-12 cursor-pointer rounded px-1 text-[11px] font-semibold tabular-nums text-slate-700 hover:bg-slate-100"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            data-testid="relations-network-zoom-in"
+            aria-label="拡大"
+            title="拡大"
+            onClick={() => applyScale(scaleRef.current * ZOOM_STEP)}
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded text-slate-700 hover:bg-slate-100"
+          >
+            <Plus size={14} />
+          </button>
+          <span
+            className="mx-0.5 h-4 w-px bg-slate-200"
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            data-testid="relations-network-fit"
+            aria-label="全体を表示"
+            title="全体を表示"
+            onClick={fitToView}
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded text-slate-700 hover:bg-slate-100"
+          >
+            <Maximize2 size={14} />
+          </button>
+        </div>
       </div>
-      <div className="overflow-x-auto">
-        <svg
-          width={model.width}
-          height={model.height}
-          viewBox={`0 0 ${model.width} ${model.height}`}
-          role="group"
-          aria-labelledby={titleId}
-          className="mx-auto block"
+      <div
+          ref={scrollRef}
+          data-testid="relations-network-canvas"
+          tabIndex={0}
+          role="region"
+          aria-label="全体図キャンバス"
+          className={`h-[65vh] min-h-[420px] select-none overflow-auto rounded-lg border border-slate-200 bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 ${
+            isPanning ? "cursor-grabbing" : "cursor-grab"
+          }`}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={endPan}
+          onPointerCancel={endPan}
+          onClickCapture={handleCanvasClickCapture}
+          onKeyDown={handleCanvasKeyDown}
         >
+          <div
+            ref={contentRef}
+            className="relative mx-auto"
+            style={{
+              width: model.width * scale,
+              height: model.height * scale,
+            }}
+          >
+            <svg
+              width="100%"
+              height="100%"
+              viewBox={`0 0 ${model.width} ${model.height}`}
+              role="group"
+              aria-labelledby={titleId}
+              className="block"
+            >
           <title id={titleId}>全関係のネットワーク</title>
           <defs>
             <marker
@@ -680,7 +1063,7 @@ export default function RelationsNetworkGraph({
                 y={node.y}
                 textAnchor="middle"
                 dominantBaseline="middle"
-                fontSize={7.5}
+                fontSize={9.5}
                 fontWeight={600}
                 fill="#0f172a"
               >
@@ -688,10 +1071,12 @@ export default function RelationsNetworkGraph({
               </text>
             </g>
           ))}
-        </svg>
-      </div>
+            </svg>
+          </div>
+        </div>
       <p className="mt-1 text-[11px] text-slate-500">
-        人物を押すと1 hop、線を押すと関係の詳細を表示します。
+        ドラッグ／矢印キーで移動、＋−／Ctrl/Cmd＋ホイールで拡大縮小できます。人物を押すと1
+        hop、線を押すと関係の詳細を表示します。
       </p>
     </div>
   );

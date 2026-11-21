@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -198,5 +204,39 @@ describe("RelationsExplorerPage", () => {
     expect(
       await screen.findByTestId("relations-network-graph"),
     ).toBeInTheDocument();
+  });
+
+  it("zooms the whole-relation canvas in and resets it", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByTestId("relation-row");
+    await user.click(screen.getByTestId("relation-tab-network"));
+
+    const reset = await screen.findByTestId("relations-network-zoom-reset");
+    expect(reset).toHaveTextContent("100%");
+
+    await user.click(screen.getByTestId("relations-network-zoom-in"));
+    expect(screen.getByTestId("relations-network-zoom-reset")).toHaveTextContent(
+      "125%",
+    );
+
+    await user.click(screen.getByTestId("relations-network-zoom-reset"));
+    expect(screen.getByTestId("relations-network-zoom-reset")).toHaveTextContent(
+      "100%",
+    );
+
+    fireEvent.keyDown(screen.getByTestId("relations-network-canvas"), {
+      key: "+",
+    });
+    expect(screen.getByTestId("relations-network-zoom-reset")).toHaveTextContent(
+      "125%",
+    );
+    fireEvent.keyDown(screen.getByTestId("relations-network-canvas"), {
+      key: "0",
+    });
+    expect(screen.getByTestId("relations-network-zoom-reset")).toHaveTextContent(
+      "100%",
+    );
   });
 });

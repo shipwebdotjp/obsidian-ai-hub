@@ -39,6 +39,7 @@ vi.mock("./features/hitl/HitlPage", () => ({ default: () => <div data-testid="pa
 vi.mock("./features/vault-search/VaultSearchPage", () => ({ default: () => <div data-testid="page-vault-search">VaultSearchPage</div> }));
 vi.mock("./features/summary-dashboard/SummaryDashboardPage", () => ({ default: () => <div data-testid="page-summary-dashboard">SummaryDashboardPage</div> }));
 vi.mock("./features/people/PeoplePage", () => ({ default: () => <div data-testid="page-people">PeoplePage</div> }));
+vi.mock("./features/people/RelationsExplorerPage", () => ({ default: () => <div data-testid="page-relations">RelationsExplorerPage</div> }));
 vi.mock("./features/projects/ProjectsPage", () => ({ default: () => <div data-testid="page-projects">ProjectsPage</div> }));
 vi.mock("./features/jobs/JobPage", () => ({ default: () => <div data-testid="page-jobs">JobPage</div> }));
 vi.mock("./features/execution-logs/ExecutionLogPage", () => ({ default: () => <div data-testid="page-execution-logs">ExecutionLogPage</div> }));
@@ -374,6 +375,36 @@ describe("App", () => {
         expect(screen.getByTestId(link.testId)).toBeInTheDocument();
       });
     }
+  });
+
+  it("navigates to the relation explorer from the people submenu", async () => {
+    mockHealth.mockResolvedValue({ status: "ok", auth_required: false });
+    render(
+      <MemoryRouter initialEntries={["/memories"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("page-memories")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("link", { name: "関係エクスプローラー" }),
+    ).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("people-submenu-toggle"));
+    const relationLink = await screen.findByRole("link", {
+      name: "関係エクスプローラー",
+    });
+    await userEvent.click(relationLink);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("page-relations")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("people-submenu-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 
   it("shows a pending count badge on the 確認待ち link when pending runs exist", async () => {
