@@ -1663,6 +1663,10 @@ export interface TrendKeywordArticle {
 
 export interface TrendKeyword {
   tag: string;
+  display?: string | null;
+  concept_key?: string | null;
+  label?: "NEW" | "RISING" | "RESURGENT" | "RECURRING" | null;
+  first_seen?: string | null;
   velocity: number;
   recent_count: number;
   baseline_count: number;

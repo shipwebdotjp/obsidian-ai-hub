@@ -2158,6 +2158,10 @@ class TrendKeywordArticle(BaseModel):
 
 class TrendKeyword(BaseModel):
     tag: str
+    display: Optional[str] = None
+    concept_key: Optional[str] = None
+    label: Optional[str] = None
+    first_seen: Optional[str] = None
     velocity: float
     recent_count: int
     baseline_count: int

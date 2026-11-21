@@ -153,6 +153,29 @@ function OssRow({
   );
 }
 
+function keywordBadge(item: TrendKeyword): { text: string; className: string } {
+  switch (item.label) {
+    case "NEW":
+      return { text: "新出", className: "bg-emerald-100 text-emerald-800" };
+    case "RISING":
+      return {
+        text: `上昇 ${item.velocity.toFixed(1)}×`,
+        className: "bg-amber-100 text-amber-800",
+      };
+    case "RESURGENT":
+      return { text: "再燃", className: "bg-violet-100 text-violet-800" };
+    case "RECURRING":
+      return { text: "定番", className: "bg-slate-100 text-slate-700" };
+    default:
+      return item.is_new
+        ? { text: "新規", className: "bg-emerald-100 text-emerald-800" }
+        : {
+            text: `${item.velocity.toFixed(1)}×`,
+            className: "bg-blue-100 text-blue-800",
+          };
+  }
+}
+
 function KeywordRow({
   item,
   selected,
@@ -162,11 +185,12 @@ function KeywordRow({
   selected: boolean;
   onSelect: () => void;
 }) {
+  const badge = keywordBadge(item);
   return (
     <button
       type="button"
       aria-pressed={selected}
-      data-testid={`trend-keyword-row-${encodeURIComponent(item.tag)}`}
+      data-testid={`trend-keyword-row-${encodeURIComponent(item.concept_key ?? item.tag)}`}
       data-selected={selected ? "true" : "false"}
       onClick={onSelect}
       className={`relative w-full cursor-pointer border-l-4 px-3 py-2 text-left ${
@@ -180,13 +204,9 @@ function KeywordRow({
           {item.tag}
         </span>
         <span
-          className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-            item.is_new
-              ? "bg-emerald-100 text-emerald-800"
-              : "bg-blue-100 text-blue-800"
-          }`}
+          className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${badge.className}`}
         >
-          {item.is_new ? "新規" : `${item.velocity.toFixed(1)}×`}
+          {badge.text}
         </span>
       </span>
       <span className="mt-0.5 block text-[11px] tabular-nums text-slate-500">
@@ -256,6 +276,7 @@ function KeywordDetail({
   item: TrendKeyword;
   windowLabel: string;
 }) {
+  const badge = keywordBadge(item);
   return (
     <div data-testid="trend-keyword-detail" className="space-y-3">
       <h2 className="break-words text-base font-semibold text-slate-900">
@@ -263,13 +284,9 @@ function KeywordDetail({
       </h2>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
         <span
-          className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${
-            item.is_new
-              ? "bg-emerald-100 text-emerald-800"
-              : "bg-blue-100 text-blue-800"
-          }`}
+          className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${badge.className}`}
         >
-          {item.is_new ? "新規" : `${item.velocity.toFixed(1)}×`}
+          {badge.text}
         </span>
         <span className="tabular-nums">
           直近 {item.recent_count} 件 / 基準 {item.baseline_count} 件
@@ -412,7 +429,9 @@ export default function TrendsPage() {
   );
   const selectedKeywordItem = useMemo(
     () =>
-      keywordData?.items.find((item) => item.tag === selectedKeyword) ?? null,
+      keywordData?.items.find(
+        (item) => (item.concept_key ?? item.tag) === selectedKeyword,
+      ) ?? null,
     [keywordData, selectedKeyword],
   );
 
@@ -522,14 +541,17 @@ export default function TrendsPage() {
     }
     return (
       <div className="divide-y divide-slate-100">
-        {keywordData?.items.map((item) => (
-          <KeywordRow
-            key={item.tag}
-            item={item}
-            selected={item.tag === selectedKeyword}
-            onSelect={() => setSelectedKeyword(item.tag)}
-          />
-        ))}
+        {keywordData?.items.map((item) => {
+          const keywordId = item.concept_key ?? item.tag;
+          return (
+            <KeywordRow
+              key={keywordId}
+              item={item}
+              selected={keywordId === selectedKeyword}
+              onSelect={() => setSelectedKeyword(keywordId)}
+            />
+          );
+        })}
       </div>
     );
   };

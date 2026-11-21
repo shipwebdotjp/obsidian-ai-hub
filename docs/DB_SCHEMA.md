@@ -1,7 +1,9 @@
 # 外部 NEWS データベース（読み取り専用）
 
 NEWS ページとトレンドページは、別プロジェクト **ai-news-brief-ja** が収集・要約した
-PostgreSQL の `articles`、`rss_sources`、`tag_daily_stats` だけを読み取る。
+PostgreSQL の `articles`、`rss_sources`、`tag_daily_stats` と、その上のタグ概念
+レイヤー（`tag_aliases`、`tag_concepts`）を読み取る。`tag_surfaces` は
+ai-news-brief-ja 内部の表示名選択用で、obsidian-ai-hub は読まない。
 obsidian-ai-hub はこのデータベースへ一切書き込まない。
 
 ## 接続
@@ -10,14 +12,16 @@ obsidian-ai-hub はこのデータベースへ一切書き込まない。
 - DSN は読み取り専用ロール `ai_news_reader` のものを使う。
 - 未設定、接続不能、権限不足のときは `GET /api/v1/news` と
   `GET /api/v1/trends/*` が `503` を返す。別 DSN や書込み可能ロールへの
-  フォールバックは行わない。
+  フォールバックは行わない。タグ概念テーブルだけが未作成・権限不足の場合は、
+  同じ読み取り専用接続のまま `tag_daily_stats` だけを使う旧クエリへ
+  フォールバックする。
 - 接続は `connect_timeout=5` 秒、`statement_timeout=10` 秒、
   `default_transaction_read_only=on` で張る。
 - ロール作成と権限付与は
   [`scripts/create_ai_news_reader.sql`](../scripts/create_ai_news_reader.sql) を
   管理者が明示的に実行する。アプリ起動時には実行しない。
-  `ai_news_reader` が読めるのは `articles`、`rss_sources`、`tag_daily_stats`
-  の 3 テーブルだけである。
+  `ai_news_reader` が読めるのは `articles`、`rss_sources`、`tag_daily_stats`、
+  `tag_aliases`、`tag_concepts` の 5 テーブルだけである。
 
 ```bash
 READER_PASSWORD='<生成したパスワード>' \
@@ -66,8 +70,49 @@ READER_PASSWORD='<生成したパスワード>' \
 | 列 | 型 | 用途 |
 | --- | --- | --- |
 | `stat_date` | DATE | 集計日（記事の公開日） |
-| `tag` | TEXT | 正規化済みタグ（小文字化、`_` / `-` → 空白） |
+| `tag` | TEXT | 正規化済みの表記キー（NFKC、小文字化、`_` / `-` → 空白） |
 | `count` | INTEGER | その日にそのタグが付いた記事数 |
+
+`tag` は表示用ではなく同一性キーである。`data center` と `データセンター` のような
+表記揺れは、次の概念レイヤーで同じ行にまとめる。
+
+### `tag_aliases`
+
+`tag_daily_stats.tag`（表記キー）を概念キーへ対応付ける。
+
+| 列 | 型 | 用途 |
+| --- | --- | --- |
+| `surface_key` | TEXT | 表記キー（`tag_daily_stats.tag` と同じ） |
+| `concept_key` | TEXT | 集計・表示の単位 |
+| `enabled` | BOOLEAN | false なら対応付けを使わない（ロールバック用） |
+
+### `tag_concepts`
+
+概念ごとの表示名と初出・最終出現日。
+
+| 列 | 型 | 用途 |
+| --- | --- | --- |
+| `concept_key` | TEXT | 概念キー |
+| `display_label` | TEXT | 画面に出す表記（例 `AI Agent`、`データセンター`） |
+| `display_locked` | BOOLEAN | true なら表示名を自動更新しない |
+| `first_seen` / `last_seen` | DATE | 概念としての初出・最終出現 |
+| `merged_into` | TEXT | 他概念へ統合済みなら統合先 |
+
+### `tag_surfaces`
+
+実際に観測された元の表記と出現回数。**ai-news-brief-ja 内部の表示名選択用**で、
+obsidian-ai-hub は読まない（`tag_concepts.display_label` を使う）。
+
+| 列 | 型 | 用途 |
+| --- | --- | --- |
+| `surface_key` | TEXT | 正規化した表記キー |
+| `surface` | TEXT | 実際の表記（`AMD` / `amd` / `AI Agent` など） |
+| `count` | INTEGER | 出現回数 |
+| `first_seen` / `last_seen` | DATE | その表記の初出・最終出現 |
+
+概念テーブルが未作成、または読み取り権限がない場合、トレンドリポジトリは
+`tag_daily_stats` だけを使う旧クエリへ自動的にフォールバックする。その場合、
+表記揺れの統合と表示名の復元は行われないが、画面は壊れない。
 
 `daily_archives`、`knowledge_articles`、ベクトル検索テーブルなどは読まない。
 NEWS ページの表示元は常に `articles` である。
@@ -127,9 +172,11 @@ GitHub Trending は `articles` に `category = 'opensource'` の行として入�
 - NEWS は `category IS DISTINCT FROM 'opensource'` を常に適用する。
 - トレンドの OSS は `importance_score DESC`（トレンド順位）で並べ、
   絞り込み後も元の順位を `rank` として保持する。
-- 急上昇キーワードは `tag_daily_stats` を直近 N 日とその直前 M 日に集計し、
-  `recent_count / (baseline_count + 1)` の降順で並べる。直近件数が
-  `min_recent` 未満のタグは除外する。`stat_date` の基準日はデータベースの
-  `CURRENT_DATE` である。
+- 急上昇キーワードは `tag_daily_stats` を `tag_aliases` で概念に寄せ、
+  直近 N 日・その直前 M 日・安定判定用の 28 日で集計する。並び順は
+  `NEW` → `RISING` → `RESURGENT` → `RECURRING`、その中で直近件数の降順。
+  成長率は `(recent / N) / (baseline / M + 0.05)` で、窓長を揃えてから比較する。
+  `min_recent` 未満、およびラベルが付かない単発タグは除外する。
+  `stat_date` の基準日はデータベースの `CURRENT_DATE` である。
 - キーワードに添える関連記事は NEWS と同じく保持期間内の記事から、
-  正規化したタグの一致で最大 3 件返す。
+  `tag_aliases` を通した概念キーの一致で最大 3 件返す。

@@ -1,9 +1,10 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from obsidian_ai_hub.trends import service
 
 NOW = datetime(2026, 11, 19, 4, 0, tzinfo=timezone.utc)
+TODAY = date.today()
 
 
 def oss_row(
@@ -66,10 +67,12 @@ class FakeReader:
         oss: list[dict[str, Any]] | None = None,
         stats: list[dict[str, Any]] | None = None,
         articles: list[dict[str, Any]] | None = None,
+        aliases: list[dict[str, Any]] | None = None,
     ) -> None:
         self.oss = oss or []
         self.stats = stats or []
         self.articles = articles or []
+        self.aliases = aliases or []
         self.recent_days: int | None = None
         self.baseline_days: int | None = None
 
@@ -83,8 +86,34 @@ class FakeReader:
         self.baseline_days = baseline_days
         return self.stats
 
+    def fetch_tag_aliases(self) -> list[dict[str, Any]]:
+        return self.aliases
+
     def fetch_articles(self) -> list[dict[str, Any]]:
         return self.articles
+
+
+def stat_row(
+    tag: str,
+    recent_count: int,
+    baseline_count: int,
+    *,
+    concept_key: str | None = None,
+    display: str | None = None,
+    first_seen: Any = None,
+    active_days: int = 5,
+    active_weeks: int = 4,
+) -> dict[str, Any]:
+    return {
+        "tag": display or tag,
+        "concept_key": concept_key if concept_key is not None else tag,
+        "display_label": display or tag,
+        "first_seen": first_seen or (TODAY - timedelta(days=60)),
+        "recent_count": recent_count,
+        "baseline_count": baseline_count,
+        "active_days_recent": active_days,
+        "active_weeks_stability": active_weeks,
+    }
 
 
 def test_opensource_splits_repo_name_description_and_stars() -> None:
@@ -166,28 +195,57 @@ def test_opensource_returns_unique_sorted_tags_and_limit() -> None:
     assert len(result["items"]) == 1
 
 
-def test_keywords_rank_by_velocity_and_gate_min_recent() -> None:
+def test_keywords_rank_by_label_and_gate_min_recent() -> None:
     stats = [
-        {"tag": "llm", "recent_count": 10, "baseline_count": 4},
-        {"tag": "agents", "recent_count": 6, "baseline_count": 0},
-        {"tag": "noise", "recent_count": 1, "baseline_count": 0},
+        stat_row("llm", 10, 4),
+        stat_row(
+            "agents",
+            6,
+            0,
+            first_seen=TODAY - timedelta(days=3),
+            active_days=3,
+            active_weeks=1,
+        ),
+        stat_row("noise", 1, 0),
     ]
 
     result = service.list_keywords(FakeReader(stats=stats), min_recent=3)
 
     assert [item["tag"] for item in result["items"]] == ["agents", "llm"]
-    assert result["items"][0]["velocity"] == 6.0
+    assert result["items"][0]["label"] == "NEW"
     assert result["items"][0]["is_new"] is True
-    assert result["items"][1]["velocity"] == 2.0
+    assert result["items"][1]["label"] == "RISING"
     assert result["items"][1]["is_new"] is False
+    assert result["items"][1]["velocity"] == 4.26
     assert result["total"] == 2
 
 
 def test_keywords_apply_query_limit_and_window() -> None:
     stats = [
-        {"tag": "ai agents", "recent_count": 8, "baseline_count": 1},
-        {"tag": "ai video", "recent_count": 5, "baseline_count": 1},
-        {"tag": "databases", "recent_count": 4, "baseline_count": 1},
+        stat_row(
+            "ai agents",
+            8,
+            1,
+            first_seen=TODAY - timedelta(days=3),
+            active_days=3,
+            active_weeks=1,
+        ),
+        stat_row(
+            "ai video",
+            5,
+            1,
+            first_seen=TODAY - timedelta(days=3),
+            active_days=3,
+            active_weeks=1,
+        ),
+        stat_row(
+            "databases",
+            4,
+            1,
+            first_seen=TODAY - timedelta(days=3),
+            active_days=3,
+            active_weeks=1,
+        ),
     ]
     reader = FakeReader(stats=stats)
 
@@ -207,7 +265,16 @@ def test_keywords_apply_query_limit_and_window() -> None:
 
 
 def test_keywords_attach_related_articles_using_normalized_tags() -> None:
-    stats = [{"tag": "ai agents", "recent_count": 5, "baseline_count": 0}]
+    stats = [
+        stat_row(
+            "ai agents",
+            5,
+            0,
+            first_seen=TODAY - timedelta(days=3),
+            active_days=3,
+            active_weeks=1,
+        )
+    ]
     articles = [
         article_row("a1", tags='["ai-agents"]', score=5),
         article_row("a2", tags='["AI_Agents"]', score=30),
@@ -224,13 +291,50 @@ def test_keywords_attach_related_articles_using_normalized_tags() -> None:
 
 
 def test_keywords_match_related_articles_when_stat_tag_is_not_normalized() -> None:
-    stats = [{"tag": "AI_Agents", "recent_count": 5, "baseline_count": 0}]
+    stats = [
+        {
+            "tag": "AI_Agents",
+            "first_seen": TODAY - timedelta(days=3),
+            "recent_count": 5,
+            "baseline_count": 0,
+            "active_days_recent": 3,
+            "active_weeks_stability": 1,
+        }
+    ]
     articles = [article_row("a1", tags='["ai-agents"]')]
 
     item = service.list_keywords(FakeReader(stats=stats, articles=articles))["items"][0]
 
+    assert item["concept_key"] == "ai agents"
     assert item["article_total"] == 1
     assert [article["id"] for article in item["articles"]] == ["a1"]
+
+
+def test_keywords_use_alias_concept_and_display() -> None:
+    stats = [
+        stat_row(
+            "data center",
+            8,
+            2,
+            concept_key="data center",
+            display="データセンター",
+        )
+    ]
+    articles = [
+        article_row("a1", tags='["data center"]'),
+        article_row("a2", tags='["データセンター"]'),
+    ]
+    aliases = [{"surface_key": "データセンター", "concept_key": "data center"}]
+
+    item = service.list_keywords(
+        FakeReader(stats=stats, articles=articles, aliases=aliases)
+    )["items"][0]
+
+    assert item["tag"] == "データセンター"
+    assert item["display"] == "データセンター"
+    assert item["concept_key"] == "data center"
+    assert item["article_total"] == 2
+    assert {article["id"] for article in item["articles"]} == {"a1", "a2"}
 
 
 def test_normalize_tag_matches_producer_rules() -> None:
@@ -238,3 +342,7 @@ def test_normalize_tag_matches_producer_rules() -> None:
     assert service.normalize_tag("machine-learning") == "machine learning"
     assert service.normalize_tag("  machine   learning ") == "machine learning"
     assert service.normalize_tag("machine‐learning") == "machine learning"
+    assert service.normalize_tag("ＡＩ") == "ai"
+    assert service.normalize_tag("ﾃﾞｰﾀｾﾝﾀｰ") == "データセンター"
+    assert service.normalize_tag("#AI") == "ai"
+    assert service.normalize_tag("C#") == "c#"

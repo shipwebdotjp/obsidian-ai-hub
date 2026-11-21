@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -35,6 +35,11 @@ class FakeRepo:
         if self.error is not None:
             raise self.error
         return self.stats
+
+    def fetch_tag_aliases(self) -> list[dict[str, Any]]:
+        if self.error is not None:
+            raise self.error
+        return []
 
     def fetch_articles(self) -> list[dict[str, Any]]:
         if self.error is not None:
@@ -126,8 +131,26 @@ def test_trending_keywords_returns_window_and_related_articles(
 ) -> None:
     repo = FakeRepo(
         stats=[
-            {"tag": "ai agents", "recent_count": 5, "baseline_count": 0},
-            {"tag": "noise", "recent_count": 1, "baseline_count": 0},
+            {
+                "tag": "ai agents",
+                "concept_key": "ai agents",
+                "display_label": "ai agents",
+                "first_seen": date.today() - timedelta(days=2),
+                "recent_count": 5,
+                "baseline_count": 0,
+                "active_days_recent": 3,
+                "active_weeks_stability": 1,
+            },
+            {
+                "tag": "noise",
+                "concept_key": "noise",
+                "display_label": "noise",
+                "first_seen": date.today() - timedelta(days=2),
+                "recent_count": 1,
+                "baseline_count": 0,
+                "active_days_recent": 1,
+                "active_weeks_stability": 1,
+            },
         ],
         articles=[article_row("a1")],
     )
@@ -145,7 +168,9 @@ def test_trending_keywords_returns_window_and_related_articles(
     assert body["total"] == 1
     item = body["items"][0]
     assert item["tag"] == "ai agents"
-    assert item["velocity"] == 5.0
+    assert item["label"] == "NEW"
+    assert item["is_new"] is True
+    assert item["velocity"] == 20.0
     assert item["article_total"] == 1
     assert item["articles"][0]["source_name"] == "Feed"
 

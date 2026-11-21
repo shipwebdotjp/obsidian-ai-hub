@@ -65,14 +65,43 @@ GRANT CONNECT ON DATABASE :"db_name" TO ai_news_reader;
 REVOKE ALL PRIVILEGES ON SCHEMA public FROM ai_news_reader;
 GRANT USAGE ON SCHEMA public TO ai_news_reader;
 
--- Tables: SELECT on exactly the three tables the NEWS and trends pages read.
+-- Tables: SELECT on exactly the tables the NEWS and trends pages read.
 REVOKE ALL PRIVILEGES ON TABLE
-    public.articles, public.rss_sources, public.tag_daily_stats
+    public.articles,
+    public.rss_sources,
+    public.tag_daily_stats
 FROM ai_news_reader;
 GRANT SELECT ON TABLE
-    public.articles, public.rss_sources, public.tag_daily_stats
+    public.articles,
+    public.rss_sources,
+    public.tag_daily_stats
 TO ai_news_reader;
+
+-- The tag concept layer is optional during a rolling deployment.  Grant it
+-- only when ai-news-brief-ja has already created the tables, so this script
+-- stays safe to run before the producer migration.  tag_surfaces is
+-- producer-internal (display selection); the reader only needs the mappings
+-- and the finalized label.
+DO $$
+DECLARE
+    tbl text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['tag_aliases', 'tag_concepts']
+    LOOP
+        IF to_regclass('public.' || tbl) IS NOT NULL THEN
+            EXECUTE format(
+                'REVOKE ALL PRIVILEGES ON TABLE public.%I FROM ai_news_reader',
+                tbl
+            );
+            EXECUTE format(
+                'GRANT SELECT ON TABLE public.%I TO ai_news_reader',
+                tbl
+            );
+        END IF;
+    END LOOP;
+END
+$$;
 
 COMMENT ON ROLE ai_news_reader IS
     'Read-only role for obsidian-ai-hub NEWS/trends '
-    '(articles, rss_sources, tag_daily_stats)';
+    '(articles, rss_sources, tag_daily_stats; optional tag_aliases, tag_concepts)';

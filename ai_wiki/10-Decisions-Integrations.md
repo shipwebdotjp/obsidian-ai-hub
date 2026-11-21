@@ -786,3 +786,18 @@ GitHub Trending（`category = 'opensource'`）は「人気」の軸で動き、�
   「ニュース記事だけの話題」に限定されない。
 - velocity の日付境界はデータベースの `CURRENT_DATE` に依存する。
 - キーワードに添える関連記事は NEWS の保持期間（最大 7 日）内に限られる。
+
+### 追記（2026-11-21）: タグ概念レイヤー
+
+ai-news-brief-ja 側に `tag_aliases` / `tag_concepts` / `tag_surfaces` が追加された。
+急上昇キーワードは表記キーではなく概念単位で集計し、`NEW` / `RISING` /
+`RESURGENT` / `RECURRING` のラベルを返す。成長率は窓長を揃えた
+`(recent / N) / (baseline / M + 0.05)` に変更した。
+
+- `ai_news_reader` の SELECT 対象に上記 3 テーブルを追加する
+  （`scripts/create_ai_news_reader.sql` を更新済み）。
+- 概念テーブルが未作成、または権限がない場合は `tag_daily_stats` だけを使う
+  旧クエリへ自動フォールバックする。画面は壊れないが、表記揺れは統合されない。
+- 関連記事の照合も `tag_aliases` を通した概念キーで行う。
+- 読み取りのみという方針、書込み・別 DSN へのフォールバックを行わない方針は
+  変更しない。

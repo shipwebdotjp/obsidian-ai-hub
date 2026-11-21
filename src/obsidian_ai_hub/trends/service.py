@@ -8,7 +8,8 @@ rising keywords derived from the producer's daily tag counts.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+import unicodedata
+from datetime import date, datetime, timedelta
 from typing import Any, Sequence
 
 from obsidian_ai_hub.news.normalize import (
@@ -22,18 +23,78 @@ from obsidian_ai_hub.trends.repository import TrendReader
 
 _NEW_WINDOW = timedelta(hours=24)
 
-# ai-news-brief-ja normalizes tags the same way before writing
-# tag_daily_stats (user_db.normalize_tag). Keep the two in sync.
-_TAG_SEPARATORS = re.compile(r"[_\-‐-―]+")
+# ai-news-brief-ja normalizes tags with NFKC + casefold before writing
+# tag_daily_stats (tag_utils.normalize_tag). Keep the two in sync.
+_TAG_SEPARATORS = re.compile(r"[_\-‐-―−–—]+")
 _WHITESPACE = re.compile(r"\s+")
 
 _STAR_PREFIX = re.compile(r"^\s*⭐\s*([\d,]+)\s*[|｜]\s*")
 
+_LABEL_ORDER = {"NEW": 0, "RISING": 1, "RESURGENT": 2, "RECURRING": 3}
+
 
 def normalize_tag(tag: str) -> str:
     """Canonicalize a tag for comparison with ``tag_daily_stats.tag``."""
-    lowered = _TAG_SEPARATORS.sub(" ", str(tag).lower())
-    return _WHITESPACE.sub(" ", lowered).strip()
+    normalized = unicodedata.normalize("NFKC", str(tag)).casefold()
+    normalized = normalized.lstrip("#").strip()
+    separated = _TAG_SEPARATORS.sub(" ", normalized)
+    return _WHITESPACE.sub(" ", separated).strip()
+
+
+def _as_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip()[:10]).date()
+        except ValueError:
+            return None
+    return None
+
+
+def _classify_tag(
+    row: dict[str, Any],
+    *,
+    recent_days: int,
+    baseline_days: int,
+    stability_days: int = 28,
+    novelty_days: int = 14,
+    min_recent: int = 3,
+    growth_threshold: float = 2.0,
+    smoothing: float = 0.05,
+) -> tuple[str | None, float, date | None]:
+    """Mirror ai-news-brief-ja's NEW/RISING/RESURGENT/RECURRING logic."""
+    first_seen = _as_date(row.get("first_seen"))
+    tenure_days = (date.today() - first_seen).days if first_seen else 0
+
+    recent = as_int(row.get("recent_count"))
+    baseline = as_int(row.get("baseline_count"))
+    active_days_recent = as_int(row.get("active_days_recent"))
+    active_weeks = as_int(row.get("active_weeks_stability"))
+
+    recent_rate = recent / max(recent_days, 1)
+    baseline_rate = baseline / max(baseline_days, 1)
+    growth = recent_rate / (baseline_rate + smoothing)
+
+    if (
+        tenure_days < novelty_days
+        and active_days_recent >= 2
+        and recent >= min_recent
+    ):
+        label: str | None = "NEW"
+    elif tenure_days >= stability_days and baseline == 0 and recent >= min_recent:
+        label = "RESURGENT"
+    elif tenure_days >= novelty_days and active_weeks >= 3:
+        if growth >= growth_threshold and recent >= min_recent:
+            label = "RISING"
+        else:
+            label = "RECURRING"
+    else:
+        label = None
+
+    return label, round(growth, 2), first_seen
 
 
 def _parse_stars(*values: Any) -> int | None:
@@ -183,52 +244,92 @@ def list_keywords(
     limit: int = 30,
     articles_per_keyword: int = 3,
 ) -> dict[str, Any]:
-    """Return rising tags ranked by ``recent / (baseline + 1)``.
+    """Return concept-level tag trends with NEW/RISING/RECURRING labels.
 
-    Each keyword carries a few retained news articles that use the tag so the
-    page can drill down without another request. Articles are matched on the
-    same normalized tag form the producer stores.
+    The producer resolves spelling variants at query time through
+    ``tag_aliases``.  We do the same for the keyword list and for the article
+    drill-down, so ``data center`` and ``データセンター`` share one row and
+    articles using either spelling are attached to it.
     """
     stats = reader.fetch_tag_counts(recent_days, baseline_days)
     related_rows = reader.fetch_articles()
     needle = (query or "").strip().casefold()
 
-    by_tag: dict[str, list[dict[str, Any]]] = {}
+    alias_reader = getattr(reader, "fetch_tag_aliases", None)
+    alias_rows = alias_reader() if alias_reader is not None else []
+    alias_map: dict[str, str] = {}
+    for row in alias_rows:
+        surface_key = clean_text(row.get("surface_key"))
+        concept_key = clean_text(row.get("concept_key"))
+        if surface_key and concept_key:
+            alias_map[surface_key] = concept_key
+
+    by_concept: dict[str, list[dict[str, Any]]] = {}
     for row in related_rows:
         article = _normalize_related(row)
         for tag in parse_tags(row.get("tags")):
             normalized = normalize_tag(tag)
             if normalized:
-                by_tag.setdefault(normalized, []).append(article)
-    for articles in by_tag.values():
+                concept_key = alias_map.get(normalized, normalized)
+                by_concept.setdefault(concept_key, []).append(article)
+    for articles in by_concept.values():
         articles.sort(key=_sort_related, reverse=True)
 
     items: list[dict[str, Any]] = []
     for row in stats:
-        tag = clean_text(row.get("tag"))
-        if tag is None:
+        raw_tag = clean_text(row.get("tag"))
+        concept_key = clean_text(row.get("concept_key"))
+        if concept_key is None and raw_tag is not None:
+            concept_key = normalize_tag(raw_tag)
+        display = clean_text(row.get("display_label")) or raw_tag or concept_key
+        if not concept_key or not display:
             continue
+
         recent_count = as_int(row.get("recent_count"))
         baseline_count = as_int(row.get("baseline_count"))
         if recent_count < min_recent:
             continue
-        if needle and needle not in tag.casefold():
+        if (
+            needle
+            and needle not in display.casefold()
+            and needle not in concept_key.casefold()
+        ):
             continue
 
-        related = by_tag.get(normalize_tag(tag), [])
+        label, velocity, first_seen = _classify_tag(
+            row,
+            recent_days=recent_days,
+            baseline_days=baseline_days,
+            min_recent=min_recent,
+        )
+        if label is None:
+            continue
+
+        related = by_concept.get(concept_key, [])
         items.append(
             {
-                "tag": tag,
-                "velocity": round(recent_count / (baseline_count + 1), 2),
+                "tag": display,
+                "display": display,
+                "concept_key": concept_key,
+                "label": label,
+                "velocity": velocity,
                 "recent_count": recent_count,
                 "baseline_count": baseline_count,
-                "is_new": baseline_count == 0,
+                "is_new": label == "NEW",
+                "first_seen": first_seen.isoformat() if first_seen else None,
                 "article_total": len(related),
                 "articles": related[:articles_per_keyword],
             }
         )
 
-    items.sort(key=lambda item: (-item["velocity"], -item["recent_count"], item["tag"]))
+    items.sort(
+        key=lambda item: (
+            _LABEL_ORDER.get(item["label"], 99),
+            -item["recent_count"],
+            -item["velocity"],
+            item["tag"],
+        )
+    )
     return {
         "items": items[:limit],
         "total": len(items),

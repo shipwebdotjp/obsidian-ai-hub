@@ -4,10 +4,14 @@ Both datasets live in the external news database owned by ai-news-brief-ja.
 The repository only reads; the connection is forced into a read-only session.
 """
 
+import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
 from obsidian_ai_hub.utils import readonly_pg
+
+
+logger = logging.getLogger(__name__)
 
 
 OSS_ARTICLES_SQL = """
@@ -28,20 +32,67 @@ WHERE a.category = 'opensource'
 ORDER BY a.importance_score DESC NULLS LAST, a.id ASC
 """
 
-# Mirrors ai-news-brief-ja's list_articles.py --trending-tags window:
-# recent = the last %s days including today, baseline = the previous %s days.
-TAG_COUNTS_SQL = """
+# Concept-aware tag counts.  tag_daily_stats is keyed by normalized surface
+# keys; tag_aliases maps them to concepts and tag_concepts carries the display
+# spelling.  This mirrors ai-news-brief-ja's tag_stats.py.
+TAG_COUNTS_CONCEPT_SQL = """
 SELECT
-    tag,
-    COALESCE(SUM(count) FILTER (
-        WHERE stat_date >= CURRENT_DATE - make_interval(days => %s)
+    COALESCE(a.concept_key, s.tag) AS concept_key,
+    COALESCE(c.display_label, a.concept_key, s.tag) AS display_label,
+    COALESCE(c.display_label, a.concept_key, s.tag) AS tag,
+    MIN(s.stat_date) AS first_seen,
+    COALESCE(SUM(s.count) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
     ), 0)::int AS recent_count,
-    COALESCE(SUM(count) FILTER (
-        WHERE stat_date >= CURRENT_DATE - make_interval(days => %s)
-          AND stat_date <  CURRENT_DATE - make_interval(days => %s)
-    ), 0)::int AS baseline_count
-FROM tag_daily_stats
-GROUP BY tag
+    COALESCE(SUM(s.count) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
+          AND s.stat_date <  CURRENT_DATE - make_interval(days => %s)
+    ), 0)::int AS baseline_count,
+    COUNT(DISTINCT s.stat_date) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
+    )::int AS active_days_recent,
+    COUNT(DISTINCT date_trunc('week', s.stat_date)) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
+    )::int AS active_weeks_stability
+FROM tag_daily_stats AS s
+LEFT JOIN tag_aliases AS a
+  ON a.surface_key = s.tag AND a.enabled
+LEFT JOIN tag_concepts AS c
+  ON c.concept_key = COALESCE(a.concept_key, s.tag)
+ AND c.merged_into IS NULL
+GROUP BY 1, 2, 3
+"""
+
+# Fallback for a database where the concept tables or reader grants have not
+# been rolled out yet.  The columns intentionally match the concept query so
+# the service layer can use one classifier.
+TAG_COUNTS_LEGACY_SQL = """
+SELECT
+    s.tag AS concept_key,
+    s.tag AS display_label,
+    s.tag AS tag,
+    MIN(s.stat_date) AS first_seen,
+    COALESCE(SUM(s.count) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
+    ), 0)::int AS recent_count,
+    COALESCE(SUM(s.count) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
+          AND s.stat_date <  CURRENT_DATE - make_interval(days => %s)
+    ), 0)::int AS baseline_count,
+    COUNT(DISTINCT s.stat_date) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
+    )::int AS active_days_recent,
+    COUNT(DISTINCT date_trunc('week', s.stat_date)) FILTER (
+        WHERE s.stat_date >= CURRENT_DATE - make_interval(days => %s)
+    )::int AS active_weeks_stability
+FROM tag_daily_stats AS s
+GROUP BY s.tag
+"""
+
+TAG_ALIASES_SQL = """
+SELECT surface_key, concept_key
+FROM tag_aliases
+WHERE enabled
 """
 
 RELATED_ARTICLES_SQL = """
@@ -76,14 +127,36 @@ class TrendReader(Protocol):
         ...
 
     def fetch_tag_counts(
-        self, recent_days: int, baseline_days: int
+        self,
+        recent_days: int,
+        baseline_days: int,
+        stability_days: int = 28,
     ) -> list[dict[str, Any]]:
-        """Return per-tag counts for the recent and baseline windows."""
+        """Return per-concept counts for the recent and baseline windows."""
+        ...
+
+    def fetch_tag_aliases(self) -> list[dict[str, Any]]:
+        """Return surface_key -> concept_key mappings."""
         ...
 
     def fetch_articles(self) -> list[dict[str, Any]]:
         """Return retained news rows (opensource excluded) with source names."""
         ...
+
+
+def _is_missing_schema_error(exc: BaseException) -> bool:
+    """True when the concept tables/columns/grants are not deployed yet."""
+    psycopg = getattr(readonly_pg, "psycopg", None)
+    if psycopg is None:
+        return False
+    return isinstance(
+        exc,
+        (
+            psycopg.errors.UndefinedTable,
+            psycopg.errors.UndefinedColumn,
+            psycopg.errors.InsufficientPrivilege,
+        ),
+    )
 
 
 class TrendRepository:
@@ -105,7 +178,13 @@ class TrendRepository:
 
         return (app_config.POSTGRES_DB_URL or "").strip()
 
-    def _fetch(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    def _fetch(
+        self,
+        sql: str,
+        params: tuple[Any, ...] = (),
+        *,
+        wrap_errors: bool = True,
+    ) -> list[dict[str, Any]]:
         dsn = self.dsn
         if not dsn:
             raise TrendDataSourceError("POSTGRES_DB_URL is not configured")
@@ -116,6 +195,8 @@ class TrendRepository:
                     cur.execute(sql, params)
                     rows = cur.fetchall()
         except readonly_pg.DB_ERRORS as exc:
+            if not wrap_errors:
+                raise
             raise TrendDataSourceError(
                 "trends data source connection or read failed"
             ) from exc
@@ -126,14 +207,47 @@ class TrendRepository:
         return self._fetch(OSS_ARTICLES_SQL)
 
     def fetch_tag_counts(
-        self, recent_days: int, baseline_days: int
+        self,
+        recent_days: int,
+        baseline_days: int,
+        stability_days: int = 28,
     ) -> list[dict[str, Any]]:
         recent_offset = max(0, recent_days - 1)
         baseline_offset = recent_offset + max(0, baseline_days)
-        return self._fetch(
-            TAG_COUNTS_SQL,
-            (recent_offset, baseline_offset, recent_offset),
+        stability_offset = max(0, stability_days - 1)
+        params = (
+            recent_offset,
+            baseline_offset,
+            recent_offset,
+            recent_offset,
+            stability_offset,
         )
+        try:
+            return self._fetch(
+                TAG_COUNTS_CONCEPT_SQL,
+                params,
+                wrap_errors=False,
+            )
+        except readonly_pg.DB_ERRORS as exc:
+            if not _is_missing_schema_error(exc):
+                raise TrendDataSourceError(
+                    "trends data source connection or read failed"
+                ) from exc
+            logger.info(
+                "tag concept tables are unavailable; using legacy tag counts"
+            )
+            return self._fetch(TAG_COUNTS_LEGACY_SQL, params)
+
+    def fetch_tag_aliases(self) -> list[dict[str, Any]]:
+        try:
+            return self._fetch(TAG_ALIASES_SQL, wrap_errors=False)
+        except readonly_pg.DB_ERRORS as exc:
+            if not _is_missing_schema_error(exc):
+                raise TrendDataSourceError(
+                    "trends data source connection or read failed"
+                ) from exc
+            logger.info("tag_aliases is unavailable; article matching uses raw keys")
+            return []
 
     def fetch_articles(self) -> list[dict[str, Any]]:
         return self._fetch(RELATED_ARTICLES_SQL)
