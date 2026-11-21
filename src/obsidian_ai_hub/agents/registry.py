@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import sys
+import uuid
 from collections.abc import Sequence
 from datetime import date, datetime, time
 from pathlib import Path
@@ -49,6 +50,7 @@ from obsidian_ai_hub.planner.apple import (
     fetch_incomplete_reminders,
 )
 from obsidian_ai_hub.reminders.hitl import register_reminder_approval
+from obsidian_ai_hub.utils import execution_logger
 from obsidian_ai_hub.web.services.vault import get_vault_file, write_vault_file
 
 logger = logging.getLogger(__name__)
@@ -1136,6 +1138,18 @@ def vault_write_file(
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
 
+def _image_log_summary(refs: List[Dict[str, Any]]) -> str:
+    media_ids = [
+        str(ref["media_id"])
+        for ref in refs
+        if isinstance(ref, dict) and ref.get("media_id")
+    ]
+    return json.dumps(
+        {"media_ids": media_ids, "count": len(media_ids)},
+        ensure_ascii=False,
+    )
+
+
 def _make_image_generate_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> BaseTool:
     """Build the ``image_generate`` tool bound to the trusted run context.
 
@@ -1168,6 +1182,7 @@ def _make_image_generate_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> B
         # Kept outside the try so a mid-loop save failure can still return the
         # references already persisted (the provider call is already paid for).
         refs: List[Dict[str, Any]] = []
+        log_run_id: Optional[str] = None
         try:
             max_count = int(
                 getattr(app_config, "IMAGE_GENERATION_MAX_COUNT", 4) or 4
@@ -1179,6 +1194,25 @@ def _make_image_generate_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> B
                 or "gpt-image-2.5-sunburst"
             )
             quality = _locked_quality(ctx, quality)
+            log_run_id = f"img_{uuid.uuid4().hex}"
+            execution_logger.start_command_run(
+                log_run_id,
+                "image.generate",
+                {
+                    "operation": "generate",
+                    "prompt": prompt.strip(),
+                    "model": model,
+                    "size": size,
+                    "quality": quality,
+                    "output_format": output_format,
+                    "count": count,
+                    "background": background,
+                    "session_id": _ctx_str(ctx, "session_id"),
+                    "run_id": _ctx_str(ctx, "run_id"),
+                    "task_id": _ctx_str(ctx, "task_id"),
+                    "workflow_run_id": _ctx_str(ctx, "workflow_run_id"),
+                },
+            )
             images = generation.generate_images(
                 prompt,
                 model=model,
@@ -1209,6 +1243,10 @@ def _make_image_generate_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> B
                         workflow_run_id=_ctx_str(ctx, "workflow_run_id"),
                     )
                 )
+            execution_logger.succeed_command_run(
+                log_run_id,
+                _image_log_summary(refs),
+            )
             return json.dumps(
                 {
                     "summary": f"画像を{len(refs)}件生成し保存しました。",
@@ -1227,6 +1265,12 @@ def _make_image_generate_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> B
             *EXPECTED_TOOL_EXCEPTIONS,
         ) as exc:
             logger.warning("image_generate failed: %s", exc)
+            if log_run_id:
+                execution_logger.fail_command_run(
+                    log_run_id,
+                    exc,
+                    summary=_image_log_summary(refs),
+                )
             payload: Dict[str, Any] = {"error": str(exc)}
             if refs:
                 payload["images"] = refs
@@ -1235,6 +1279,12 @@ def _make_image_generate_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> B
             # Unexpected DB/IO failures stay in the server log; the caller gets
             # a sanitized message rather than internals (mirrors people_search).
             logger.exception("image_generate failed")
+            if log_run_id:
+                execution_logger.fail_command_run(
+                    log_run_id,
+                    exc,
+                    summary=_image_log_summary(refs),
+                )
             payload = {"error": _sanitize_unexpected_error(exc)}
             if refs:
                 payload["images"] = refs
@@ -1302,6 +1352,7 @@ def _make_image_edit_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> BaseT
         from obsidian_ai_hub.utils import config as app_config
 
         refs: List[Dict[str, Any]] = []
+        log_run_id: Optional[str] = None
         try:
             max_count = int(
                 getattr(app_config, "IMAGE_GENERATION_MAX_COUNT", 4) or 4
@@ -1316,6 +1367,14 @@ def _make_image_edit_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> BaseT
             run_id = _ctx_str(ctx, "run_id")
             task_id = _ctx_str(ctx, "task_id")
             prompt_text = prompt.strip()
+            source_kind = (
+                "attachment"
+                if use_current_attachment
+                else "path"
+                if source_path
+                else "media"
+            )
+            mask_id_for_log: Optional[str] = None
 
             if use_current_attachment:
                 user_message_id = _ctx_str(ctx, "user_message_id")
@@ -1354,9 +1413,11 @@ def _make_image_edit_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> BaseT
                 mask = ingest.ingest_path(
                     mask_path, session_id=session_id, run_id=run_id, task_id=task_id
                 )
+                mask_id_for_log = mask["media_id"]
                 mask_bytes, mask_mime = ingest.read_media_bytes(mask["media_id"])
             elif mask_media_id:
                 mask = ingest.ingest_media_id(mask_media_id)
+                mask_id_for_log = mask["media_id"]
                 mask_bytes, mask_mime = ingest.read_media_bytes(mask["media_id"])
 
             if mask_bytes is not None:
@@ -1371,6 +1432,29 @@ def _make_image_edit_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> BaseT
                     )
 
             quality = _locked_quality(ctx, quality)
+            log_run_id = f"img_{uuid.uuid4().hex}"
+            execution_logger.start_command_run(
+                log_run_id,
+                "image.edit",
+                {
+                    "operation": "edit",
+                    "prompt": prompt_text,
+                    "model": model,
+                    "size": size,
+                    "quality": quality,
+                    "output_format": output_format,
+                    "count": count,
+                    "background": background,
+                    "input_fidelity": input_fidelity,
+                    "source_kind": source_kind,
+                    "source_media_id": source["media_id"],
+                    "mask_media_id": mask_id_for_log,
+                    "session_id": session_id,
+                    "run_id": run_id,
+                    "task_id": task_id,
+                    "workflow_run_id": _ctx_str(ctx, "workflow_run_id"),
+                },
+            )
             images = generation.edit_images(
                 prompt_text,
                 source_bytes,
@@ -1405,6 +1489,10 @@ def _make_image_edit_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> BaseT
                         workflow_run_id=_ctx_str(ctx, "workflow_run_id"),
                     )
                 )
+            execution_logger.succeed_command_run(
+                log_run_id,
+                _image_log_summary(refs),
+            )
             return json.dumps(
                 {
                     "summary": f"画像を{len(refs)}件編集し保存しました。",
@@ -1423,12 +1511,24 @@ def _make_image_edit_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> BaseT
             *EXPECTED_TOOL_EXCEPTIONS,
         ) as exc:
             logger.warning("image_edit failed: %s", exc)
+            if log_run_id:
+                execution_logger.fail_command_run(
+                    log_run_id,
+                    exc,
+                    summary=_image_log_summary(refs),
+                )
             payload: Dict[str, Any] = {"error": str(exc)}
             if refs:
                 payload["images"] = refs
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
             logger.exception("image_edit failed")
+            if log_run_id:
+                execution_logger.fail_command_run(
+                    log_run_id,
+                    exc,
+                    summary=_image_log_summary(refs),
+                )
             payload = {"error": _sanitize_unexpected_error(exc)}
             if refs:
                 payload["images"] = refs
