@@ -91,7 +91,7 @@ API はすべて `/api/v1/...` 配下にあり、Bearer トークンが必要で
 | ヘルスケア | `/healthcare` | Apple Health データの可視化 |
 | 定期記録 | `/recurring-events` | 定期記録シリーズの作成・確認 |
 | 人物管理 | `/people` | 人物候補の解決・重複統合 |
-| 関係エクスプローラー | `/people/relations` | 人物間の関係を横断表示・1 hopグラフ |
+| 関係エクスプローラー | `/people/relations` | 人物間の関係を横断表示・1 hopグラフ・全体図 |
 | プロジェクト管理 | `/projects` | プロジェクトの追跡 |
 | 長期目標コーチ | `/coach` | 長期目標・焦点・週次 Reflection の管理 |
 | ジョブ管理 | `/jobs` | 定期・ワンショットジョブの管理 |

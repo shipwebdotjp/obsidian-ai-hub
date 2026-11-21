@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Person } from "../../api/types";
 import { ROUTES } from "../../constants/routes";
@@ -8,6 +8,7 @@ import { usePagination } from "../../hooks/usePagination";
 import { getApiErrorMessage } from "../../utils/error";
 import PersonCombobox from "./PersonCombobox";
 import RelationGraph from "./RelationGraph";
+import RelationsNetworkGraph from "./RelationsNetworkGraph";
 import RelationEvidenceSection from "./RelationEvidenceSection";
 import { formatPeriodDate } from "./PersonRelationsSection";
 import { getRelationDirection } from "./relationDirection";
@@ -19,7 +20,10 @@ import {
   RelationStatus,
 } from "./types";
 
-type Tab = "list" | "graph";
+type Tab = "list" | "graph" | "network";
+
+const NETWORK_PAGE_SIZE = 100;
+const NETWORK_MAX_RELATIONS = 500;
 
 const STATUS_OPTIONS: { value: RelationStatus; label: string }[] = [
   { value: "active", label: "継続中" },
@@ -145,7 +149,10 @@ function RelationDetailModal({
 
 export default function RelationsExplorerPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab: Tab = searchParams.get("tab") === "graph" ? "graph" : "list";
+  const pageRef = useRef<HTMLDivElement>(null);
+  const tabParam = searchParams.get("tab");
+  const tab: Tab =
+    tabParam === "graph" || tabParam === "network" ? tabParam : "list";
   const centerParam = searchParams.get("person");
 
   const [people, setPeople] = useState<Person[]>([]);
@@ -170,10 +177,30 @@ export default function RelationsExplorerPage() {
   const [graphLoading, setGraphLoading] = useState(false);
   const [graphError, setGraphError] = useState<string | null>(null);
 
+  const [networkItems, setNetworkItems] = useState<PersonRelationSummary[]>([]);
+  const [networkTotal, setNetworkTotal] = useState(0);
+  const [networkLoading, setNetworkLoading] = useState(false);
+  const [networkError, setNetworkError] = useState<string | null>(null);
+
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detail, setDetail] = useState<PersonRelation | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  // `q` (name search) and `person_id` are intentionally excluded from the
+  // whole-network fetch: applying them would show a partial graph that looks
+  // like the complete network. The list and 1 hop views add them explicitly.
+  const buildSharedFilters = () => ({
+    relation_type_id: relationTypeId || undefined,
+    status: status === "all" ? undefined : status,
+    from: fromDate || undefined,
+    to: toDate || undefined,
+    include_inactive_types: includeInactiveTypes || undefined,
+  });
+
+  useEffect(() => {
+    if (pageRef.current) pageRef.current.scrollTop = 0;
+  }, [tab]);
 
   const effectiveCenterId = centerParam ?? principalId ?? "";
   const filtersKey = [
@@ -220,12 +247,8 @@ export default function RelationsExplorerPage() {
     setListError(null);
     peopleApi
       .fetchPersonRelationList({
+        ...buildSharedFilters(),
         q: debouncedQ || undefined,
-        relation_type_id: relationTypeId || undefined,
-        status: status === "all" ? undefined : status,
-        from: fromDate || undefined,
-        to: toDate || undefined,
-        include_inactive_types: includeInactiveTypes || undefined,
         limit: pagination.limit,
         offset: pagination.offset,
       })
@@ -264,12 +287,8 @@ export default function RelationsExplorerPage() {
     setGraphError(null);
     peopleApi
       .fetchPersonRelationList({
+        ...buildSharedFilters(),
         person_id: effectiveCenterId,
-        relation_type_id: relationTypeId || undefined,
-        status: status === "all" ? undefined : status,
-        from: fromDate || undefined,
-        to: toDate || undefined,
-        include_inactive_types: includeInactiveTypes || undefined,
         // Backend max. The UI shows a truncation notice when total exceeds it.
         limit: 100,
         offset: 0,
@@ -292,6 +311,73 @@ export default function RelationsExplorerPage() {
   }, [
     tab,
     effectiveCenterId,
+    relationTypeId,
+    status,
+    fromDate,
+    toDate,
+    includeInactiveTypes,
+  ]);
+
+  useEffect(() => {
+    if (tab !== "network") return;
+    let cancelled = false;
+    setNetworkLoading(true);
+    setNetworkError(null);
+
+    (async () => {
+      try {
+        const filters = buildSharedFilters();
+        const first = await peopleApi.fetchPersonRelationList({
+          ...filters,
+          limit: NETWORK_PAGE_SIZE,
+          offset: 0,
+        });
+        const seen = new Set(first.items.map((item) => item.relation_id));
+        const collected = [...first.items];
+        const offsets: number[] = [];
+        for (
+          let offset =
+            first.items.length > 0 ? first.items.length : NETWORK_PAGE_SIZE;
+          offset < first.total && offset < NETWORK_MAX_RELATIONS;
+          offset += NETWORK_PAGE_SIZE
+        ) {
+          offsets.push(offset);
+        }
+
+        const pages = await Promise.all(
+          offsets.map((offset) =>
+            peopleApi.fetchPersonRelationList({
+              ...filters,
+              limit: NETWORK_PAGE_SIZE,
+              offset,
+            }),
+          ),
+        );
+        for (const page of pages) {
+          for (const item of page.items) {
+            if (seen.has(item.relation_id)) continue;
+            seen.add(item.relation_id);
+            collected.push(item);
+          }
+        }
+
+        if (cancelled) return;
+        setNetworkItems(collected.slice(0, NETWORK_MAX_RELATIONS));
+        setNetworkTotal(first.total);
+      } catch (e) {
+        if (!cancelled) {
+          setNetworkError(getApiErrorMessage(e, "全体図の取得に失敗しました"));
+        }
+      } finally {
+        if (!cancelled) setNetworkLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    tab,
     relationTypeId,
     status,
     fromDate,
@@ -368,6 +454,13 @@ export default function RelationsExplorerPage() {
     updateSearch(next);
   };
 
+  const centerPersonPath = (personId: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", "graph");
+    next.set("person", personId);
+    return `${ROUTES.RELATION_EXPLORER}?${next.toString()}`;
+  };
+
   const handleIncludeInactiveTypes = (checked: boolean) => {
     setIncludeInactiveTypes(checked);
     if (!checked) {
@@ -385,13 +478,13 @@ export default function RelationsExplorerPage() {
   };
 
   return (
-    <div className="min-h-full bg-slate-50 p-4 sm:p-6">
+    <div ref={pageRef} className="h-full overflow-y-auto bg-slate-50 p-4 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-4">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="text-lg font-bold text-slate-900">関係エクスプローラー</h1>
             <p className="mt-1 text-xs text-slate-500">
-              人物間の関係を横断して探し、1 hopのつながりを確認できます。
+              人物間の関係を横断して探し、1 hopと全体のつながりを確認できます。
             </p>
           </div>
           <Link
@@ -525,6 +618,18 @@ export default function RelationsExplorerPage() {
           >
             1 hop
           </button>
+          <button
+            type="button"
+            data-testid="relation-tab-network"
+            onClick={() => setTab("network")}
+            className={`cursor-pointer border-b-2 px-4 py-2 text-sm font-semibold ${
+              tab === "network"
+                ? "border-slate-900 text-slate-900"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            全体図
+          </button>
         </div>
 
         {tab === "list" && (
@@ -544,21 +649,38 @@ export default function RelationsExplorerPage() {
               ) : (
                 <div className="divide-y divide-slate-100">
                   {listItems.map((relation) => (
-                    <button
+                    <div
                       key={relation.relation_id}
-                      type="button"
                       data-testid="relation-row"
-                      onClick={() => openDetail(relation.relation_id)}
-                      className="block w-full cursor-pointer p-3 text-left transition hover:bg-slate-50"
+                      className="relative block w-full p-3 text-left transition hover:bg-slate-50"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        data-testid="relation-row-open"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => openDetail(relation.relation_id)}
+                        className="absolute inset-0 cursor-pointer rounded-none"
+                      />
+                      <div className="pointer-events-none relative flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-slate-900">
-                            <span>{relation.subject.display_name}</span>
+                            <Link
+                              to={centerPersonPath(relation.subject.person_id)}
+                              className="pointer-events-auto relative z-10 underline decoration-slate-300 hover:text-blue-700"
+                            >
+                              {relation.subject.display_name}
+                            </Link>
                             <span className="text-xs font-semibold text-slate-500">
                               {relation.relation_type.forward_label}
                             </span>
-                            <span>{relation.object.display_name}</span>
+                            <Link
+                              to={centerPersonPath(relation.object.person_id)}
+                              className="pointer-events-auto relative z-10 underline decoration-slate-300 hover:text-blue-700"
+                            >
+                              {relation.object.display_name}
+                            </Link>
                             {!relation.relation_type.is_active && (
                               <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
                                 無効タイプ
@@ -574,9 +696,23 @@ export default function RelationsExplorerPage() {
                             </span>
                           </div>
                         </div>
-                        <EvidenceCount count={relation.evidence_count} />
+                        <div className="flex items-center gap-2">
+                          <EvidenceCount count={relation.evidence_count} />
+                          <button
+                            type="button"
+                            data-testid="relation-detail-button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              openDetail(relation.relation_id);
+                            }}
+                            aria-label={`${relation.subject.display_name} と ${relation.object.display_name} の関係詳細を開く`}
+                            className="pointer-events-auto relative z-10 cursor-pointer rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
+                          >
+                            詳細
+                          </button>
+                        </div>
                       </div>
-                    </button>
+                    </div>
                   ))}
                 </div>
               )}
@@ -665,6 +801,38 @@ export default function RelationsExplorerPage() {
               <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
                 中心人物の情報を取得できませんでした。
               </div>
+            )}
+          </section>
+        )}
+
+        {tab === "network" && (
+          <section className="space-y-3">
+            {networkError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {networkError}
+              </div>
+            )}
+            {networkLoading ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
+                読み込み中…
+              </div>
+            ) : networkError && networkItems.length === 0 ? null : networkItems.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+                条件に一致する関係はありません。
+              </div>
+            ) : (
+              <>
+                <RelationsNetworkGraph
+                  relations={networkItems}
+                  onSelectPerson={setCenterPerson}
+                  onSelectRelation={openDetail}
+                />
+                {networkTotal > networkItems.length && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    表示上限のため {networkTotal - networkItems.length} 件の関係を取得していません。フィルターで絞り込んでください。
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}

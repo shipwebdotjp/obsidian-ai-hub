@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -118,7 +118,7 @@ describe("RelationsExplorerPage", () => {
       expect.objectContaining({ limit: 50, offset: 0 }),
     );
 
-    await user.click(rows[0]);
+    await user.click(screen.getByTestId("relation-row-open"));
     expect(peopleApi.fetchPersonRelationDetail).toHaveBeenCalledWith("rel_1");
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
@@ -149,5 +149,54 @@ describe("RelationsExplorerPage", () => {
         expect.objectContaining({ status: "active", offset: 0 }),
       );
     });
+  });
+
+  it("links each person name to the 1 hop graph without opening detail", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    const row = (await screen.findAllByTestId("relation-row"))[0];
+    const link = within(row).getByRole("link", { name: "Alice" });
+    expect(link).toHaveAttribute(
+      "href",
+      "/people/relations?tab=graph&person=p1",
+    );
+
+    await user.click(link);
+
+    await waitFor(() => {
+      expect(peopleApi.fetchPersonRelationList).toHaveBeenCalledWith(
+        expect.objectContaining({ person_id: "p1", limit: 100, offset: 0 }),
+      );
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("opens relation detail from the explicit detail button", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByTestId("relation-row");
+    await user.click(screen.getByTestId("relation-detail-button"));
+
+    expect(peopleApi.fetchPersonRelationDetail).toHaveBeenCalledWith("rel_1");
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("loads the whole-relation network with the shared filters", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByTestId("relation-row");
+    await user.click(screen.getByTestId("relation-tab-network"));
+
+    await waitFor(() => {
+      expect(peopleApi.fetchPersonRelationList).toHaveBeenCalledWith(
+        expect.objectContaining({ limit: 100, offset: 0 }),
+      );
+    });
+    expect(
+      await screen.findByTestId("relations-network-graph"),
+    ).toBeInTheDocument();
   });
 });
