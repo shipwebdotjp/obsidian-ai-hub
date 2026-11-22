@@ -51,6 +51,7 @@ python -m obsidian_ai_hub <flag> [options]
 | --- | --- | --- |
 | `--notify-today-schedule` | — | 今日の予定を LINE へ通知する。 |
 | `--generate-planner-proposals` | — | AI プランナー提案を生成して保存・通知する。0件は正常。 |
+| `--materialize-planner-recurring` | — | 終了済みの定期予定を時間ログへ自動記録する（通常は job_runner が毎分実行）。 |
 | `--planner-dry-run` | — | AI プランナー提案を検証だけ行い、候補と棄却理由を表示する（保存・通知しない）。 |
 
 ## バックアップ・同期

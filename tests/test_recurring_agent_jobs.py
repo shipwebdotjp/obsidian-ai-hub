@@ -584,3 +584,33 @@ def test_capability_schema_derives_cron_fields():
         },
     )
     assert validated["schedule"]["hour"] == "*/2"
+
+
+def test_runner_cycle_materializes_planner_recurring(isolated_jobs, monkeypatch):
+    """The materializer is part of the runner cycle, not a user job YAML."""
+    from obsidian_ai_hub.planner import time_entries as planner_time_entries
+
+    calls = []
+
+    def fake_materialize(now=None, **kwargs):
+        calls.append(now)
+        return {
+            "created": 0,
+            "processed_from": "2026-09-16",
+            "processed_to": "2026-09-17",
+            "error": None,
+        }
+
+    monkeypatch.setattr(
+        planner_time_entries, "materialize_recurring", fake_materialize
+    )
+    now = datetime(2026, 9, 17, 7, 0, 5)
+    result = job_runner.run_cycle(now=now)
+
+    assert calls == [now]
+    assert result["planner_recurring"] == {
+        "created": 0,
+        "processed_from": "2026-09-16",
+        "processed_to": "2026-09-17",
+        "error": None,
+    }

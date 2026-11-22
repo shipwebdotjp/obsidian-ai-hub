@@ -849,9 +849,77 @@ export interface PlannerRecurringItem {
   date: string;
   category: number;
   source: string;
+  rule_id: string;
+  source_ref: string;
+  auto_record?: boolean;
+  status: "planned" | "recorded" | "skipped";
   start_time: string | null;
   end_time: string | null;
   all_day: boolean;
+}
+
+export type PlannerTimeEntrySource = "manual" | "recurring" | "activity" | "plan";
+export type PlannerTimeEntryStatus = "recorded" | "skipped" | "deleted";
+
+export interface PlannerTimeEntry {
+  entry_id: string;
+  entry_date: string;
+  start_at: string;
+  end_at: string;
+  title: string;
+  category: string | null;
+  note: string | null;
+  source: PlannerTimeEntrySource;
+  source_ref: string | null;
+  status: PlannerTimeEntryStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlannerTimeEntryOverlap {
+  entry_id: string;
+  title: string;
+  start_at: string;
+  end_at: string;
+  source: string;
+  status: string;
+}
+
+export interface PlannerTimeEntryMutationResponse {
+  entry: PlannerTimeEntry;
+  overlaps: PlannerTimeEntryOverlap[];
+}
+
+export interface PlannerTimeEntryCreatePayload {
+  title: string;
+  category?: string | null;
+  start_at: string;
+  end_at: string;
+  note?: string | null;
+}
+
+export interface PlannerTimeEntryUpdatePayload {
+  title?: string;
+  category?: string | null;
+  start_at?: string;
+  end_at?: string;
+  note?: string | null;
+}
+
+export interface PlannerTimeEntrySkipPayload {
+  source: "recurring";
+  source_ref: string;
+}
+
+export interface PlannerTimeEntryRestoreResponse {
+  entry: PlannerTimeEntry | null;
+  deleted: boolean;
+}
+
+export interface PlannerDailyTotal {
+  date: string;
+  recorded_minutes: number;
+  overlap_minutes: number;
 }
 
 export interface PlannerInboxPending {
@@ -896,6 +964,8 @@ export interface PlannerTimelineResponse {
   recurring_events: PlannerRecurringItem[];
   inbox_pending: PlannerInboxPending[];
   ai_proposals: PlannerProposal[];
+  time_entries: PlannerTimeEntry[];
+  daily_totals: PlannerDailyTotal[];
 }
 
 export interface PlannerProposalListResponse {

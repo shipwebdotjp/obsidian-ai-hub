@@ -1,3 +1,4 @@
+# Keep in sync with frontend/src/constants/activityCategories.ts.
 ACTIVITY_CATEGORIES = [
     "開発",
     "調査・リサーチ",

@@ -138,14 +138,19 @@ from obsidian_ai_hub.web.services.person_relations import (
     update_relation_evidence,
 )
 from obsidian_ai_hub.web.services.planner import (
+    create_planner_time_entry,
     delete_planner_proposal,
+    delete_planner_time_entry,
     generate_planner_proposals,
     get_planner_proposal,
     get_planner_timeline,
     list_planner_proposals,
     promote_planner_proposal,
     reject_planner_proposal,
+    restore_planner_time_entry,
+    skip_planner_time_entry,
     update_planner_proposal,
+    update_planner_time_entry,
 )
 from obsidian_ai_hub.web.services.projects import (
     ProjectConflictError,

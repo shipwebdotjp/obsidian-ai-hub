@@ -1,19 +1,29 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  createPlannerTimeEntry,
   deletePlannerProposal,
+  deletePlannerTimeEntry,
   generatePlannerProposals,
   getPlannerTimeline,
   promotePlannerProposal,
   rejectPlannerProposal,
+  restorePlannerTimeEntry,
+  skipPlannerTimeEntry,
   updatePlannerProposal,
+  updatePlannerTimeEntry,
 } from "../../api/client";
 import type {
   PlannerInboxPending,
   PlannerProposal,
   PlannerProposalUpdatePayload,
+  PlannerTimeEntry,
+  PlannerTimeEntryCreatePayload,
+  PlannerTimeEntryUpdatePayload,
   PlannerTimelineResponse,
 } from "../../api/types";
 import ProposalDetailPanel from "./ProposalDetailPanel";
+import DayLogPanel from "./DayLogPanel";
+import WeekTimeGrid from "./WeekTimeGrid";
 import SplitHandle from "../../components/SplitHandle";
 import { ToastStack, useToasts } from "../../components/Toast";
 import { usePaneResize } from "../../hooks/usePaneResize";
@@ -153,21 +163,23 @@ function DayItems({
           ⏰ {r.title}
         </div>
       ))}
-      {group.recurring.map((r, i) => {
-        const timeLabel =
-          !r.all_day && r.start_time
-            ? `${timePartOf(r.start_time)}${r.end_time ? `~${timePartOf(r.end_time)}` : ""} `
-            : "";
-        return (
-          <div
-            key={`rc-${i}`}
-            className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-700"
-          >
-            🔁 {timeLabel}
-            {r.title}
-          </div>
-        );
-      })}
+      {group.recurring
+        .filter((r) => r.status !== "skipped")
+        .map((r, i) => {
+          const timeLabel =
+            !r.all_day && r.start_time
+              ? `${timePartOf(r.start_time)}${r.end_time ? `~${timePartOf(r.end_time)}` : ""} `
+              : "";
+          return (
+            <div
+              key={`rc-${i}`}
+              className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-700"
+            >
+              🔁 {timeLabel}
+              {r.title}
+            </div>
+          );
+        })}
       {group.inbox.map((i) => (
         <div
           key={`in-${i.run_id}`}
@@ -195,6 +207,41 @@ function DayItems({
   );
 }
 
+function UnscheduledProposals({
+  proposals,
+  selectedId,
+  onSelect,
+}: {
+  proposals: PlannerProposal[];
+  selectedId: string | null;
+  onSelect: (proposalId: string) => void;
+}) {
+  if (proposals.length === 0) return null;
+  return (
+    <div className="shrink-0 rounded border border-slate-200 bg-white p-2">
+      <div className="mb-1 text-xs font-semibold text-slate-500">
+        日付未定のAI提案
+      </div>
+      <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+        {proposals.map((proposal) => (
+          <button
+            type="button"
+            key={proposal.proposal_id}
+            onClick={() => onSelect(proposal.proposal_id)}
+            className={`cursor-pointer rounded px-2 py-0.5 text-xs ${
+              selectedId === proposal.proposal_id
+                ? "bg-purple-700 text-white"
+                : "bg-purple-100 text-purple-900 hover:bg-purple-200"
+            }`}
+          >
+            ✨ {proposal.title}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function PlannerPage() {
   const [view, setView] = useState<ViewMode>("month");
   const [anchor, setAnchor] = useState(() => startOfMonth(new Date()));
@@ -202,9 +249,16 @@ export default function PlannerPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [createRequest, setCreateRequest] = useState<{
+    date: string;
+    minutes: number;
+    key: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const { toasts, notify } = useToasts();
+  const { toasts, notify, dismiss } = useToasts();
 
   const isMonthView = view === "month";
 
@@ -245,20 +299,34 @@ export default function PlannerPage() {
     };
   }, [rangeStart, rangeEnd, refreshKey]);
 
+  const closePanels = () => {
+    setSelectedId(null);
+    setSelectedDay(null);
+    setSelectedEntryId(null);
+    setCreateRequest(null);
+  };
+
   const handleViewChange = (next: ViewMode) => {
     if (next === view) return;
+    closePanels();
     setView(next);
     setAnchor(
       next === "month" ? startOfMonth(new Date()) : startOfWeek(new Date()),
     );
   };
 
-  const handlePrev = () =>
+  const handlePrev = () => {
+    closePanels();
     setAnchor(isMonthView ? addMonths(anchor, -1) : addDays(anchor, -7));
-  const handleNext = () =>
+  };
+  const handleNext = () => {
+    closePanels();
     setAnchor(isMonthView ? addMonths(anchor, 1) : addDays(anchor, 7));
-  const handleToday = () =>
+  };
+  const handleToday = () => {
+    closePanels();
     setAnchor(isMonthView ? startOfMonth(new Date()) : startOfWeek(new Date()));
+  };
 
   const selectedProposal = useMemo(
     () => timeline?.ai_proposals.find((p) => p.proposal_id === selectedId) ?? null,
@@ -269,6 +337,52 @@ export default function PlannerPage() {
     timeline?.ai_proposals.filter(
       (p) => !datePartOf(p.kind === "calendar" ? p.start_time : p.due_date),
     ) ?? [];
+
+  const selectedDayEntries = useMemo(() => {
+    if (!timeline || !selectedDay) return [];
+    return (timeline.time_entries ?? []).filter(
+      (entry) => entry.entry_date === selectedDay,
+    );
+  }, [timeline, selectedDay]);
+
+  const selectedDayTotal = useMemo(() => {
+    if (!timeline || !selectedDay) return null;
+    return (
+      (timeline.daily_totals ?? []).find((total) => total.date === selectedDay) ?? null
+    );
+  }, [timeline, selectedDay]);
+
+  const handleSelectProposal = (proposalId: string) => {
+    setSelectedId(proposalId);
+    setSelectedDay(null);
+    setSelectedEntryId(null);
+    setCreateRequest(null);
+  };
+
+  const handleSelectDay = (date: string) => {
+    setSelectedId(null);
+    setSelectedDay(date);
+    setSelectedEntryId(null);
+    setCreateRequest(null);
+  };
+
+  const handleSelectEntry = (entryId: string, date: string) => {
+    setSelectedId(null);
+    setSelectedDay(date);
+    setSelectedEntryId(entryId);
+    setCreateRequest(null);
+  };
+
+  const handleCreateAt = (date: string, minutes: number) => {
+    setSelectedId(null);
+    setSelectedDay(date);
+    setSelectedEntryId(null);
+    setCreateRequest((previous) => ({
+      date,
+      minutes,
+      key: (previous?.key ?? 0) + 1,
+    }));
+  };
 
   const handleSave = async (payload: PlannerProposalUpdatePayload) => {
     if (!selectedProposal) return;
@@ -314,7 +428,7 @@ export default function PlannerPage() {
     }
   };
 
-  const handleDelete = async () => {
+  const handleDeleteProposal = async () => {
     if (!selectedProposal) return;
     setBusy(true);
     try {
@@ -322,6 +436,141 @@ export default function PlannerPage() {
       notify("完全に削除しました");
       setSelectedId(null);
       setRefreshKey((v) => v + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateEntry = async (payload: PlannerTimeEntryCreatePayload) => {
+    setBusy(true);
+    try {
+      const response = await createPlannerTimeEntry(payload);
+      if (response.overlaps.length > 0) {
+        notify(
+          `重複する記録があります: ${response.overlaps
+            .map((overlap) => overlap.title)
+            .join("、")}`,
+        );
+      } else {
+        notify("記録しました");
+      }
+      setSelectedEntryId(response.entry.entry_id);
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateEntry = async (
+    entryId: string,
+    payload: PlannerTimeEntryUpdatePayload,
+  ) => {
+    setBusy(true);
+    try {
+      const response = await updatePlannerTimeEntry(entryId, payload);
+      if (response.overlaps.length > 0) {
+        notify(
+          `保存しました（重複: ${response.overlaps
+            .map((overlap) => overlap.title)
+            .join("、")}）`,
+        );
+      } else {
+        notify("保存しました");
+      }
+      setSelectedEntryId(entryId);
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteEntry = async (entry: PlannerTimeEntry) => {
+    setBusy(true);
+    try {
+      await deletePlannerTimeEntry(entry.entry_id);
+      if (selectedEntryId === entry.entry_id) {
+        setSelectedEntryId(null);
+      }
+      notify("削除しました", "info", {
+        label: "元に戻す",
+        onClick: async () => {
+          try {
+            await restorePlannerTimeEntry(entry.entry_id);
+            notify("元に戻しました");
+            setRefreshKey((value) => value + 1);
+          } catch (e) {
+            notify(errorMessage(e), "error");
+          }
+        },
+      });
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const undoSkip = async (entryId: string) => {
+    try {
+      await restorePlannerTimeEntry(entryId);
+      notify("元に戻しました");
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    }
+  };
+
+  const handleSkipEntry = async (entry: PlannerTimeEntry) => {
+    if (!entry.source_ref) {
+      notify("この記録は非表示にできません", "error");
+      return;
+    }
+    if (entry.source !== "recurring") {
+      notify("この記録は非表示にできません", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const skipped = await skipPlannerTimeEntry({
+        source: "recurring",
+        source_ref: entry.source_ref,
+      });
+      if (selectedEntryId === entry.entry_id) {
+        setSelectedEntryId(null);
+      }
+      notify("やらなかったにしました", "info", {
+        label: "元に戻す",
+        onClick: () => undoSkip(skipped.entry_id),
+      });
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSkipRecurring = async (sourceRef: string) => {
+    setBusy(true);
+    try {
+      const skipped = await skipPlannerTimeEntry({
+        source: "recurring",
+        source_ref: sourceRef,
+      });
+      notify("やらなかったにしました", "info", {
+        label: "元に戻す",
+        onClick: () => undoSkip(skipped.entry_id),
+      });
+      setRefreshKey((value) => value + 1);
     } catch (e) {
       notify(errorMessage(e), "error");
     } finally {
@@ -457,14 +706,18 @@ export default function PlannerPage() {
         style={containerStyle}
         className="flex min-h-0 flex-1 overflow-hidden"
       >
-        <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+        <div
+          className={`min-h-0 min-w-0 flex-1 ${
+            isMonthView ? "overflow-auto" : "overflow-hidden"
+          }`}
+        >
           {loading && timeline === null ? (
             <div className="flex h-full items-center justify-center text-sm text-slate-500">
               読み込み中…
             </div>
           ) : timeline ? (
-            <div className="min-w-[720px] p-3">
-              {isMonthView ? (
+            isMonthView ? (
+              <div className="min-w-[720px] p-3">
                 <div className="flex flex-col gap-2">
                   <div className="grid grid-cols-7 gap-2">
                     {WEEKDAYS.map((w) => (
@@ -505,7 +758,7 @@ export default function PlannerPage() {
                               <DayItems
                                 group={group}
                                 selectedId={selectedId}
-                                onSelect={setSelectedId}
+                                onSelect={handleSelectProposal}
                               />
                             </div>
                           </div>
@@ -514,98 +767,89 @@ export default function PlannerPage() {
                     </div>
                   ))}
                 </div>
-              ) : (
-                <div className="grid grid-cols-7 gap-2">
-                  {gridDays.map((day, idx) => {
-                    const key = toISODate(day);
-                    const group = groupByDay(timeline, key);
-                    const today = isToday(day);
-                    return (
-                      <div
-                        key={key}
-                        className={`flex min-h-[420px] flex-col rounded border bg-white ${
-                          today ? "border-blue-400" : "border-slate-200"
-                        }`}
-                      >
-                        <div
-                          className={`border-b border-slate-100 p-2 text-center text-xs font-semibold ${
-                            today ? "bg-blue-50 text-blue-700" : "text-slate-600"
-                          }`}
-                        >
-                          <div>{WEEKDAYS[idx]}</div>
-                          <div>{day.getDate()}</div>
-                        </div>
-                        <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-1.5">
-                          <DayItems
-                            group={group}
-                            selectedId={selectedId}
-                            onSelect={setSelectedId}
-                          />
-                          {group.appleEvents.length === 0 &&
-                            group.appleReminders.length === 0 &&
-                            group.recurring.length === 0 &&
-                            group.inbox.length === 0 &&
-                            group.proposals.length === 0 && (
-                              <div className="text-center text-xs text-slate-300">
-                                -
-                              </div>
-                            )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="mt-2">
+                  <UnscheduledProposals
+                    proposals={unscheduledProposals}
+                    selectedId={selectedId}
+                    onSelect={handleSelectProposal}
+                  />
                 </div>
-              )}
-
-              {unscheduledProposals.length > 0 && (
-                <div className="mt-2 rounded border border-slate-200 bg-white p-2">
-                  <div className="mb-1 text-xs font-semibold text-slate-500">
-                    日付未定のAI提案
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {unscheduledProposals.map((p) => (
-                      <button
-                        type="button"
-                        key={p.proposal_id}
-                        onClick={() => setSelectedId(p.proposal_id)}
-                        className={`cursor-pointer rounded px-2 py-0.5 text-xs ${
-                          selectedId === p.proposal_id
-                            ? "bg-purple-700 text-white"
-                            : "bg-purple-100 text-purple-900 hover:bg-purple-200"
-                        }`}
-                      >
-                        ✨ {p.title}
-                      </button>
-                    ))}
-                  </div>
+              </div>
+            ) : (
+              <div className="flex h-full min-h-0 flex-col gap-2 p-3">
+                <div className="min-h-0 flex-1 overflow-hidden rounded border border-slate-200 bg-white">
+                  <WeekTimeGrid
+                    timeline={timeline}
+                    weekStart={anchor}
+                    selectedDay={selectedDay}
+                    selectedEntryId={selectedEntryId}
+                    onSelectDay={handleSelectDay}
+                    onSelectEntry={handleSelectEntry}
+                    onSelectProposal={handleSelectProposal}
+                    onCreateAt={handleCreateAt}
+                    onSkipRecurring={(sourceRef) =>
+                      void handleSkipRecurring(sourceRef)
+                    }
+                  />
                 </div>
-              )}
-            </div>
+                <UnscheduledProposals
+                  proposals={unscheduledProposals}
+                  selectedId={selectedId}
+                  onSelect={handleSelectProposal}
+                />
+              </div>
+            )
           ) : null}
         </div>
 
-        {selectedProposal && (
+        {(selectedProposal || selectedDay) && (
           <>
             <SplitHandle handleProps={handleProps} isDragging={isDragging} />
             <div
               ref={paneRef}
               className="hidden w-[var(--pane-size)] min-w-0 shrink-0 lg:block"
             >
-              <ProposalDetailPanel
-                proposal={selectedProposal}
-                busy={busy}
-                onSave={handleSave}
-                onPromote={handlePromote}
-                onReject={handleReject}
-                onDelete={handleDelete}
-                onClose={() => setSelectedId(null)}
-              />
+              {selectedProposal ? (
+                <ProposalDetailPanel
+                  proposal={selectedProposal}
+                  busy={busy}
+                  onSave={handleSave}
+                  onPromote={handlePromote}
+                  onReject={handleReject}
+                  onDelete={handleDeleteProposal}
+                  onClose={() => setSelectedId(null)}
+                />
+              ) : selectedDay ? (
+                <DayLogPanel
+                  date={selectedDay}
+                  entries={selectedDayEntries}
+                  total={selectedDayTotal}
+                  busy={busy}
+                  initialCreateMinutes={
+                    createRequest?.date === selectedDay
+                      ? createRequest.minutes
+                      : null
+                  }
+                  createRequestKey={createRequest?.key ?? 0}
+                  selectedEntryId={selectedEntryId}
+                  onCreate={handleCreateEntry}
+                  onUpdate={handleUpdateEntry}
+                  onDelete={handleDeleteEntry}
+                  onSkip={handleSkipEntry}
+                  onSelectEntry={(entryId) => setSelectedEntryId(entryId)}
+                  onClose={() => {
+                    setSelectedDay(null);
+                    setSelectedEntryId(null);
+                    setCreateRequest(null);
+                  }}
+                />
+              ) : null}
             </div>
           </>
         )}
       </div>
 
-      <ToastStack toasts={toasts} />
+      <ToastStack toasts={toasts} onDismiss={dismiss} />
     </div>
   );
 }

@@ -99,18 +99,19 @@ def test_expand_recurring_date_rule_last_day(monkeypatch):
     monkeypatch.setattr(app_config, "REGULARLY_DATE_EVENTS", [[[0], 0, "来月のノート作成", 1]])
 
     items = recurring.expand_recurring(date(2026, 1, 1), date(2026, 1, 31))
-    assert items == [
-        {
-            "title": "来月のノート作成",
-            "date": date(2026, 1, 31),
-            "category": 1,
-            "kind": "task",
-            "source": "recurring",
-            "start_time": None,
-            "end_time": None,
-            "all_day": True,
-        }
-    ]
+    assert len(items) == 1
+    item = items[0]
+    assert item["title"] == "来月のノート作成"
+    assert item["date"] == date(2026, 1, 31)
+    assert item["category"] == 1
+    assert item["kind"] == "task"
+    assert item["source"] == "recurring"
+    assert item["start_time"] is None
+    assert item["end_time"] is None
+    assert item["all_day"] is True
+    assert item["rule_id"].startswith("auto_")
+    assert item["source_ref"] == f"{item['rule_id']}:2026-01-31"
+    assert item["auto_record"] is True
 
 
 def test_expand_recurring_category_mapping(monkeypatch):

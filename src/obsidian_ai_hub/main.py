@@ -155,6 +155,11 @@ def main():
         help="AIプランナー提案を生成して planner_proposals に保存",
     )
     parser.add_argument(
+        "--materialize-planner-recurring",
+        action="store_true",
+        help="終了済みの定期予定を時間ログへ自動記録（通常は job_runner が実行）",
+    )
+    parser.add_argument(
         "--planner-dry-run",
         action="store_true",
         help="AIプランナー提案を生成して検証結果だけ表示（保存・通知しない）",
@@ -589,6 +594,7 @@ def main():
             args.suggest_research_theme,
             args.generate_planner_proposals,
             getattr(args, "planner_dry_run", False),
+            getattr(args, "materialize_planner_recurring", False),
             args.screenshot,
             args.scan_line_inbox,
             args.log_activity,
@@ -644,6 +650,7 @@ def main():
             args.suggest_research_theme,
             args.generate_planner_proposals,
             getattr(args, "planner_dry_run", False),
+            getattr(args, "materialize_planner_recurring", False),
             args.screenshot,
             args.scan_line_inbox,
             args.log_activity,
@@ -695,6 +702,7 @@ def main():
             args.suggest_research_theme,
             args.generate_planner_proposals,
             getattr(args, "planner_dry_run", False),
+            getattr(args, "materialize_planner_recurring", False),
             args.screenshot,
             args.scan_line_inbox,
             args.log_activity,
@@ -936,6 +944,20 @@ def main():
         from obsidian_ai_hub.planner.suggest import main as planner_suggest_main
 
         run_and_log(planner_suggest_main, "generate_planner_proposals", {})
+        ran = True
+    if getattr(args, "materialize_planner_recurring", False):
+        from obsidian_ai_hub.planner import time_entries as planner_time_entries
+
+        def _materialize_planner_recurring():
+            result = planner_time_entries.materialize_recurring()
+            print(result)
+            return result
+
+        run_and_log(
+            _materialize_planner_recurring,
+            "materialize_planner_recurring",
+            {},
+        )
         ran = True
     if getattr(args, "planner_dry_run", False):
         from obsidian_ai_hub.planner.suggest import dry_run_main as planner_dry_run_main

@@ -15,12 +15,28 @@ from datetime import date, datetime
 from typing import Optional
 
 from obsidian_ai_hub.hitl import store as hitl_store
-from obsidian_ai_hub.planner import apple, promote as promote_service, recurring, store, suggest
+from obsidian_ai_hub.planner import (
+    apple,
+    promote as promote_service,
+    recurring,
+    store,
+    suggest,
+    time_entries,
+)
 
 logger = logging.getLogger(__name__)
 
 CALENDAR_HANDLER = "calendar.add_approved_event"
 REMINDER_HANDLER = "reminders.add_approved_reminder"
+
+
+def _normalize_dt(value: Optional[str]) -> Optional[str]:
+    """Normalize external datetimes to JST without failing the whole timeline."""
+    try:
+        return time_entries.normalize_optional_datetime(value)
+    except ValueError:
+        logger.warning("Invalid planner datetime: %r", value)
+        return value
 
 
 def _parse_checkpoint(run: dict) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
@@ -83,52 +99,147 @@ def get_planner_timeline(start_date: date, end_date: date) -> dict:
 
     apple_events = []
     for ev in external.get("calendar_events", []) or []:
-        if ev.get("all_day"):
-            apple_events.append(
-                {
-                    "title": ev.get("title") or "",
-                    "start_time": ev.get("start"),
-                    "end_time": ev.get("end"),
-                    "location": None,
-                    "all_day": True,
-                }
-            )
-        else:
-            apple_events.append(
-                {
-                    "title": ev.get("title") or "",
-                    "start_time": ev.get("start"),
-                    "end_time": ev.get("end"),
-                    "location": None,
-                    "all_day": False,
-                }
-            )
+        apple_events.append(
+            {
+                "title": ev.get("title") or "",
+                "start_time": _normalize_dt(ev.get("start")),
+                "end_time": _normalize_dt(ev.get("end")),
+                "location": None,
+                "all_day": bool(ev.get("all_day")),
+            }
+        )
 
     apple_reminders = [
-        {"title": r.get("title") or "", "due_date": r.get("due")}
+        {
+            "title": r.get("title") or "",
+            "due_date": _normalize_dt(r.get("due")),
+        }
         for r in (external.get("reminders", []) or [])
     ]
 
     recurring_items = recurring.expand_recurring(start_date, end_date)
+    entries = time_entries.list_entries(
+        start_date, end_date, statuses=("recorded", "skipped")
+    )
+    recurring_statuses = {
+        entry["source_ref"]: entry["status"]
+        for entry in entries
+        if entry["source"] == "recurring" and entry.get("source_ref")
+    }
+    recorded_entries = [entry for entry in entries if entry["status"] == "recorded"]
+
+    recurring_events = []
+    for item in recurring_items:
+        item_date = item["date"]
+        source_ref = item.get("source_ref") or (
+            f"legacy:{item_date.isoformat()}:{item['title']}"
+        )
+        recurring_events.append(
+            {
+                "title": item["title"],
+                "date": item_date.isoformat(),
+                "category": item["category"],
+                "rule_id": item.get("rule_id") or "legacy",
+                "source_ref": source_ref,
+                "auto_record": bool(item.get("auto_record", True)),
+                "status": recurring_statuses.get(source_ref, "planned"),
+                "start_time": _normalize_dt(item.get("start_time")),
+                "end_time": _normalize_dt(item.get("end_time")),
+                "all_day": item.get("all_day", True),
+            }
+        )
+
+    inbox_pending = []
+    for item in _list_pending_inbox():
+        inbox_pending.append(
+            {
+                **item,
+                "start_time": _normalize_dt(item.get("start_time")),
+                "end_time": _normalize_dt(item.get("end_time")),
+                "due_date": _normalize_dt(item.get("due_date")),
+            }
+        )
+
+    proposals = []
+    for proposal in store.list_proposals(status="proposed"):
+        proposals.append(
+            {
+                **proposal,
+                "start_time": _normalize_dt(proposal.get("start_time")),
+                "end_time": _normalize_dt(proposal.get("end_time")),
+                "due_date": _normalize_dt(proposal.get("due_date")),
+            }
+        )
 
     return {
         "apple_events": apple_events,
         "apple_reminders": apple_reminders,
         "apple_error": external.get("error"),
-        "recurring_events": [
-            {
-                "title": item["title"],
-                "date": item["date"].isoformat(),
-                "category": item["category"],
-                "start_time": item.get("start_time"),
-                "end_time": item.get("end_time"),
-                "all_day": item.get("all_day", True),
-            }
-            for item in recurring_items
-        ],
-        "inbox_pending": _list_pending_inbox(),
-        "ai_proposals": store.list_proposals(status="proposed"),
+        "recurring_events": recurring_events,
+        "inbox_pending": inbox_pending,
+        "ai_proposals": proposals,
+        "time_entries": recorded_entries,
+        "daily_totals": time_entries.compute_daily_totals(recorded_entries),
     }
+
+
+def create_planner_time_entry(payload: dict) -> dict:
+    entry, overlaps = time_entries.create_manual_entry(
+        title=payload["title"],
+        start_at=payload["start_at"],
+        end_at=payload["end_at"],
+        category=payload.get("category"),
+        note=payload.get("note"),
+    )
+    return {"entry": entry, "overlaps": overlaps}
+
+
+def update_planner_time_entry(entry_id: str, payload: dict) -> dict:
+    entry, overlaps = time_entries.update_entry(entry_id, payload)
+    return {"entry": entry, "overlaps": overlaps}
+
+
+def delete_planner_time_entry(entry_id: str) -> None:
+    time_entries.delete_manual_entry(entry_id)
+
+
+def skip_planner_time_entry(payload: dict) -> dict:
+    source = payload.get("source")
+    if source == "activity":
+        raise ValueError("Activity candidates are not available yet")
+    if source != "recurring":
+        raise ValueError(f"Unsupported skip source: {source}")
+
+    source_ref = (payload.get("source_ref") or "").strip()
+    if not source_ref:
+        raise ValueError("source_ref is required")
+    try:
+        occurrence_date = date.fromisoformat(source_ref.rsplit(":", 1)[1])
+    except (IndexError, ValueError) as exc:
+        raise ValueError(f"Invalid recurring source_ref: {source_ref}") from exc
+
+    items = recurring.expand_recurring(occurrence_date, occurrence_date)
+    item = next(
+        (candidate for candidate in items if candidate.get("source_ref") == source_ref),
+        None,
+    )
+    if item is None:
+        raise LookupError(f"Recurring occurrence not found: {source_ref}")
+    if item.get("all_day") or not item.get("start_time") or not item.get("end_time"):
+        raise ValueError("Recurring occurrence has no time range")
+
+    return time_entries.upsert_skipped_recurring(
+        source_ref=source_ref,
+        title=item["title"],
+        start_at=item["start_time"],
+        end_at=item["end_time"],
+        category=None,
+    )
+
+
+def restore_planner_time_entry(entry_id: str) -> dict:
+    entry, deleted = time_entries.restore_entry(entry_id)
+    return {"entry": entry, "deleted": deleted}
 
 
 def list_planner_proposals(

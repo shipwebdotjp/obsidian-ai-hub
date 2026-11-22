@@ -1474,9 +1474,74 @@ class PlannerRecurringItem(BaseModel):
     date: str
     category: int
     source: str = "recurring"
+    rule_id: str
+    source_ref: str
+    auto_record: bool = True
+    status: Literal["planned", "recorded", "skipped"] = "planned"
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     all_day: bool = True
+
+
+class PlannerTimeEntry(BaseModel):
+    entry_id: str
+    entry_date: str
+    start_at: str
+    end_at: str
+    title: str
+    category: Optional[str] = None
+    note: Optional[str] = None
+    source: str
+    source_ref: Optional[str] = None
+    status: str
+    created_at: str
+    updated_at: str
+
+
+class PlannerTimeEntryCreateRequest(BaseModel):
+    title: str
+    category: Optional[str] = None
+    start_at: str
+    end_at: str
+    note: Optional[str] = None
+
+
+class PlannerTimeEntryUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    note: Optional[str] = None
+
+
+class PlannerTimeEntryOverlap(BaseModel):
+    entry_id: str
+    title: str
+    start_at: str
+    end_at: str
+    source: str
+    status: str
+
+
+class PlannerTimeEntryMutationResponse(BaseModel):
+    entry: PlannerTimeEntry
+    overlaps: list[PlannerTimeEntryOverlap] = []
+
+
+class PlannerDailyTotal(BaseModel):
+    date: str
+    recorded_minutes: int
+    overlap_minutes: int
+
+
+class PlannerTimeEntrySkipRequest(BaseModel):
+    source: Literal["recurring"]
+    source_ref: str
+
+
+class PlannerTimeEntryRestoreResponse(BaseModel):
+    entry: Optional[PlannerTimeEntry] = None
+    deleted: bool = False
 
 
 class PlannerInboxPending(BaseModel):
@@ -1519,6 +1584,8 @@ class PlannerTimelineResponse(BaseModel):
     recurring_events: list[PlannerRecurringItem]
     inbox_pending: list[PlannerInboxPending]
     ai_proposals: list[PlannerProposal]
+    time_entries: list[PlannerTimeEntry] = []
+    daily_totals: list[PlannerDailyTotal] = []
 
 
 class PlannerProposalListResponse(BaseModel):

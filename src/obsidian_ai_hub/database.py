@@ -810,6 +810,12 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 82:
         run_migration_v83(conn)
 
+    if current_version <= 83:
+        run_migration_v84(conn)
+
+    if current_version <= 84:
+        run_migration_v85(conn)
+
     return conn
 
 
@@ -2027,6 +2033,135 @@ def run_migration_v83(conn: sqlite3.Connection) -> None:
         "ON backup_run_targets(run_id, target_order);"
     )
     conn.execute("PRAGMA user_version = 83;")
+    conn.commit()
+
+
+def run_migration_v84(conn: sqlite3.Connection) -> None:
+    """Run migration for version 84 (planner time entries).
+
+    Stores confirmed time records and hidden skip tombstones for the Planner
+    weekly time grid. ``source='plan'`` is reserved for the future local-plan
+    confirmation flow so adding it later does not require a table rebuild.
+    ``planner_record_state`` is the materializer cursor for recurring
+    occurrences.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS planner_time_entries (
+            entry_id TEXT PRIMARY KEY,
+            entry_date TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT,
+            note TEXT,
+            source TEXT NOT NULL CHECK (source IN (
+                'manual', 'recurring', 'activity', 'plan'
+            )),
+            source_ref TEXT,
+            status TEXT NOT NULL CHECK (status IN ('recorded', 'skipped', 'deleted')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK (start_at < end_at)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_entries_date_start "
+        "ON planner_time_entries(entry_date, start_at);"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_planner_time_entries_source_ref "
+        "ON planner_time_entries(source, source_ref) "
+        "WHERE source_ref IS NOT NULL;"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS planner_record_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_processed_date TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute("PRAGMA user_version = 84;")
+    conn.commit()
+
+
+def run_migration_v85(conn: sqlite3.Connection) -> None:
+    """Run migration for version 85 (allow soft-deleted planner entries).
+
+    Early v84 deployments created ``planner_time_entries`` with only
+    ``recorded/skipped``. Rebuild the table with the ``deleted`` tombstone
+    state while preserving rows. Fresh v84 databases already have the wider
+    CHECK and skip the rebuild.
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'planner_time_entries'"
+    ).fetchone()
+    if row is None:
+        conn.execute("PRAGMA user_version = 85;")
+        conn.commit()
+        return
+    table_sql = row[0] or ""
+    if "'deleted'" in table_sql:
+        conn.execute("PRAGMA user_version = 85;")
+        conn.commit()
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    conn.execute(
+        "ALTER TABLE planner_time_entries RENAME TO planner_time_entries_v84;"
+    )
+    conn.execute(
+        """
+        CREATE TABLE planner_time_entries (
+            entry_id TEXT PRIMARY KEY,
+            entry_date TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT,
+            note TEXT,
+            source TEXT NOT NULL CHECK (source IN (
+                'manual', 'recurring', 'activity', 'plan'
+            )),
+            source_ref TEXT,
+            status TEXT NOT NULL CHECK (status IN (
+                'recorded', 'skipped', 'deleted'
+            )),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK (start_at < end_at)
+        );
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO planner_time_entries (
+            entry_id, entry_date, start_at, end_at, title, category, note,
+            source, source_ref, status, created_at, updated_at
+        )
+        SELECT
+            entry_id, entry_date, start_at, end_at, title, category, note,
+            source, source_ref, status, created_at, updated_at
+        FROM planner_time_entries_v84;
+        """
+    )
+    conn.execute("DROP TABLE planner_time_entries_v84;")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_entries_date_start "
+        "ON planner_time_entries(entry_date, start_at);"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_planner_time_entries_source_ref "
+        "ON planner_time_entries(source, source_ref) "
+        "WHERE source_ref IS NOT NULL;"
+    )
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA user_version = 85;")
     conn.commit()
 
 

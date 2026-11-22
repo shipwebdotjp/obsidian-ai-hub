@@ -37,7 +37,7 @@ Web UI は `http://127.0.0.1:8765`（既定）で動作します。
 | メディア | `/media` | 生成画像の一覧・詳細・削除 |
 | 実行ログ（ログ） | `/execution-logs/logs` | CLI / LLM 実行ログの閲覧 |
 | 実行ログ（ジョブ状態） | `/execution-logs/job-states` | ジョブの稼働状態 |
-| プランナー | `/planner` | AI 提案の確認、Apple への登録、却下 |
+| プランナー | `/planner` | AI 提案の確認、Apple への登録、却下、時間ログの記録 |
 | 設定 | `/settings` | API トークン、チャット入力の送信方法 |
 
 - `/` と未定義パスは `/memories` へリダイレクトされます。

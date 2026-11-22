@@ -162,10 +162,19 @@ def _run_cycle_locked(now: datetime) -> dict:
     except Exception:
         logger.exception("Failed to evaluate recurring event reminders")
 
+    planner_recurring = {}
+    try:
+        from obsidian_ai_hub.planner import time_entries as planner_time_entries
+
+        planner_recurring = planner_time_entries.materialize_recurring(now=now)
+    except Exception:
+        logger.exception("Failed to materialize planner recurring records")
+
     return {
         "recurring": ran_recurring,
         "one_shot": [j["job_id"] for j in finished],
         "recurring_event_reminders": recurring_event_reminders,
+        "planner_recurring": planner_recurring,
         "interrupted": interrupted,
         "pruned": pruned,
         "skipped": False,

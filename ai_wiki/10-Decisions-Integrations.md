@@ -413,21 +413,30 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 
 ### データモデル
 
-- `planner_time_entries`: `entry_id` / `entry_date` / `start_at` / `end_at` / `title` / `category` / `note` / `source`（manual / recurring / activity）/ `source_ref` / `status`（recorded / skipped）/ timestamps。
+- `planner_time_entries`: `entry_id` / `entry_date` / `start_at` / `end_at` / `title` / `category` / `note` / `source`（manual / recurring / activity / plan）/ `source_ref` / `status`（recorded / skipped / deleted）/ timestamps。
 - `source_ref` は定期が `rule_key:YYYY-MM-DD`、活動が候補ID。`(source, source_ref)` の一意索引で自動記録の重複を防ぐ。
 - `skipped` はUI・日合計・サマリーから除外する。復活防止と復元のためだけに保持する。
 - 月ビューは `recurring_events` の `status` を見て `skipped` を隠す。週ビューは `planned` を文脈、`recorded` を `time_entries`、`skipped` を非表示にする。
-- `planner_time_templates` はB4（v85）。
+- `planner_time_templates` はB4（v86）。既存v84の `status` CHECKを広げるv85を追加済み。
 
 ### 操作シナリオ契約
 
 詳細は [specification.md](../docs/planner-time-log/specification.md#操作シナリオ契約) を正とする。要点:
 
 - 手動記録はJSTで正規化し、5分未満・未来・同日外・不正カテゴリを保存しない。
-- 手動記録の削除は物理削除。取り消しはクライアントが再作成する。定期・活動は削除ではなく `skipped`。
+- 手動記録の削除は `status='deleted'` のトゥームストーン。取り消しは同じ行を復元する。定期・活動は削除ではなく `skipped`。
 - 定期の自動記録は直近7日を5分ごとに冪等insertし、既存行を上書きしない。
 - やらなかったは `skipped` 行を作り、未来は行削除、過去はrecordedへ復元する。
 - 外部書き込みはない。失敗時は部分保存しない。
+
+### 追記（2026-11-22）: レビュー指摘の確定
+
+実装前レビューで挙がった4点を次のように確定する。
+
+1. **定期予定の安定ID**: 設定ルール末尾の任意オブジェクト `{"id": "..."}` を優先し、未設定時は同一性ハッシュ（種別・曜日/日付パターン・offset・title・category、時刻は含めない）から `auto_<hash>` を作る。時刻変更は同一ルール、タイトル等の変更は新ルールとして扱う。明示IDの重複、および同一性が同じで時刻だけ違う自動IDの衝突はログに残し、自動記録対象外にする（明示IDで区別する）。
+2. **自動記録の運用**: `job_runner` の毎分サイクルに materializer を組み込み、`planner_record_state` のカーソルで未処理日を回収する。`jobs.local.yml` には依存しない。初回は直近7日、以降は停止期間を含めて日単位で追いつく。timeline は書き込みせず、runner 停止中は「自動記録待ち」として表示する。
+3. **グリッドの日時契約**: APIでJSTに正規化し、フロントエンドは共通の `GridItem`（block / marker / all_day）に変換する。日またぎはJST 00:00で分割し、終了なしは開始時刻のマーカー、時刻なしは上部レーンに置く。自動記録は開始日セグメントだけを24:00でクリップする。
+4. **未来予定のライフサイクル**: `planner_time_plans` を記録と別テーブルにし、`planned → done | skipped | expired` とする。時刻経過では自動変換しない。確定時に `source='plan'` の記録を1回だけ作り、リンクする。未確認は7日で期限切れにし、サマリーは記録だけを読む。
 
 ### トレードオフ
 

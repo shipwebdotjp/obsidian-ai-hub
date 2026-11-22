@@ -229,7 +229,7 @@ describe("PlannerPage", () => {
       "true",
     );
     expect(screen.getByText(weekLabel)).toBeInTheDocument();
-    expect(screen.getByText(/歯科検診/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/歯科検診/)).toBeInTheDocument();
 
     await user.click(screen.getByLabelText("前の週"));
 

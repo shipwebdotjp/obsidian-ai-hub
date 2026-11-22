@@ -35,6 +35,12 @@ import type {
   PlannerProposalUpdatePayload,
   PlannerRejectPayload,
   PlannerTimelineResponse,
+  PlannerTimeEntry,
+  PlannerTimeEntryCreatePayload,
+  PlannerTimeEntryMutationResponse,
+  PlannerTimeEntryRestoreResponse,
+  PlannerTimeEntrySkipPayload,
+  PlannerTimeEntryUpdatePayload,
   Agent,
   AgentTool,
   AgentSession,
@@ -1016,6 +1022,50 @@ export function listPeople(): Promise<Person[]> {
 export function getPlannerTimeline(start: string, end: string): Promise<PlannerTimelineResponse> {
   return request<PlannerTimelineResponse>(
     withQuery("/api/v1/planner/timeline", { start, end }),
+  );
+}
+
+export function createPlannerTimeEntry(
+  payload: PlannerTimeEntryCreatePayload,
+): Promise<PlannerTimeEntryMutationResponse> {
+  return request<PlannerTimeEntryMutationResponse>("/api/v1/planner/time-entries", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlannerTimeEntry(
+  entryId: string,
+  payload: PlannerTimeEntryUpdatePayload,
+): Promise<PlannerTimeEntryMutationResponse> {
+  return request<PlannerTimeEntryMutationResponse>(
+    `/api/v1/planner/time-entries/${encodeURIComponent(entryId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+}
+
+export function deletePlannerTimeEntry(entryId: string): Promise<void> {
+  return request<void>(
+    `/api/v1/planner/time-entries/${encodeURIComponent(entryId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function skipPlannerTimeEntry(
+  payload: PlannerTimeEntrySkipPayload,
+): Promise<PlannerTimeEntry> {
+  return request<PlannerTimeEntry>("/api/v1/planner/time-entries/skip", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function restorePlannerTimeEntry(
+  entryId: string,
+): Promise<PlannerTimeEntryRestoreResponse> {
+  return request<PlannerTimeEntryRestoreResponse>(
+    `/api/v1/planner/time-entries/${encodeURIComponent(entryId)}/restore`,
+    { method: "POST" },
   );
 }
 

@@ -64,9 +64,35 @@
 ### 表示範囲
 
 - 既定は 8:00–24:00（16時間）。
-- その週に範囲外の時刻付き項目がある場合は、その項目を含むように開始/終了を拡張する（最大 0:00–24:00）。拡張した週はヘッダーに範囲を表示する。
-- 24:00 を超える項目は 24:00 でクリップし、「翌日」表示を付ける。日をまたぐ手動記録は作れない。
+- その週に 8:00 より前または 24:00 以降の時刻付きセグメントがある場合は、その週だけ 0:00–24:00 に拡張する。拡張した週はヘッダーに範囲を表示する。
 - 終日項目、時刻なしのリマインダー、日付だけのAI提案は、時間軸の外の上部レーンに表示する。
+- 日をまたぐ項目は次の「表示モデル」でJST 00:00に分割する。手動記録は日をまたげない。
+
+### 表示モデル（全レイヤー共通）
+
+週グリッドは、レイヤーごとに別々の日時解釈をせず、API境界で正規化した `GridItem` に変換してから描画する。ここを固定しないと、Apple予定・Inbox・AI提案・定期予定・記録で日またぎや終了なしの扱いがばらつく。
+
+- **JST正規化**: APIはすべての日時を `Asia/Tokyo` の ISO 8601（`+09:00`）で返す。オフセットなしの入力はJSTとみなす。日付のみの項目は `YYYY-MM-DD` のまま返す。フロントエンドはブラウザのタイムゾーンに依存せず、`Asia/Tokyo` の壁時計で日付・時刻を導出する。
+- **種別**: 開始と終了があり `end > start` なら `block`。開始はあるが終了がない、または `end <= start` なら `marker`。`all_day` または開始時刻がないなら `all_day`。
+- **日付への帰属**: `block` と `marker` は開始日のJST日付に属する。`all_day` は開始日から終了日まで（終了日なしなら開始日のみ）の各日に表示する。
+- **日またぎの分割**: `block` はJST 00:00で日ごとのセグメントに分割する。各セグメントは `continuesBefore` / `continuesAfter` を持つ。例: 23:30–00:30 は開始日に 23:30–24:00、翌日に 00:00–00:30 として描画する。
+- **週外への継続**: 分割セグメントが表示週の外に出る場合は、端のセグメントに「翌日へ続く」「前日から続く」のマーカーを付ける。週外の列は描画しない。
+- **終了なしの項目**: 時刻付きなら開始時刻の `marker`（小さな菱形/旗）として描画する。ブロックにはしない。同時刻に複数ある場合は横にずらす。時刻なしなら上部レーンにチップで表示する。
+- **終了だけの項目**: 開始がないため `all_day` として上部レーンに置き、警告ログを残す。
+- **自動記録との関係**: 日またぎの定期予定は、開始日のセグメントだけを 24:00 でクリップして自動記録する。翌日セグメントは表示のみで、自動記録しない。手動記録は日またぎを作れない。
+
+| レイヤー | 終日 / 時刻なし | 時刻付き・終了あり | 時刻付き・終了なし |
+| --- | --- | --- | --- |
+| Apple予定 | 上部レーン | ブロック | 開始時刻のマーカー |
+| Appleリマインダー | 上部レーン | 開始時刻のマーカー | 開始時刻のマーカー |
+| 定期予定 | 上部レーン | ブロック（planned/recorded） | マーカー。自動記録対象外 |
+| Inbox保留（calendar） | 上部レーン | ブロック | マーカー |
+| Inbox保留（reminder） | 上部レーン | マーカー | マーカー |
+| AI提案（calendar） | 上部レーン | ブロック | マーカー |
+| AI提案（reminder） | 上部レーン | マーカー | マーカー |
+| 時間記録 | なし | ブロック | なし（検証で拒否） |
+| 活動ログ候補 | なし | ブロック | なし |
+| 未来のローカル予定（B4） | 上部レーン | ブロック | マーカー |
 
 ### 目盛りとスナップ
 
@@ -127,14 +153,14 @@
 | `title` | TEXT | 表示名。1–200文字 |
 | `category` | TEXT NULL | `ACTIVITY_CATEGORIES` のいずれか。任意 |
 | `note` | TEXT NULL | 任意。最大2000文字 |
-| `source` | TEXT | `manual` / `recurring` / `activity` |
-| `source_ref` | TEXT NULL | 定期は `rule_key:YYYY-MM-DD`、活動は候補ID |
-| `status` | TEXT | `recorded` / `skipped` |
+| `source` | TEXT | `manual` / `recurring` / `activity` / `plan`（`plan` はB4で使用） |
+| `source_ref` | TEXT NULL | 定期は `rule_id:YYYY-MM-DD`、活動は候補ID |
+| `status` | TEXT | `recorded` / `skipped` / `deleted` |
 | `created_at` | TEXT | ISO 8601 JST |
 | `updated_at` | TEXT | ISO 8601 JST |
 
-- `CHECK (source IN ('manual','recurring','activity'))`
-- `CHECK (status IN ('recorded','skipped'))`
+- `CHECK (source IN ('manual','recurring','activity','plan'))`
+- `CHECK (status IN ('recorded','skipped','deleted'))`
 - `CHECK (start_at < end_at)`
 - 一意索引 `(source, source_ref) WHERE source_ref IS NOT NULL`。定期・活動の重複生成を防ぐ。
 - 索引 `(entry_date, start_at)`。
@@ -157,19 +183,50 @@
 
 ### 手動記録の削除
 
-- `source=manual` のみ物理削除。
-- 削除直後にクライアント側で「元に戻す」トーストを出し、同じ内容を再作成できるようにする。
+- `source=manual` のみ削除できる。
+- 削除は `status='deleted'` のトゥームストーンにし、timeline・日合計・サマリーから除外する。UIには出さない。
+- 直後の「元に戻す」は同じ行を `status='recorded'` に戻す。再作成ではないため、entry_id・時刻・タイトルは変わらない。
+- `deleted` 行はv1では自動削除しない。必要なら将来のクリーンアップで物理削除する。
 - 定期・活動の記録は削除ではなく「やらなかった / 違う」を使う。
 
 ### 定期予定の自動記録
 
 - 対象は `category=2`（予定）かつ開始・終了時刻を持つ occurrence。終日・時刻なし・`category=1`（タスク）は対象外。
-- `rule_key = sha1(canonical_rule_fields)[:12]`、`source_ref = rule_key:YYYY-MM-DD`。
-- `expand_recurring` の返却 item に `rule_key` と `source_ref` を追加する。
-- materializer は直近7日を対象に、終了済みで未登録の occurrence を冪等に insert する。既存行は上書きしない。
-- 実行は CLI `--materialize-planner-recurring`、ジョブは5分ごと。失敗時はログを残し、次回実行で再試行する。
-- ルールの変更・削除で過去の行は変わらない。変更後の未来分は新しい `rule_key` で展開される。
+- **安定ID**: `rule_id` は次の順で決める。
+  1. 設定ルールに明示 `id` がある場合はそれを使う。形式は `^[a-z0-9][a-z0-9_-]{0,63}$`。
+  2. なければ `auto_<identity_hash>`。`identity_hash = sha1(canonical_identity_fields)[:12]`。
+- `canonical_identity_fields` は、ルール種別（weekday / date）、曜日または日付パターン、offset、title、category。**時刻は含めない**。
+  - 時刻変更は同一ルールとして扱う。過去の記録はスナップショットで不変、未来の occurrence は新しい時刻で展開する。
+  - title・曜日/日付パターン・offset・category の変更は新しい `rule_id` になる。過去の記録は旧ID・旧タイトルのまま残る。同一性を保ちたい場合は設定に明示 `id` を付ける。
+  - 同一内容のルールが複数ある場合は同じ `rule_id`・同じ `source_ref` になり、自動記録は1行に集約される。重複ブロックは出ない。
+  - 同一性が同じで時刻だけ違うルールが複数あり、明示 `id` がない場合は、`source_ref` が衝突するため自動記録を無効にし、明示 `id` を要求する（表示はする）。
+  - 明示 `id` の重複は設定エラーとしてログに残し、該当ルールは自動記録の対象外にする（表示はする）。
+- 設定ルールは末尾に任意のオブジェクト `{"id": "..."}` を追加できる。既存の配列はそのまま動く。
+
+  ```yaml
+  regularly_weekday_events:
+    - [[1,2,3,4,5], ["火"], 0, "週日の集会", 2, "19:00", "20:45", {"id": "weekday_meeting"}]
+  regularly_date_events:
+    - [[1,15], 0, "振込", 2, "10:00", "10:30", {"id": "bank_transfer"}]
+  ```
+
+- `source_ref = rule_id:YYYY-MM-DD`。
+- `expand_recurring` の返却 item に `rule_id` と `source_ref` を追加する。
+- materializer は終了済みで未登録の occurrence を冪等に insert する。既存行は上書きしない。
 - 自動記録のカテゴリは未設定（null）。既存の `category` 1/2 はタスク/予定の種別であり、時間ログのカテゴリとは別。
+
+#### 運用契約
+
+- **起動経路**: `job_runner._run_cycle_locked` の毎分サイクルに `materialize_planner_recurring(now)` を組み込む。`jobs/jobs.local.yml` の変更や利用者設定の移行は不要で、既存環境でも `make restart` 後に有効になる。
+- **カーソル**: `planner_record_state`（id=1、`last_processed_date`、`updated_at`）で未処理日を回収する。
+  - 初回（カーソルなし）は直近7日を補完する。
+  - 各実行では `last_processed_date` から今日までを日単位で処理する。今日は毎回処理する（実行中に終了した occurrence を拾うため）。
+  - 1日分の処理が成功するたびにカーソルをその日へ進める。失敗した日は進めず、次回実行で再試行する。
+  - 停止が7日を超えても、カーソルから日単位で回収する。カーソルがない状態で過去に遡るのは直近7日までとし、それ以前の欠落は許容する。
+- **冪等性**: `(source, source_ref)` の一意索引と `INSERT ... ON CONFLICT DO NOTHING` で、再実行・同時実行・重複ルールを1行に固定する。
+- **縮退**: `job_runner` が動いていない間は自動記録されない。timeline は終了済みで未記録の定期予定を `planned` のまま返し、UIは「自動記録待ち」と表示する。timeline の取得は書き込みを行わない。runner 復帰後にカーソルから回収する。
+- **失敗時**: materializer の例外はログに残し、job_runner のサイクル全体は失敗させない。カーソルは最後に成功した日で止まる。
+- **手動実行**: `--materialize-planner-recurring` は同じ関数を呼ぶ運用・デバッグ用の入口として残す。定期ジョブ定義には登録しない。
 
 ### やらなかった
 
@@ -190,11 +247,39 @@
 
 ### テンプレート（B4）
 
-- `planner_time_templates` に `template_id`、`title`、`category`、`default_duration_min`、`color`、`sort_order`、`archived`、`created_at`、`updated_at` を持つ。
+- `planner_time_templates` に `template_id`（`ptm_` + UUID hex）、`title`、`category`、`default_duration_min`、`color`、`sort_order`、`archived`、`created_at`、`updated_at` を持つ。
 - `default_duration_min` は5分以上、5分単位。
 - テンプレートは入力の雛形であり、記録はコピー。テンプレート削除は過去の記録に影響しない。
 - パレットのクリックで選択時刻（未選択なら現在時刻）に記録を作る。ドラッグで過去の時間に落とすと、その時刻の記録を作る（B4）。
 - 未来の時間に落とす操作は「予定」であり、記録とは別モデルにする。B4で設計する。
+
+### 未来のローカル予定（B4）
+
+未来の予定は記録とは別の `planner_time_plans` テーブルで持つ。予定は意思であり、実施の申告ではないため、`planner_time_entries` には入れない。v1では作らないが、ブロック種別と状態遷移は先に固定する。
+
+| 列 | 型 | 内容 |
+| --- | --- | --- |
+| `plan_id` | TEXT PK | `ptp_` + UUID hex |
+| `plan_date` | TEXT | JSTの日付 `YYYY-MM-DD`。`start_at` から導出 |
+| `start_at` | TEXT | ISO 8601（`+09:00`） |
+| `end_at` | TEXT | ISO 8601（`+09:00`） |
+| `title` | TEXT | 表示名。1–200文字 |
+| `category` | TEXT NULL | `ACTIVITY_CATEGORIES` のいずれか。任意 |
+| `note` | TEXT NULL | 任意。最大2000文字 |
+| `status` | TEXT | `planned` / `done` / `skipped` / `expired` |
+| `record_entry_id` | TEXT NULL | 確定時に作った `planner_time_entries.entry_id` |
+| `created_at` | TEXT | ISO 8601 JST |
+| `updated_at` | TEXT | ISO 8601 JST |
+
+- 状態遷移: `planned → done | skipped | expired`。`done` は記録がリンクされている。`skipped` / `expired` は記録を作らない。
+- 時刻が過ぎても自動では記録に変換しない。`status='planned'` のまま残し、UIが `end_at < now` から「未確認」を導出する。
+- 「記録にする」で `source='plan'`、`source_ref=plan_id`、`status='recorded'` の記録を作る。記録の時刻は予定の時刻を初期値にし、実際に合わせて編集できる。予定は `status='done'`、`record_entry_id` を設定する。予定の元の時刻は比較用に残る。
+- 「やらなかった」で `status='skipped'` にし、週グリッド・日合計・サマリーから隠す。記録は作らない。
+- 過去の未解決予定は、終了から7日過ぎたら runner の日次処理で `status='expired'` にし、週グリッドから隠す。行は履歴として残す。7日以内は「未確認」として操作できる。
+- 記録がリンクされた予定は削除できない（409）。リンクされた記録を削除した場合は、予定を `planned` に戻し、`record_entry_id` をNULLにする。
+- 日次/週次サマリーは記録だけを読み、予定は読まない。`done` の予定はリンク先の記録として1回だけ数える。
+- 予定はローカルのみ。Appleへの書き込みは行わない。Appleへ送る操作は将来の別機能とする。
+- v1のAPIは `time_plans` を返さない（または空配列）。B4で `time_plans` を追加する。`planner_time_entries.source` のCHECKには `plan` をv84から含め、B4でテーブル再構築を不要にする。
 
 ## 画面
 
@@ -231,10 +316,11 @@
 ### `GET /api/v1/planner/timeline`
 
 - 既存の `apple_events`、`apple_reminders`、`recurring_events`、`inbox_pending`、`ai_proposals` を維持する。
-- `recurring_events` の各itemに `source_ref` と `status`（`planned` / `recorded` / `skipped`）を追加する。
+- `recurring_events` の各itemに `source_ref`、`status`（`planned` / `recorded` / `skipped`）、`auto_record`（自動記録対象か）を追加する。
 - `time_entries`（`status='recorded'` のみ）を追加する。
 - `daily_totals` を追加する: `date`、`recorded_minutes`（重複除去）、`overlap_minutes`。
 - `recurring_events` は全occurrenceを返す。月ビューは `planned`/`recorded` を表示し、`skipped` を隠す。週ビューは `planned` を文脈ブロックとして表示し、`recorded` は `time_entries` 側で描画し、`skipped` を隠す。
+- v1では `time_plans` を返さない。B4で `time_plans`（`planned` / `done` / `skipped` / `expired`）を追加する。
 
 ### `POST /api/v1/planner/time-entries`
 
@@ -273,7 +359,7 @@
 ```json
 {
   "source": "recurring",
-  "source_ref": "rec_ab12cd34ef56:2026-11-22",
+  "source_ref": "weekday_meeting:2026-11-22",
   "title": "週日の集会",
   "start_at": "2026-11-22T19:00:00+09:00",
   "end_at": "2026-11-22T20:45:00+09:00"
@@ -292,25 +378,43 @@
 - 活動候補なら行を削除して候補に戻す。
 - 対象なし `404`、`status≠skipped` は `409`。
 
-### B3/B4のAPI
+### B3のAPI
 
 - `POST /api/v1/planner/activity-candidates/{candidate_id}/confirm`
 - `POST /api/v1/planner/activity-candidates/{candidate_id}/dismiss`
-- `GET/POST/PATCH/DELETE /api/v1/planner/time-templates`
+- 候補は再導出で検証する。確定は `source='activity'`、却下は `status='skipped'` の行を作る。
+
+### B4のAPI
+
+- テンプレート: `GET/POST/PATCH/DELETE /api/v1/planner/time-templates`
+- 未来の予定:
+  - `POST /api/v1/planner/time-plans` — `planned` 行を作る。
+  - `PATCH /api/v1/planner/time-plans/{plan_id}` — `planned` 行の時刻・タイトル・カテゴリ・メモを編集する。
+  - `POST /api/v1/planner/time-plans/{plan_id}/confirm` — 実際の時刻・タイトル・カテゴリ・メモを受け取り、`source='plan'`、`source_ref=plan_id`、`status='recorded'` の記録を作る。予定は `done`、`record_entry_id` を設定する。二重確定は `409`。
+  - `POST /api/v1/planner/time-plans/{plan_id}/skip` — `skipped` にし、グリッド・合計・サマリーから隠す。
+  - `DELETE /api/v1/planner/time-plans/{plan_id}` — `record_entry_id` がNULLのときだけ許可する。リンク済みは `409`。
+  - 一覧は timeline の `time_plans` で返す。別一覧APIは作らない。
 - これらは各Phaseで契約を追加する。v1（A+B1+B2）では実装しない。
 
 ## データベース
 
-### migration v84（B1）
+### migration v84（B1/B2）
 
-- `planner_time_entries` と索引を作成する。
+- `planner_time_entries` と索引を作成する。`source` のCHECKには `plan`、`status` のCHECKには `deleted` を先に含める。
+- `planner_record_state`（id=1、`last_processed_date`、`updated_at`）を作成する。materializer のカーソル。
 - 既存テーブルは変更しない。
 - `PRAGMA user_version = 84`。
 
-### migration v85（B4）
+### migration v85（B1/B2）
 
-- `planner_time_templates` を作成する。
+- 旧v84で `status` が `recorded/skipped` だけの環境向けに、`planner_time_entries` を `deleted` 許可付きで再構築する。行は保持する。
+- 新規v84（すでに `deleted` を含む）では再構築せず、バージョンだけ進める。
 - `PRAGMA user_version = 85`。
+
+### migration v86（B4）
+
+- `planner_time_templates` と `planner_time_plans` を作成する。
+- `PRAGMA user_version = 86`。
 
 ### 書き込み
 
@@ -333,20 +437,24 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 手動記録の作成 | フォームの title/category/start/end/note、JST正規化 | `entry_id` (`pte_`) | `planner_time_entries` | timeline / 日ログパネル | 5分未満・未来・同日外・不正カテゴリは400で保存しない | なし |
 | 手動記録の編集 | `entry_id` + 更新フィールド | `entry_id` | 同行を更新 | timeline / 日ログパネル | 対象なし404、検証失敗400 | なし |
-| 手動記録の削除 | `entry_id` | `entry_id` | 行を物理削除 | timeline / 日ログパネル | 対象なし404、source≠manualは409 | 削除（取り消しはクライアントが再作成） |
-| 定期の自動記録 | 終了済みoccurrence、`source_ref` | `source_ref` = `rule_key:date` | 行を冪等insert | timeline | ジョブ失敗はログし次回再試行。既存行は上書きしない | なし |
+| 手動記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 日ログパネル | 対象なし404、source≠manualは409 | 非表示（restore可） |
+| 定期の自動記録 | 終了済みoccurrence、`source_ref` | `source_ref` = `rule_id:date` | 行を冪等insert。カーソルを日単位で更新 | timeline | runnerの失敗はログし、カーソルを進めず次回再試行。既存行は上書きしない | なし |
 | やらなかった（既存行） | `entry_id` / `source_ref` + status | `entry_id` / `source_ref` | `status='skipped'` | timeline（非表示） | 対象なし404、occurrence不一致400 | 非表示（restore可） |
 | やらなかった（未来のoccurrence） | `source=recurring` + `source_ref` + 時刻 | `source_ref` | skipped行をupsert | materializer | occurrenceが正本と一致しない場合は400 | 非表示（restore可） |
 | 復元 | `entry_id` | `entry_id` | 過去はrecorded、未来の定期は行削除 | timeline / 日ログパネル | 対象なし404、status不正409 | 非表示の解除 |
 | timeline取得 | start/end | - | なし（読み取り専用） | React | 取得失敗はエラー表示、既存表示を保持 | なし |
 | 活動候補の確定（B3） | candidate ID + 編集内容 | `source_ref` | recorded行を作成 | timeline | 候補が再導出と一致しない場合は409 | なし |
 | 活動候補の却下（B3） | candidate ID | `source_ref` | skipped行を作成 | timeline（非表示） | 同上 | 非表示（restore可） |
+| 未来の予定の確定（B4） | `plan_id` + 実際の時刻・内容 | `plan_id` / `source_ref=plan_id` | `time_plans.status='done'` + `time_entries` を作成（1回だけ） | timeline / サマリー | 二重確定は409。記録作成に失敗したら予定はplannedのまま | なし |
+| 未来の予定のやらなかった（B4） | `plan_id` | `plan_id` | `status='skipped'` | timeline（非表示） | 対象なし404 | 非表示（restore可） |
+| 未確認予定の期限切れ（B4） | `end_at` が7日以上前の `planned` | `plan_id` | `status='expired'` | 履歴のみ | 失敗はログし次回再試行 | 非表示（履歴は残る） |
+| 記録リンク付き予定の削除（B4） | `plan_id` | `plan_id` | 削除しない | - | `record_entry_id` が非NULLなら409 | なし |
 | テンプレート削除（B4） | `template_id` | `template_id` | 行削除 | パレット | 対象なし404 | 過去記録に影響なし |
 
-- 表示名・タイトルは内部IDとして使わない。`source_ref` は内容ハッシュと日付から作る。
+- 表示名・タイトルは内部IDとして使わない。`source_ref` は `rule_id`（明示IDまたは同一性ハッシュ）と日付から作る。
 - 入力はAPI境界で一度だけ正規化し、以降は正規化済みの値を使う。
 - 外部書き込みはない。失敗時に部分保存しない。
-- 状態遷移は `recorded → skipped → recorded` と `skipped → 削除（未来の定期/活動）` に限る。
+- 状態遷移は `recorded → skipped → recorded`、`recorded → deleted → recorded`（手動）、`skipped → 削除（未来の定期/活動）` に限る。
 - 同じ `source_ref` の自動記録は一意索引で1行に固定する。
 
 ## 段階と完了条件
@@ -371,6 +479,9 @@
 ### Phase B2
 
 - 終了済みの時刻付き定期予定が自動記録される。
+- `job_runner` の毎分サイクルから実行され、`jobs.local.yml` の変更なしで動く。
+- カーソルで停止後の未処理日を回収し、再実行が冪等である。
+- 明示IDまたは同一性ハッシュで、時刻変更が同一ルールとして扱われる。
 - やらなかった occurrence が完全非表示になり、復元できる。
 - ルール変更で過去の記録が変わらない。
 - materializer、skip、restore、timelineのテストが通る。
@@ -388,8 +499,10 @@
 ### Phase B4
 
 - テンプレートのCRUDとパレット、ドラッグでの記録作成が動く。
-- 未来の予定が記録と分離されている。
-- 日次/週次サマリーが確定記録だけを読む。
+- 未来の予定が記録と分離され、`planned → done | skipped | expired` が動く。
+- 時刻経過では予定を自動で記録に変換しない。未確認予定は7日後に期限切れにする。
+- 記録リンク付き予定の削除拒否と、記録削除時の予定復帰が動く。
+- 日次/週次サマリーが確定記録だけを読む。予定・候補・スキップは読まない。
 - テストとユーザーガイド更新。
 - sandboxで確認。
 
@@ -405,6 +518,8 @@
 ## 前提
 
 - カテゴリは既存の `ACTIVITY_CATEGORIES` を再利用する。独自カテゴリはB3以降で必要になったら拡張する。
-- 未来のローカル予定のモデルはB4で決める。v1では未来の記録を作らない。
+- 定期予定の同一性は、明示 `id` または同一性ハッシュで固定する。時刻変更は同一ルール、タイトル・曜日/日付パターン・offset・category の変更は新ルールとして扱う。
+- 自動記録は `job_runner` の毎分サイクルで実行し、`jobs.local.yml` のジョブ定義には依存しない。カーソルは `planner_record_state` で回収する。
+- 未来のローカル予定は `planner_time_plans` の別テーブルで持つ。v1では作らず、B4で実装する。
 - テンプレートのドラッグとモバイルの日ログパネルはB4。
 - 活動ログのセッション化は30分ギャップ / 末尾+15分を既定とし、実データで調整する。
