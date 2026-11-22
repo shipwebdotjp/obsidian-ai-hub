@@ -861,6 +861,102 @@ export interface PlannerRecurringItem {
 export type PlannerTimeEntrySource = "manual" | "recurring" | "activity" | "plan";
 export type PlannerTimeEntryStatus = "recorded" | "skipped" | "deleted";
 
+export interface PlannerActivityCandidate {
+  candidate_id: string;
+  date: string;
+  title: string;
+  category: string;
+  start_at: string;
+  end_at: string;
+  duration_minutes: number;
+  sample_count: number;
+  summary: string | null;
+  keywords: string[];
+}
+
+export interface PlannerActivityCandidateConfirmPayload {
+  title?: string;
+  category?: string | null;
+  start_at?: string;
+  end_at?: string;
+  note?: string | null;
+}
+
+export interface PlannerTimeTemplate {
+  template_id: string;
+  title: string;
+  category: string | null;
+  default_duration_min: number;
+  color: string | null;
+  sort_order: number;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlannerTimeTemplateCreatePayload {
+  title: string;
+  category?: string | null;
+  default_duration_min?: number;
+  color?: string | null;
+  sort_order?: number;
+}
+
+export interface PlannerTimeTemplateUpdatePayload {
+  title?: string;
+  category?: string | null;
+  default_duration_min?: number;
+  color?: string | null;
+  sort_order?: number;
+  archived?: boolean;
+}
+
+export type PlannerTimePlanStatus = "planned" | "done" | "skipped" | "expired";
+
+export interface PlannerTimePlan {
+  plan_id: string;
+  plan_date: string;
+  start_at: string;
+  end_at: string;
+  title: string;
+  category: string | null;
+  note: string | null;
+  status: PlannerTimePlanStatus;
+  record_entry_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlannerTimePlanCreatePayload {
+  title: string;
+  start_at: string;
+  end_at: string;
+  category?: string | null;
+  note?: string | null;
+}
+
+export interface PlannerTimePlanUpdatePayload {
+  title?: string;
+  start_at?: string;
+  end_at?: string;
+  category?: string | null;
+  note?: string | null;
+}
+
+export interface PlannerTimePlanConfirmPayload {
+  title?: string;
+  start_at?: string;
+  end_at?: string;
+  category?: string | null;
+  note?: string | null;
+}
+
+export interface PlannerTimePlanConfirmResponse {
+  plan: PlannerTimePlan;
+  entry: PlannerTimeEntry;
+  overlaps: PlannerTimeEntryOverlap[];
+}
+
 export interface PlannerTimeEntry {
   entry_id: string;
   entry_date: string;
@@ -907,7 +1003,7 @@ export interface PlannerTimeEntryUpdatePayload {
 }
 
 export interface PlannerTimeEntrySkipPayload {
-  source: "recurring";
+  source: "recurring" | "activity";
   source_ref: string;
 }
 
@@ -964,8 +1060,11 @@ export interface PlannerTimelineResponse {
   recurring_events: PlannerRecurringItem[];
   inbox_pending: PlannerInboxPending[];
   ai_proposals: PlannerProposal[];
+  activity_candidates: PlannerActivityCandidate[];
   time_entries: PlannerTimeEntry[];
   daily_totals: PlannerDailyTotal[];
+  time_templates: PlannerTimeTemplate[];
+  time_plans: PlannerTimePlan[];
 }
 
 export interface PlannerProposalListResponse {

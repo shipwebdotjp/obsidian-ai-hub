@@ -21,8 +21,11 @@ function emptyTimeline(): PlannerTimelineResponse {
     recurring_events: [],
     inbox_pending: [],
     ai_proposals: [],
+    activity_candidates: [],
     time_entries: [],
     daily_totals: [],
+    time_templates: [],
+    time_plans: [],
   };
 }
 
@@ -293,5 +296,35 @@ describe("recurring grid items", () => {
     const timeline = emptyTimeline();
     timeline.recurring_events = [{ ...occurrence, status: "skipped" }];
     expect(toGridItems(timeline)).toEqual([]);
+  });
+});
+
+describe("activity candidate grid items", () => {
+  it("renders a candidate as a dashed candidate block", () => {
+    const timeline = emptyTimeline();
+    timeline.activity_candidates = [
+      {
+        candidate_id: "act_2026-11-22_0900_abcd1234",
+        date: "2026-11-22",
+        title: "開発",
+        category: "開発",
+        start_at: "2026-11-22T09:00:00+09:00",
+        end_at: "2026-11-22T10:00:00+09:00",
+        duration_minutes: 60,
+        sample_count: 4,
+        summary: "実装",
+        keywords: [],
+      },
+    ];
+    const items = toGridItems(timeline);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      layer: "candidate",
+      source: "activity",
+      kind: "block",
+      startMinutes: 9 * 60,
+      endMinutes: 10 * 60,
+      candidateId: "act_2026-11-22_0900_abcd1234",
+    });
   });
 });

@@ -1,18 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  confirmPlannerActivityCandidate,
+  confirmPlannerTimePlan,
   createPlannerTimeEntry,
+  createPlannerTimePlan,
+  createPlannerTimeTemplate,
   deletePlannerProposal,
   deletePlannerTimeEntry,
+  deletePlannerTimePlan,
+  deletePlannerTimeTemplate,
+  dismissPlannerActivityCandidate,
   generatePlannerProposals,
   getPlannerTimeline,
   promotePlannerProposal,
   rejectPlannerProposal,
   restorePlannerTimeEntry,
   skipPlannerTimeEntry,
+  skipPlannerTimePlan,
   updatePlannerProposal,
   updatePlannerTimeEntry,
+  updatePlannerTimePlan,
+  updatePlannerTimeTemplate,
 } from "../../api/client";
 import type {
+  PlannerActivityCandidate,
+  PlannerActivityCandidateConfirmPayload,
   PlannerInboxPending,
   PlannerProposal,
   PlannerProposalUpdatePayload,
@@ -20,13 +32,27 @@ import type {
   PlannerTimeEntryCreatePayload,
   PlannerTimeEntryUpdatePayload,
   PlannerTimelineResponse,
+  PlannerTimePlan,
+  PlannerTimePlanConfirmPayload,
+  PlannerTimePlanCreatePayload,
+  PlannerTimePlanUpdatePayload,
+  PlannerTimeTemplate,
+  PlannerTimeTemplateCreatePayload,
+  PlannerTimeTemplateUpdatePayload,
 } from "../../api/types";
 import ProposalDetailPanel from "./ProposalDetailPanel";
 import DayLogPanel from "./DayLogPanel";
+import TemplatePalette from "./TemplatePalette";
 import WeekTimeGrid from "./WeekTimeGrid";
 import SplitHandle from "../../components/SplitHandle";
 import { ToastStack, useToasts } from "../../components/Toast";
 import { usePaneResize } from "../../hooks/usePaneResize";
+import {
+  addDays as addIsoDays,
+  combineDateAndTime,
+  getJstNow,
+  minutesToTimeInput,
+} from "./timeGrid";
 
 type ViewMode = "month" | "week";
 
@@ -256,6 +282,11 @@ export default function PlannerPage() {
     minutes: number;
     key: number;
   } | null>(null);
+  const [createPlanRequest, setCreatePlanRequest] = useState<{
+    date: string;
+    minutes: number;
+    key: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const { toasts, notify, dismiss } = useToasts();
@@ -304,6 +335,7 @@ export default function PlannerPage() {
     setSelectedDay(null);
     setSelectedEntryId(null);
     setCreateRequest(null);
+    setCreatePlanRequest(null);
   };
 
   const handleViewChange = (next: ViewMode) => {
@@ -352,11 +384,26 @@ export default function PlannerPage() {
     );
   }, [timeline, selectedDay]);
 
+  const selectedDayCandidates = useMemo(() => {
+    if (!timeline || !selectedDay) return [];
+    return (timeline.activity_candidates ?? []).filter(
+      (candidate) => candidate.date === selectedDay,
+    );
+  }, [timeline, selectedDay]);
+
+  const selectedDayPlans = useMemo(() => {
+    if (!timeline || !selectedDay) return [];
+    return (timeline.time_plans ?? []).filter(
+      (plan) => plan.plan_date === selectedDay && plan.status === "planned",
+    );
+  }, [timeline, selectedDay]);
+
   const handleSelectProposal = (proposalId: string) => {
     setSelectedId(proposalId);
     setSelectedDay(null);
     setSelectedEntryId(null);
     setCreateRequest(null);
+    setCreatePlanRequest(null);
   };
 
   const handleSelectDay = (date: string) => {
@@ -364,6 +411,7 @@ export default function PlannerPage() {
     setSelectedDay(date);
     setSelectedEntryId(null);
     setCreateRequest(null);
+    setCreatePlanRequest(null);
   };
 
   const handleSelectEntry = (entryId: string, date: string) => {
@@ -371,13 +419,27 @@ export default function PlannerPage() {
     setSelectedDay(date);
     setSelectedEntryId(entryId);
     setCreateRequest(null);
+    setCreatePlanRequest(null);
   };
 
   const handleCreateAt = (date: string, minutes: number) => {
     setSelectedId(null);
     setSelectedDay(date);
     setSelectedEntryId(null);
+    setCreatePlanRequest(null);
     setCreateRequest((previous) => ({
+      date,
+      minutes,
+      key: (previous?.key ?? 0) + 1,
+    }));
+  };
+
+  const handleCreatePlanAt = (date: string, minutes: number) => {
+    setSelectedId(null);
+    setSelectedDay(date);
+    setSelectedEntryId(null);
+    setCreateRequest(null);
+    setCreatePlanRequest((previous) => ({
       date,
       minutes,
       key: (previous?.key ?? 0) + 1,
@@ -466,6 +528,300 @@ export default function PlannerPage() {
     }
   };
 
+  const handleConfirmCandidate = async (
+    candidateId: string,
+    payload: PlannerActivityCandidateConfirmPayload,
+  ) => {
+    setBusy(true);
+    try {
+      const response = await confirmPlannerActivityCandidate(
+        candidateId,
+        payload,
+      );
+      if (response.overlaps.length > 0) {
+        notify(
+          `記録しました（重複: ${response.overlaps
+            .map((overlap) => overlap.title)
+            .join("、")}）`,
+        );
+      } else {
+        notify("活動ログから記録しました");
+      }
+      setSelectedEntryId(response.entry.entry_id);
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDismissCandidate = async (candidate: PlannerActivityCandidate) => {
+    setBusy(true);
+    try {
+      const skipped = await dismissPlannerActivityCandidate(
+        candidate.candidate_id,
+      );
+      notify("候補を非表示にしました", "info", {
+        label: "元に戻す",
+        onClick: async () => {
+          try {
+            await restorePlannerTimeEntry(skipped.entry_id);
+            notify("元に戻しました");
+            setRefreshKey((value) => value + 1);
+          } catch (e) {
+            notify(errorMessage(e), "error");
+          }
+        },
+      });
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreatePlan = async (payload: PlannerTimePlanCreatePayload) => {
+    setBusy(true);
+    try {
+      const plan = await createPlannerTimePlan(payload);
+      notify("予定を追加しました");
+      setSelectedDay(plan.plan_date);
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdatePlan = async (
+    planId: string,
+    payload: PlannerTimePlanUpdatePayload,
+  ) => {
+    setBusy(true);
+    try {
+      await updatePlannerTimePlan(planId, payload);
+      notify("予定を保存しました");
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmPlan = async (
+    planId: string,
+    payload: PlannerTimePlanConfirmPayload,
+  ) => {
+    setBusy(true);
+    try {
+      const response = await confirmPlannerTimePlan(planId, payload);
+      if (response.overlaps.length > 0) {
+        notify(
+          `記録しました（重複: ${response.overlaps
+            .map((overlap) => overlap.title)
+            .join("、")}）`,
+        );
+      } else {
+        notify("予定を記録にしました");
+      }
+      setSelectedEntryId(response.entry.entry_id);
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSkipPlan = async (plan: PlannerTimePlan) => {
+    setBusy(true);
+    try {
+      await skipPlannerTimePlan(plan.plan_id);
+      notify("予定をやらなかったにしました");
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePlan = async (plan: PlannerTimePlan) => {
+    setBusy(true);
+    try {
+      await deletePlannerTimePlan(plan.plan_id);
+      notify("予定を削除しました");
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateTemplate = async (
+    payload: PlannerTimeTemplateCreatePayload,
+  ) => {
+    setBusy(true);
+    try {
+      await createPlannerTimeTemplate(payload);
+      notify("テンプレートを追加しました");
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateTemplate = async (
+    templateId: string,
+    payload: PlannerTimeTemplateUpdatePayload,
+  ) => {
+    setBusy(true);
+    try {
+      await updatePlannerTimeTemplate(templateId, payload);
+      notify("テンプレートを保存しました");
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (templateId: string) => {
+    setBusy(true);
+    try {
+      await deletePlannerTimeTemplate(templateId);
+      notify("テンプレートを削除しました");
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createFromTemplate = async (
+    template: PlannerTimeTemplate,
+    date: string,
+    startMinutes: number,
+  ) => {
+    if (busy) return;
+    const current = getJstNow();
+    const duration = template.default_duration_min;
+    let start = Math.max(0, Math.min(24 * 60 - 5, startMinutes));
+    let end = Math.min(24 * 60, start + duration);
+    const isFuture =
+      date > current.date ||
+      (date === current.date && start > current.minutes);
+    if (date === current.date && !isFuture) {
+      end = Math.min(end, current.minutes);
+    }
+    if (end - start < 5) {
+      notify("記録できる時間がありません", "error");
+      return;
+    }
+    const startAt = combineDateAndTime(date, minutesToTimeInput(start));
+    const endAt =
+      end >= 24 * 60
+        ? `${addIsoDays(date, 1)}T00:00:00+09:00`
+        : combineDateAndTime(date, minutesToTimeInput(end));
+    if (!startAt || !endAt) {
+      notify("時刻の形式が正しくありません", "error");
+      return;
+    }
+    setSelectedDay(date);
+    try {
+      if (isFuture) {
+        await handleCreatePlan({
+          title: template.title,
+          category: template.category,
+          start_at: startAt,
+          end_at: endAt,
+        });
+      } else {
+        await handleCreateEntry({
+          title: template.title,
+          category: template.category,
+          start_at: startAt,
+          end_at: endAt,
+        });
+      }
+    } catch {
+      // The API error was already surfaced by the create handler.
+    }
+  };
+
+  const handleAddTemplate = (template: PlannerTimeTemplate) => {
+    if (busy) return;
+    const current = getJstNow();
+    const date = selectedDay ?? current.date;
+    const requested =
+      createRequest?.date === date
+        ? createRequest.minutes
+        : createPlanRequest?.date === date
+          ? createPlanRequest.minutes
+          : null;
+    const start =
+      requested ??
+      (date === current.date
+        ? Math.max(0, current.minutes - template.default_duration_min)
+        : 9 * 60);
+    void createFromTemplate(template, date, start);
+  };
+
+  const handleDropTemplate = (
+    date: string,
+    minutes: number,
+    templateId: string,
+  ) => {
+    if (busy) return;
+    const template = timeline?.time_templates.find(
+      (item) => item.template_id === templateId,
+    );
+    if (!template) return;
+    void createFromTemplate(template, date, minutes);
+  };
+
+  const moveOrResizeEntry = async (
+    entryId: string,
+    date: string,
+    startMinutes: number,
+    endMinutes: number,
+  ) => {
+    if (busy) return;
+    const current = getJstNow();
+    if (
+      date > current.date ||
+      (date === current.date && endMinutes > current.minutes)
+    ) {
+      return;
+    }
+    const startAt = combineDateAndTime(date, minutesToTimeInput(startMinutes));
+    const endAt =
+      endMinutes >= 24 * 60
+        ? `${addIsoDays(date, 1)}T00:00:00+09:00`
+        : combineDateAndTime(date, minutesToTimeInput(endMinutes));
+    if (!startAt || !endAt) return;
+    try {
+      await handleUpdateEntry(entryId, { start_at: startAt, end_at: endAt });
+    } catch {
+      // handleUpdateEntry already surfaced the error.
+    }
+  };
+
   const handleUpdateEntry = async (
     entryId: string,
     payload: PlannerTimeEntryUpdatePayload,
@@ -498,6 +854,11 @@ export default function PlannerPage() {
       await deletePlannerTimeEntry(entry.entry_id);
       if (selectedEntryId === entry.entry_id) {
         setSelectedEntryId(null);
+      }
+      if (entry.source === "plan") {
+        notify("記録を削除し、予定に戻しました");
+        setRefreshKey((value) => value + 1);
+        return;
       }
       notify("削除しました", "info", {
         label: "元に戻す",
@@ -534,14 +895,14 @@ export default function PlannerPage() {
       notify("この記録は非表示にできません", "error");
       return;
     }
-    if (entry.source !== "recurring") {
+    if (entry.source !== "recurring" && entry.source !== "activity") {
       notify("この記録は非表示にできません", "error");
       return;
     }
     setBusy(true);
     try {
       const skipped = await skipPlannerTimeEntry({
-        source: "recurring",
+        source: entry.source,
         source_ref: entry.source_ref,
       });
       if (selectedEntryId === entry.entry_id) {
@@ -787,11 +1148,37 @@ export default function PlannerPage() {
                     onSelectEntry={handleSelectEntry}
                     onSelectProposal={handleSelectProposal}
                     onCreateAt={handleCreateAt}
+                    onCreatePlanAt={handleCreatePlanAt}
                     onSkipRecurring={(sourceRef) =>
                       void handleSkipRecurring(sourceRef)
                     }
+                    onMoveEntry={(entryId, date, startMinutes, endMinutes) =>
+                      void moveOrResizeEntry(
+                        entryId,
+                        date,
+                        startMinutes,
+                        endMinutes,
+                      )
+                    }
+                    onResizeEntry={(entryId, date, startMinutes, endMinutes) =>
+                      void moveOrResizeEntry(
+                        entryId,
+                        date,
+                        startMinutes,
+                        endMinutes,
+                      )
+                    }
+                    onDropTemplate={handleDropTemplate}
                   />
                 </div>
+                <TemplatePalette
+                  templates={timeline.time_templates ?? []}
+                  busy={busy}
+                  onAdd={handleAddTemplate}
+                  onCreate={handleCreateTemplate}
+                  onUpdate={handleUpdateTemplate}
+                  onDelete={handleDeleteTemplate}
+                />
                 <UnscheduledProposals
                   proposals={unscheduledProposals}
                   selectedId={selectedId}
@@ -823,6 +1210,8 @@ export default function PlannerPage() {
                 <DayLogPanel
                   date={selectedDay}
                   entries={selectedDayEntries}
+                  candidates={selectedDayCandidates}
+                  plans={selectedDayPlans}
                   total={selectedDayTotal}
                   busy={busy}
                   initialCreateMinutes={
@@ -830,17 +1219,31 @@ export default function PlannerPage() {
                       ? createRequest.minutes
                       : null
                   }
+                  initialPlanMinutes={
+                    createPlanRequest?.date === selectedDay
+                      ? createPlanRequest.minutes
+                      : null
+                  }
                   createRequestKey={createRequest?.key ?? 0}
+                  planRequestKey={createPlanRequest?.key ?? 0}
                   selectedEntryId={selectedEntryId}
                   onCreate={handleCreateEntry}
                   onUpdate={handleUpdateEntry}
                   onDelete={handleDeleteEntry}
                   onSkip={handleSkipEntry}
+                  onConfirmCandidate={handleConfirmCandidate}
+                  onDismissCandidate={handleDismissCandidate}
+                  onCreatePlan={handleCreatePlan}
+                  onUpdatePlan={handleUpdatePlan}
+                  onConfirmPlan={handleConfirmPlan}
+                  onSkipPlan={handleSkipPlan}
+                  onDeletePlan={handleDeletePlan}
                   onSelectEntry={(entryId) => setSelectedEntryId(entryId)}
                   onClose={() => {
                     setSelectedDay(null);
                     setSelectedEntryId(null);
                     setCreateRequest(null);
+                    setCreatePlanRequest(null);
                   }}
                 />
               ) : null}

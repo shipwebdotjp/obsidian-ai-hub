@@ -58,6 +58,7 @@ def get_daily_structured_record(
     activity_logs: list[dict],
     agent_session_overviews: list[dict] | None = None,
     coding_session_overviews: list[dict] | None = None,
+    time_records: list[dict] | None = None,
 ) -> dict:
     """
     指定された日付の情報を構造化データとして生成。
@@ -146,6 +147,9 @@ def get_daily_structured_record(
                 ),
                 "CODING_SESSION_OVERVIEWS": json.dumps(
                     coding_session_overviews or [], ensure_ascii=False, indent=2
+                ),
+                "TIME_RECORDS": json.dumps(
+                    time_records or [], ensure_ascii=False, indent=2
                 ),
             },
         )
@@ -378,6 +382,30 @@ def load_activity_logs(target_date: datetime) -> list[dict]:
     return logs
 
 
+def load_time_records(target_date: datetime) -> list[dict]:
+    """Load confirmed planner time records for the day.
+
+    Only ``status='recorded'`` rows are passed to the summary prompt. Activity
+    candidates, skipped entries, deleted tombstones, and future plans are not
+    records and must not be summarized as time spent.
+    """
+    from obsidian_ai_hub.planner import time_entries
+
+    day = target_date.date()
+    entries = time_entries.list_entries(day, day)
+    return [
+        {
+            "start_at": entry["start_at"],
+            "end_at": entry["end_at"],
+            "title": entry["title"],
+            "category": entry.get("category"),
+            "source": entry["source"],
+            "note": entry.get("note"),
+        }
+        for entry in entries
+    ]
+
+
 def load_conversation_logs(log_file_dir: str, target_date: datetime) -> list[dict]:
     logs = []
     date_str = target_date.strftime("%Y%m%d")
@@ -404,6 +432,7 @@ def summarize_day(target_date: datetime) -> dict:
     # 1. ログのロード
     logs = load_conversation_logs(config.AI_LOG_PATH, target_date)
     activity_logs = load_activity_logs(target_date)
+    time_records = load_time_records(target_date)
     agent_session_overviews, coding_session_overviews = load_daily_session_overviews(
         target_date
     )
@@ -416,6 +445,7 @@ def summarize_day(target_date: datetime) -> dict:
         activity_logs,
         agent_session_overviews,
         coding_session_overviews,
+        time_records,
     )
 
     if not structured_record.get("summary"):

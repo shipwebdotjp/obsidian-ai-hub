@@ -1483,6 +1483,27 @@ class PlannerRecurringItem(BaseModel):
     all_day: bool = True
 
 
+class PlannerActivityCandidate(BaseModel):
+    candidate_id: str
+    date: str
+    title: str
+    category: str
+    start_at: str
+    end_at: str
+    duration_minutes: int
+    sample_count: int
+    summary: Optional[str] = None
+    keywords: list[str] = []
+
+
+class PlannerActivityCandidateConfirmRequest(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    note: Optional[str] = None
+
+
 class PlannerTimeEntry(BaseModel):
     entry_id: str
     entry_date: str
@@ -1535,13 +1556,94 @@ class PlannerDailyTotal(BaseModel):
 
 
 class PlannerTimeEntrySkipRequest(BaseModel):
-    source: Literal["recurring"]
+    source: Literal["recurring", "activity"]
     source_ref: str
 
 
 class PlannerTimeEntryRestoreResponse(BaseModel):
     entry: Optional[PlannerTimeEntry] = None
     deleted: bool = False
+
+
+class PlannerTimeTemplate(BaseModel):
+    template_id: str
+    title: str
+    category: Optional[str] = None
+    default_duration_min: int
+    color: Optional[str] = None
+    sort_order: int
+    archived: bool
+    created_at: str
+    updated_at: str
+
+
+class PlannerTimeTemplateCreateRequest(BaseModel):
+    title: str
+    category: Optional[str] = None
+    default_duration_min: int = 30
+    color: Optional[str] = None
+    sort_order: Optional[int] = None
+
+
+class PlannerTimeTemplateUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    default_duration_min: Optional[int] = None
+    color: Optional[str] = None
+    sort_order: Optional[int] = None
+    archived: Optional[bool] = None
+
+
+class PlannerTimeTemplateListResponse(BaseModel):
+    templates: list[PlannerTimeTemplate]
+
+
+class PlannerTimePlan(BaseModel):
+    plan_id: str
+    plan_date: str
+    start_at: str
+    end_at: str
+    title: str
+    category: Optional[str] = None
+    note: Optional[str] = None
+    status: str
+    record_entry_id: Optional[str] = None
+    created_at: str
+    updated_at: str
+
+
+class PlannerTimePlanCreateRequest(BaseModel):
+    title: str
+    start_at: str
+    end_at: str
+    category: Optional[str] = None
+    note: Optional[str] = None
+
+
+class PlannerTimePlanUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    note: Optional[str] = None
+
+
+class PlannerTimePlanConfirmRequest(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    note: Optional[str] = None
+
+
+class PlannerTimePlanConfirmResponse(BaseModel):
+    plan: PlannerTimePlan
+    entry: PlannerTimeEntry
+    overlaps: list[PlannerTimeEntryOverlap] = []
+
+
+class PlannerTimePlanListResponse(BaseModel):
+    plans: list[PlannerTimePlan]
 
 
 class PlannerInboxPending(BaseModel):
@@ -1584,8 +1686,11 @@ class PlannerTimelineResponse(BaseModel):
     recurring_events: list[PlannerRecurringItem]
     inbox_pending: list[PlannerInboxPending]
     ai_proposals: list[PlannerProposal]
+    activity_candidates: list[PlannerActivityCandidate] = []
     time_entries: list[PlannerTimeEntry] = []
     daily_totals: list[PlannerDailyTotal] = []
+    time_templates: list[PlannerTimeTemplate] = []
+    time_plans: list[PlannerTimePlan] = []
 
 
 class PlannerProposalListResponse(BaseModel):

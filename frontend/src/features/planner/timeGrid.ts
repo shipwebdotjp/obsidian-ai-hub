@@ -6,7 +6,13 @@ export const DEFAULT_END_MINUTES = 24 * 60;
 export const HOUR_HEIGHT = 64;
 export const SNAP_MINUTES = 5;
 
-export type GridLayer = "context" | "pending" | "proposal" | "record";
+export type GridLayer =
+  | "context"
+  | "candidate"
+  | "plan"
+  | "pending"
+  | "proposal"
+  | "record";
 export type GridKind = "block" | "marker" | "all_day";
 
 export interface JstMoment {
@@ -30,6 +36,8 @@ export interface GridItem {
   category?: string | null;
   entryId?: string;
   proposalId?: string;
+  candidateId?: string;
+  planId?: string;
   sourceRef?: string;
   ruleId?: string;
   autoRecord?: boolean;
@@ -420,6 +428,46 @@ export function toGridItems(timeline: PlannerTimelineResponse): GridItem[] {
     const dateMoment = start ?? due;
     if (dateMoment) pushAllDayItems(items, base, dateMoment, null);
   });
+
+  (timeline.activity_candidates ?? []).forEach((candidate) => {
+    const start = parseJstDateTime(candidate.start_at);
+    const end = parseJstDateTime(candidate.end_at);
+    if (!start || start.dateOnly) return;
+    const base = blockBase(
+      `candidate-${candidate.candidate_id}`,
+      "candidate",
+      "activity",
+      "candidate",
+      candidate.title,
+      {
+        candidateId: candidate.candidate_id,
+        category: candidate.category,
+        detail: candidate.summary ?? undefined,
+      },
+    );
+    pushTimedItem(items, base, start, end);
+  });
+
+  (timeline.time_plans ?? [])
+    .filter((plan) => plan.status === "planned")
+    .forEach((plan) => {
+      const start = parseJstDateTime(plan.start_at);
+      const end = parseJstDateTime(plan.end_at);
+      if (!start || start.dateOnly) return;
+      const base = blockBase(
+        `plan-${plan.plan_id}`,
+        "plan",
+        "plan",
+        plan.status,
+        plan.title,
+        {
+          planId: plan.plan_id,
+          category: plan.category,
+          detail: plan.note ?? undefined,
+        },
+      );
+      pushTimedItem(items, base, start, end);
+    });
 
   (timeline.time_entries ?? []).forEach((entry) => {
     const start = parseJstDateTime(entry.start_at);

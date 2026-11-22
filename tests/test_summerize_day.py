@@ -486,3 +486,65 @@ def test_summarize_day_llm_exhaustion_records_stage_and_preserves_summary(
     assert date_str in (detail["exception_message"] or "")
     assert len(detail["llm_calls"]) == 2
     assert all(call["status"] == "failed" for call in detail["llm_calls"])
+
+
+def test_load_time_records_only_returns_confirmed():
+    from datetime import timedelta, timezone
+
+    from obsidian_ai_hub.planner import time_entries
+
+    jst = timezone(timedelta(hours=9))
+    now = datetime(2026, 11, 20, 18, 0, tzinfo=jst)
+    time_entries.create_manual_entry(
+        title="開発",
+        start_at="2026-11-20T09:00:00+09:00",
+        end_at="2026-11-20T10:00:00+09:00",
+        now=now,
+    )
+    time_entries.upsert_skipped_activity(
+        candidate_id="act_2026-11-20_1400_abcd1234",
+        title="調査",
+        start_at="2026-11-20T14:00:00+09:00",
+        end_at="2026-11-20T14:30:00+09:00",
+        category="調査・リサーチ",
+        now=now,
+    )
+    from obsidian_ai_hub.summerize_day import load_time_records
+
+    records = load_time_records(datetime(2026, 11, 20))
+    assert [record["title"] for record in records] == ["開発"]
+    assert records[0]["category"] is None
+    assert records[0]["source"] == "manual"
+
+
+@patch("obsidian_ai_hub.summerize_day.prompt.render_prompt")
+@patch("obsidian_ai_hub.summerize_day.llm_client.generate_llm_response")
+@patch("obsidian_ai_hub.summerize_day.reader.get_daily_note_path")
+@patch("obsidian_ai_hub.summerize_day.extracter.get_frontmatter_value")
+def test_daily_prompt_receives_confirmed_time_records(
+    mock_fm, mock_path, mock_llm, mock_render
+):
+    mock_fm.return_value = None
+    mock_p = MagicMock()
+    mock_p.exists.return_value = True
+    mock_path.return_value = mock_p
+    mock_llm.return_value = json.dumps({"summary": "ok"})
+    records = [
+        {
+            "start_at": "2026-11-20T09:00:00+09:00",
+            "end_at": "2026-11-20T10:00:00+09:00",
+            "title": "開発",
+            "category": "開発",
+            "source": "manual",
+            "note": None,
+        }
+    ]
+    get_daily_structured_record(
+        datetime(2026, 11, 20),
+        "content",
+        [],
+        [],
+        time_records=records,
+    )
+    context = mock_render.call_args[0][1]
+    assert json.loads(context["TIME_RECORDS"]) == records

@@ -68,6 +68,15 @@ deep リサーチ、OpenAI 互換の OpenCode Go 呼び出しには適用しな�
 
 日次サマリーは LLM 生成後、SQLite に保存される。従来はこれとは別に Markdown ノートにも同一内容を追記していたが、人間の記述と AI の記述を混在させないためにノートへの追記は 2026-07-19 に停止した。ノートへの追記停止後も通知処理 (`notify_today_schedule.py`) は依然としてノート上の `## AIによる要約` を読み取るコードが残っており、古いノートに残る stale な要約を参照し続けるリスクがあった。これを解消するため、通知時のサマリー取得元を SQLite に統一する。
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 SQLite がサマリーの唯一の正本となり、Markdown ファイルとの二重管理が解消される。Notification 送信前にサマリーが SQLite に存在しない場合は、今日のスケジュール情報のみが通知され、昨日の要約は省略される。古いノート上の `## AIによる要約` は参照されず放置されるが、人間の記述を汚染しないという方針と一貫する。
@@ -90,6 +99,15 @@ SQLite がサマリーの唯一の正本となり、Markdown ファイルとの�
 - 既存の `send_line_push()` は `send_line_push_messages()` への薄いラッパーとして維持する。
 - HTTP送信・認証ヘッダ・成功判定の共通処理は `_post_line_push()` に集約する。
 - 月曜判定と前週ISO週キー算出は日時指定可能な内部ヘルパー (`is_monday`, `prev_iso_week_key`) に分離する。
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 
@@ -153,6 +171,15 @@ Flex Message を使わないため、リッチなレイアウトは不可能だ�
 - 「今は優先外」の30日ルール: 記録日から30日以内のものに近い候補は抑制し、30日以上経過したものは新しい活動根拠がある場合のみ再評価を許可する。いずれの場合も却下されたテーマそのものは再提案しない（既存の normalized_key 除外を維持）。
 - `LLM_CANDIDATE_COUNT` を 3 へ修正し、deep / adjacent / explore を各1件まで優先する既存の選別ロジックと整合させる。
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 - フィードバックは個人の嗜好データとしてローカル SQLite に保存し、外部の学習基盤やユーザー間共有には送らない。
@@ -193,6 +220,15 @@ Research 詳細から HITL に移動すると、従来はテーマを含む質�
 - **保存:** 自動選択が確定した場合、Coding Agent 起動前にテーマとジョブの `project_id` を同一トランザクションで更新する（`research.db.assign_project`）。失敗時も選択結果が残り、テーマとジョブのスコープが食い違わない。
 - **失敗時の挙動:** Coding Agent の失敗は web / internal へ黙って代替せず、ジョブを `failed` にする。既存の一時 detached worktree による読み取り専用調査契約は維持し、成功時のみ Vault へ保存する。
 - **公開インターフェース:** 公開 API・CLI の入力形式、明示的な `project` モード、DB スキーマは変更しない。ルーターのプロンプトと応答形式のみを構造化する。
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 
@@ -253,6 +289,15 @@ Inboxのメモ・音声転記に「明日14時から歯医者」のような予�
 4. **承認ハンドラ:** `calendar/hitl.py::add_approved_calendar_event`。却下は `phase=declined` でcomplete。承認時は `add_calendar_event.invoke(...)` を呼び、成功時 `phase=added` をcheckpointに含めた `HitlResult.complete` を返す。`phase=added` は handler 内で `update_checkpoint` せず、dispatcher の最終トランザクションで Run の status と同一トランザクション内に原子的に永続化する（handler 内の別個の非原子的書き込みによる二重登録窓を排除）。`phase=added` を再実行ガードに使い、部分失敗後の再dispatchで二重登録を防ぐ。登録は `main.py::register_hitl_handlers()` のコンポジションルートで行う。
 5. **UI:** `HitlPage.tsx` に `calendar_event` 型の `context_json` 専用表示ブロックを追加（`research_suggestion` と同パターン）。編集欄は設けず既存の承認/却下選択UIを使用。
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 - カレンダー登録は `add_calendar_event` が既存イベントを毎回新規作成するため完全な冪等ではなく、イベント追加後のDB commit失敗時には重複登録の可能性が残る。`phase=added` チェックポイントで緩和するが、research のVault保存と同様の限界を持つ。
@@ -280,6 +325,15 @@ Inboxのメモ・音声転記に「明日までに本を返す」のようなTod
 4. **承認ハンドラ:** `reminders/hitl.py::add_approved_reminder`。却下は `phase=declined` でcomplete。承認時は `add_reminder.invoke({"title":..., "due_date":...})` を呼び、成功時 `phase=added` をcheckpointに含めた `HitlResult.complete` を返す。`phase=added` はhandler内で更新せず、dispatcherの最終トランザクションでRun statusと同一トランザクション内に原子的に永続化する（二重登録窓を排除）。登録は `main.py::register_hitl_handlers()` のコンポジションルートで行う。
 5. **完了済みRunの再登録ガード:** `register_reminder_approval` は決定的 run_id を持つため、同じ内容の再マージで既存の完了済みRun（`status=completed`）が `register_run_and_questions` により `checkpoint=awaiting_approval` / `status=ready_to_resume` へ巻き戻され、既存のapprove回答が保持されたまま再dispatchで二重登録される問題があった。登録前に `get_run` で完了済みか確認し、完了済みなら再登録せず `run_id` を返すガードを追加した（`calendar/hitl.py` にも同一の潜伏バグがあるため同様に適用）。
 5. **UI:** `HitlPage.tsx` に `reminder` 型の `context_json` 専用表示ブロックを追加（`calendar_event` と同パターン）。編集欄は設けず既存の承認/却下選択UIを使用。
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 
@@ -381,6 +435,15 @@ Apple取得が失敗・利用不能の場合は、Apple項目だけを空とし�
 
 UI は「変更を保存」（編集のみ PATCH）/「却下」（確認ダイアログで理由・コメントを選び「却下を確定」）/「完全に削除」（即時 DELETE）の3操作に分離する。
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 - 昇格は HITL 承認を介さないため、既存 HITL フローの二重登録ガード（`phase=added`）は適用されない。昇格の原子性は「Apple 書き込み成功 → `transition_status('promoted')`」の順で担保し、Apple 書き込み失敗時は proposed のまま残す。Apple ツール自体は既存の `add_calendar_event` / `add_reminder` を再利用するため、登録 API の冪等性の限界は既存 HITL フローと同様に残る。
@@ -414,7 +477,7 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 ### データモデル
 
 - `planner_time_entries`: `entry_id` / `entry_date` / `start_at` / `end_at` / `title` / `category` / `note` / `source`（manual / recurring / activity / plan）/ `source_ref` / `status`（recorded / skipped / deleted）/ timestamps。
-- `source_ref` は定期が `rule_key:YYYY-MM-DD`、活動が候補ID。`(source, source_ref)` の一意索引で自動記録の重複を防ぐ。
+- `source_ref` は定期が `rule_id:YYYY-MM-DD`、活動が候補ID、予定が `plan_id`。`(source, source_ref)` の一意索引で自動記録・確定の重複を防ぐ。
 - `skipped` はUI・日合計・サマリーから除外する。復活防止と復元のためだけに保持する。
 - 月ビューは `recurring_events` の `status` を見て `skipped` を隠す。週ビューは `planned` を文脈、`recorded` を `time_entries`、`skipped` を非表示にする。
 - `planner_time_templates` はB4（v86）。既存v84の `status` CHECKを広げるv85を追加済み。
@@ -425,7 +488,7 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 
 - 手動記録はJSTで正規化し、5分未満・未来・同日外・不正カテゴリを保存しない。
 - 手動記録の削除は `status='deleted'` のトゥームストーン。取り消しは同じ行を復元する。定期・活動は削除ではなく `skipped`。
-- 定期の自動記録は直近7日を5分ごとに冪等insertし、既存行を上書きしない。
+- 定期の自動記録は `job_runner` の毎分サイクルでカーソルから日単位に冪等insertし、既存行を上書きしない。
 - やらなかったは `skipped` 行を作り、未来は行削除、過去はrecordedへ復元する。
 - 外部書き込みはない。失敗時は部分保存しない。
 
@@ -438,11 +501,20 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 3. **グリッドの日時契約**: APIでJSTに正規化し、フロントエンドは共通の `GridItem`（block / marker / all_day）に変換する。日またぎはJST 00:00で分割し、終了なしは開始時刻のマーカー、時刻なしは上部レーンに置く。自動記録は開始日セグメントだけを24:00でクリップする。
 4. **未来予定のライフサイクル**: `planner_time_plans` を記録と別テーブルにし、`planned → done | skipped | expired` とする。時刻経過では自動変換しない。確定時に `source='plan'` の記録を1回だけ作り、リンクする。未確認は7日で期限切れにし、サマリーは記録だけを読む。
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 - 定期予定を既定で記録するため、中止の「やらなかった」を忘れると実績が膨らむ。ブロック上の即時操作と、週末の記録空白の見直しで補う。
 - 自動記録のカテゴリは未設定。カテゴリ別の振り返りは手動記録が中心になる。
-- 未来のローカル予定はv1では作れない。必要ならB4で記録と別モデルを追加する。
+- 未来のローカル予定は記録と別テーブルに分離したため、記録の集計と予定の状態管理を混ぜずに済む。一方、予定と記録のリンクを保つ処理が必要になる。
 - 5分未満の記録は作れない。1分単位の計画はしない方針に合わせる。
 
 ## ヘルスケア: Apple Health export の分離DB・全種raw保存（スキーマ v1）
@@ -472,6 +544,15 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 3. **CLI** (`import_apple_health.py` 薄ラッパ＋`main.py --import-apple-health` 統合): `--healthcare-export-dir/--healthcare-batch-size/--healthcare-dry-run` を `run_and_log("import_apple_health")` で実行。`--batch-size` は `_positive_int` で正数バリデーション。
 4. **設定** (`config.yml`): `healthcare: { sqlite_path, export_dir }` を既定 `~/.config/obsidian-ai-hub/healthcare.*` に追加。
 5. **テスト** (`tests/healthcare/`): `fixtures/export_mini.xml`（7 records/1 workout/1 activity）＋`ecg_mini.csv`、helpers の遅延読込（`lru_cache`＋`__getattr__`）と `ECG_DATE` 導出、22 passed（ECG冪等・失敗時rollback・dry-run/batch-sizeバリデーション含む）。
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 
@@ -515,6 +596,15 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 4. **UI** (`HealthcareImportDialog.tsx`): D&D ドロップゾーン＋ファイル選択＋サーバーパス入力。取込後は新規/重複/ECG 件数を表示し、健康 overview を再取得。
 5. **設定/テスト**: `HEALTHCARE_IMPORT_STAGING_DIR` を追加（既定 `~/.config/obsidian-ai-hub/healthcare/staging`、test は隔離）。zip 展開の拒否系と、multipart→取込→同一 zip 再取込で `ignored_duplicates` 全件（差分）の縦断テストを追加。
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 - 同期リクエストのため、初回の巨大 export は待ち時間が長く、リバースプロキシ（Tailscale funnel 等）で timeout し得る。その場合はサーバー側パス指定（アップロード無し）を推奨。将来は同一 service を流用して背景実行＋ポーリングへ拡張可能。
@@ -546,6 +636,15 @@ OpenAI Responses API は `max_output_tokens`、Chat Completions は `max_complet
 1. **UI（`AgentsPage.tsx`）**：エージェント編集フォームに「高度なパラメーター」折り畳み（`<details>`、既定で閉）。`max_tokens` は数値入力、`reasoning.effort` は自由入力。保存時に `buildAdvancedParams()` で `{max_tokens?: int, reasoning?: {effort}}` を構築。プロンプトテンプレート管理は編集時のみ表示（追加・編集・削除）、チャット入力欄の「テンプレート」ボタンでドロップダウンを表示し選択で入力を置き換え。
 2. **将来拡張**：変数展開（例 `{{今日の日付}}`）はフェーズ2へ延期。AI側はまだ何もしない。
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 - 1フィールドで `max_tokens` を統一したため、Responses API の `max_output_tokens` との厳密な差異を UI で意識できないが、LangChain の吸収により実用上の問題はなく複雑性を下げられる。
@@ -565,6 +664,15 @@ OpenAI Responses API は `max_output_tokens`、Chat Completions は `max_complet
 `/api/v1/vault-search`（同期 `def` ルート）が FastAPI のスレッドプールで実行される一方、インデックスはモジュールレベルの遅延シングルトンだったため、作成スレッドと異なるスレッドからの `index.search()` で `sqlite3.ProgrammingError`（`check_same_thread=True` の既定契約）が発生し 500 になった。md-hybrid-search は `sqlite3.connect()` を既定設定で開くため、これは使い方の問題である。
 
 ライブラリ作者が同一人物でありライブラリ側の修正も可能だったが、`check_same_thread=False` の追加だけではスレッド安全が保証されず（直列化は利用者責任になる）、直列化ロックの追加もライブラリの公開契約を広げる変更になるため見送った。アプリ側で `max_workers=1` のexecutorに固定すれば、SQLite契約を遵守しつつ同時検索の直列化も得られる。
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 
@@ -586,6 +694,15 @@ OpenAI Responses API は `max_output_tokens`、Chat Completions は `max_complet
 - ツール結果は `agent_runs.tool_calls_json` に文字列として保存され、生 SSE は2000文字、DB は20000文字で切り詰められる。画像バイト列を返すと失われるため、結果は小さな参照（`media_id`/`url`/`mime_type`/寸法）に限定する。
 - ファイルパスをクライアントに渡すと path traversal の検証点が増える。`media_id` を唯一の識別子にし、行の `relative_path` と設定ルートの containment を serving 時に再検証する。
 - アプリ外へのファイル書込みと外部API送信を伴うため、`docs/development-quality-playbook.md` の操作シナリオ契約に従い、provider を fake に差し替えた縦断テスト（`tests/test_image_generate.py`）で保存→記録→配信→失敗補償を通す。
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 
@@ -656,6 +773,15 @@ Status: Accepted (2026-09-26)。
    - API 呼び出し前に `creating` ステータスを永続化し、Gmail API の `users.drafts.create` 成功後に受領情報（`gmail_draft_id`, `gmail_message_id`, `gmail_thread_id`）とともに `created` へ更新する。
    - 同一の `request_key` で完了済みの呼び出しは、Gmail API を再呼び出しせず保存済みの受領情報を返す。
    - 呼び出し途中のクラッシュやネットワーク不確実性が発生した場合は `unknown` ステータスに遷移し、同じキーでの自動再試行を禁止する。人間が Gmail の「下書き」を確認した上で再投入を行う安全設計とする。
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 
@@ -783,6 +909,15 @@ v74 の初期値 `skipped` は、API 呼出し中の例外や停止後にも「�
 | 読取 | `articles.id` / `rss_sources.id` | 記事 ID・ソース ID | Web API の正規化・フィルタ | 予期しない例外は 500 として表面化 | なし |
 | 表示 | API 応答（保持期間内） | `articles.id` | React NEWS 画面 | 取得失敗はエラー表示。ローカル保存なし | なし |
 
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
+
 ### トレードオフ
 
 - ai-news-brief-ja のスキーマ変更（列名・保持期間）に追従する必要がある。契約は
@@ -831,6 +966,15 @@ GitHub Trending（`category = 'opensource'`）は「人気」の軸で動き、�
 | 読取（OSS） | `articles.category = 'opensource'` | `articles.id` | Web API の正規化 | 予期しない例外は 500 として表面化 | なし |
 | 読取（キーワード） | `tag_daily_stats` の直近 N 日 / 直前 M 日 | `tag` | Web API の velocity 計算 | 同上 | なし |
 | 表示 | API 応答（現在のランキングと保持期間内の記事） | `articles.id` / `tag` | React トレンド画面 | 取得失敗はエラー表示。ローカル保存なし | なし |
+
+### 追記（2026-11-22）: B3/B4の実装
+
+- **活動ログ候補（B3）**: `activity_logs` を同一カテゴリ・30分ギャップでセッション化し、最終サンプル+15分を終了とする。未来・確定記録と50%以上重なる候補・確定/却下済み `source_ref` は出さない。候補IDは `act_<date>_<HHMM>_<sha1(category)[:8]>`。確定は `source='activity'` の記録、却下は `skipped` 行で永続化し、活動ログは書き換えない。
+- **テンプレート（B4）**: `planner_time_templates` にCRUDを追加。パレットのクリックで選択日（なければ今日）に既定長の記録を作り、ドラッグで落とした時刻から作る。未来へ落とした場合は予定を作る。テンプレート削除は過去の記録に影響しない。
+- **未来の予定（B4）**: `planner_time_plans` は `planned → done | skipped | expired`。時刻経過では自動変換せず、7日で `expired`。確定は記録作成とリンクを同一トランザクションで行い、二重確定は409。リンク付き予定の削除は409、リンク先記録の削除は予定を `planned` に戻す。
+- **ドラッグ（B4）**: 記録ブロックの移動・下端リサイズを5分スナップで実装。移動は日付を変えず、日またぎは作らない。
+- **サマリー（B4）**: 日次サマリーは `status='recorded'` の時間記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。週次は日次を入力にする。
+- **スキーマ**: v86でテンプレートと予定テーブルを追加。v85は旧v84の `status` CHECKを `deleted` 許可へ広げる。
 
 ### トレードオフ
 

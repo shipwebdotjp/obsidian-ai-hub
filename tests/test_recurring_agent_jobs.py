@@ -614,3 +614,20 @@ def test_runner_cycle_materializes_planner_recurring(isolated_jobs, monkeypatch)
         "processed_to": "2026-09-17",
         "error": None,
     }
+
+
+def test_runner_cycle_expires_planner_plans(isolated_jobs, monkeypatch):
+    from obsidian_ai_hub.planner import time_plans
+
+    calls = []
+
+    def fake_expire(now=None, **kwargs):
+        calls.append(now)
+        return 2
+
+    monkeypatch.setattr(time_plans, "expire_plans", fake_expire)
+    now = datetime(2026, 9, 17, 7, 0, 5)
+    result = job_runner.run_cycle(now=now)
+
+    assert calls == [now]
+    assert result["planner_plans_expired"] == 2

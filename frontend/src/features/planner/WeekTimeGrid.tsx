@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import type { PlannerTimelineResponse } from "../../api/types";
 import {
   HOUR_HEIGHT,
   type GridItem,
   type LayoutItem,
   addDays,
+  combineDateAndTime,
   computeOverlapLayout,
   computeVisibleRange,
   formatDuration,
@@ -46,6 +48,12 @@ function blockClass(item: GridItem): string {
       return "bg-slate-600 text-white";
     }
     return CATEGORY_STYLES[item.category ?? ""] ?? "bg-slate-500 text-white";
+  }
+  if (item.layer === "plan") {
+    return "border-2 border-dashed border-indigo-400 bg-indigo-50 text-indigo-900";
+  }
+  if (item.layer === "candidate") {
+    return "border border-dashed border-slate-500 bg-slate-100 text-slate-700";
   }
   if (item.layer === "proposal") {
     return "border border-dashed border-purple-400 bg-purple-50 text-purple-900";
@@ -90,6 +98,8 @@ function TimeBlock({
   onSelectEntry,
   onSelectProposal,
   onSkipRecurring,
+  onMoveEntry,
+  onResizeEntry,
 }: {
   item: LayoutItem;
   rangeStart: number;
@@ -101,15 +111,55 @@ function TimeBlock({
   onSelectEntry: (entryId: string, date: string) => void;
   onSelectProposal: (proposalId: string) => void;
   onSkipRecurring?: (sourceRef: string) => void;
+  onMoveEntry?: (
+    entryId: string,
+    date: string,
+    startMinutes: number,
+    endMinutes: number,
+  ) => void;
+  onResizeEntry?: (
+    entryId: string,
+    date: string,
+    startMinutes: number,
+    endMinutes: number,
+  ) => void;
 }) {
   const start = item.startMinutes ?? rangeStart;
   const end = item.endMinutes ?? start;
-  const top = ((start - rangeStart) / 60) * HOUR_HEIGHT;
-  const rawHeight = ((end - start) / 60) * HOUR_HEIGHT;
-  const blockHeight = Math.max(8, Math.min(rawHeight, containerHeight - top));
   const width = 100 / item.columnCount;
   const left = item.column * width;
+  const dragEnabled =
+    item.layer === "record" &&
+    item.status === "recorded" &&
+    Boolean(item.entryId) &&
+    Boolean(onMoveEntry) &&
+    Boolean(onResizeEntry);
+  const [drag, setDrag] = useState<{
+    mode: "move" | "resize";
+    delta: number;
+  } | null>(null);
+  const dragMovedRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const previewDelta =
+    drag?.mode === "move" ? drag.delta : 0;
+  const previewEnd =
+    drag?.mode === "resize" ? end + drag.delta : end;
+  const top = ((start - rangeStart) / 60) * HOUR_HEIGHT + (previewDelta / 60) * HOUR_HEIGHT;
+  const rawHeight = ((previewEnd - start) / 60) * HOUR_HEIGHT;
+  const blockHeight = Math.max(8, Math.min(rawHeight, containerHeight - top));
   const compact = blockHeight < 20;
+  const planUnconfirmed =
+    item.layer === "plan" &&
+    item.status === "planned" &&
+    (item.date < nowDate ||
+      (item.date === nowDate && (item.endMinutes ?? 0) <= nowMinutes));
   const autoRecordPending =
     item.layer === "context" &&
     item.source === "recurring" &&
@@ -117,7 +167,11 @@ function TimeBlock({
     item.autoRecord !== false &&
     (item.date < nowDate ||
       (item.date === nowDate && (item.endMinutes ?? 0) <= nowMinutes));
-  const clickable = item.layer === "record" || item.layer === "proposal";
+  const clickable =
+    item.layer === "record" ||
+    item.layer === "proposal" ||
+    item.layer === "candidate" ||
+    item.layer === "plan";
   const canSkip =
     item.layer === "context" &&
     item.source === "recurring" &&
@@ -127,6 +181,10 @@ function TimeBlock({
     Boolean(onSkipRecurring);
 
   const handleClick = () => {
+    if (dragMovedRef.current) {
+      dragMovedRef.current = false;
+      return;
+    }
     if (item.layer === "record" && item.entryId) {
       onSelectEntry(item.entryId, item.date);
     } else if (item.layer === "proposal" && item.proposalId) {
@@ -136,13 +194,80 @@ function TimeBlock({
     }
   };
 
+  const beginDrag = (
+    event: ReactPointerEvent,
+    mode: "move" | "resize",
+  ) => {
+    if (!dragEnabled || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragCleanupRef.current?.();
+    const startY = event.clientY;
+    let delta = 0;
+    dragMovedRef.current = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      dragCleanupRef.current = null;
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      delta = snapMinutes(((moveEvent.clientY - startY) / HOUR_HEIGHT) * 60);
+      if (Math.abs(moveEvent.clientY - startY) > 3) {
+        dragMovedRef.current = true;
+      }
+      setDrag({ mode, delta });
+    };
+    const onCancel = () => {
+      cleanup();
+      dragMovedRef.current = false;
+      setDrag(null);
+    };
+    const onUp = () => {
+      cleanup();
+      setDrag(null);
+      if (!dragMovedRef.current || delta === 0) {
+        dragMovedRef.current = false;
+        return;
+      }
+      if (mode === "resize") {
+        // The resize handle stops click propagation, so no click needs
+        // suppressing. Reset immediately to avoid swallowing the next click.
+        dragMovedRef.current = false;
+      }
+      if (mode === "move") {
+        const duration = end - start;
+        const nextStart = Math.max(
+          0,
+          Math.min(24 * 60 - duration, start + delta),
+        );
+        onMoveEntry?.(item.entryId!, item.date, nextStart, nextStart + duration);
+      } else {
+        const nextEnd = Math.max(
+          start + 5,
+          Math.min(24 * 60, end + delta),
+        );
+        onResizeEntry?.(item.entryId!, item.date, start, nextEnd);
+      }
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
   return (
     <div
       className={`group absolute overflow-hidden rounded px-1 py-0.5 text-[10px] leading-tight shadow-sm ${
-        clickable ? "cursor-pointer" : "cursor-default"
+        dragEnabled
+          ? "cursor-move"
+          : clickable
+            ? "cursor-pointer"
+            : "cursor-default"
       } ${blockClass(item)} ${
         selected ? "ring-2 ring-slate-900 ring-offset-1" : ""
-      }`}
+      } ${drag ? "z-30 opacity-80" : ""}`}
       style={{
         top,
         height: blockHeight,
@@ -152,10 +277,22 @@ function TimeBlock({
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
       aria-label={`${item.title} ${formatMinutes(start)}-${formatMinutes(end)}`}
-      title={`${itemLabel(item)}${autoRecordPending ? "（自動記録待ち）" : ""}`}
+      title={`${itemLabel(item)}${autoRecordPending ? "（自動記録待ち）" : ""}${
+        planUnconfirmed ? "（未確認）" : ""
+      }`}
       data-testid="planner-time-block"
       data-layer={item.layer}
       data-source={item.source}
+      onPointerDown={(event) => {
+        if (
+          (event.target as HTMLElement).closest(
+            'button,[role="separator"]',
+          )
+        ) {
+          return;
+        }
+        beginDrag(event, "move");
+      }}
       onClick={(event) => {
         event.stopPropagation();
         handleClick();
@@ -185,6 +322,15 @@ function TimeBlock({
           {item.continuesAfter ? " →" : ""}
         </div>
       ) : null}
+      {planUnconfirmed ? (
+        <span
+          className="absolute bottom-0 right-0 rounded bg-amber-200 px-1 text-[8px] leading-tight text-amber-900"
+          title="未確認の予定"
+          data-testid="planner-plan-unconfirmed"
+        >
+          未確認
+        </span>
+      ) : null}
       {autoRecordPending ? (
         <span
           className="absolute bottom-0 right-0 rounded bg-amber-200 px-1 text-[8px] leading-tight text-amber-900"
@@ -206,6 +352,16 @@ function TimeBlock({
         >
           ×
         </button>
+      ) : null}
+      {dragEnabled ? (
+        <div
+          role="separator"
+          aria-label="終了時刻を変更"
+          data-testid="planner-resize-handle"
+          className="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize bg-slate-900/20 opacity-0 group-hover:opacity-100"
+          onPointerDown={(event) => beginDrag(event, "resize")}
+          onClick={(event) => event.stopPropagation()}
+        />
       ) : null}
     </div>
   );
@@ -253,7 +409,11 @@ export default function WeekTimeGrid({
   onSelectEntry,
   onSelectProposal,
   onCreateAt,
+  onCreatePlanAt,
   onSkipRecurring,
+  onMoveEntry,
+  onResizeEntry,
+  onDropTemplate,
 }: {
   timeline: PlannerTimelineResponse;
   weekStart: Date;
@@ -263,7 +423,25 @@ export default function WeekTimeGrid({
   onSelectEntry: (entryId: string, date: string) => void;
   onSelectProposal: (proposalId: string) => void;
   onCreateAt: (date: string, minutes: number) => void;
+  onCreatePlanAt: (date: string, minutes: number) => void;
   onSkipRecurring?: (sourceRef: string) => void;
+  onMoveEntry?: (
+    entryId: string,
+    date: string,
+    startMinutes: number,
+    endMinutes: number,
+  ) => void;
+  onResizeEntry?: (
+    entryId: string,
+    date: string,
+    startMinutes: number,
+    endMinutes: number,
+  ) => void;
+  onDropTemplate?: (
+    date: string,
+    minutes: number,
+    templateId: string,
+  ) => void;
 }) {
   const [now, setNow] = useState(getJstNow);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -449,7 +627,14 @@ export default function WeekTimeGrid({
           </div>
           {days.map((date) => {
             const dayItems = itemsForDate(items, date);
-            const layers = ["context", "pending", "proposal", "record"] as const;
+            const layers = [
+              "context",
+              "candidate",
+              "plan",
+              "pending",
+              "proposal",
+              "record",
+            ] as const;
             const markers = dayItems.filter((item) => item.kind === "marker");
             const isToday = date === now.date;
             const nowTop =
@@ -474,10 +659,41 @@ export default function WeekTimeGrid({
                   const minutes = snapMinutes(
                     range.startMinutes + (y / HOUR_HEIGHT) * 60,
                   );
-                  onCreateAt(
-                    date,
-                    Math.max(range.startMinutes, Math.min(range.endMinutes, minutes)),
+                  const bounded = Math.max(
+                    range.startMinutes,
+                    Math.min(range.endMinutes, minutes),
                   );
+                  const isFuture =
+                    date > now.date ||
+                    (date === now.date && bounded > now.minutes);
+                  if (isFuture) onCreatePlanAt(date, bounded);
+                  else onCreateAt(date, bounded);
+                }}
+                onDragOver={(event) => {
+                  if (
+                    event.dataTransfer.types.includes(
+                      "application/x-planner-template",
+                    )
+                  ) {
+                    event.preventDefault();
+                  }
+                }}
+                onDrop={(event) => {
+                  const templateId = event.dataTransfer.getData(
+                    "application/x-planner-template",
+                  );
+                  if (!templateId) return;
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const y = event.clientY - rect.top;
+                  const minutes = snapMinutes(
+                    range.startMinutes + (y / HOUR_HEIGHT) * 60,
+                  );
+                  const bounded = Math.max(
+                    range.startMinutes,
+                    Math.min(range.endMinutes, minutes),
+                  );
+                  onDropTemplate?.(date, bounded, templateId);
                 }}
               >
                 {layers.map((layer) => {
@@ -501,6 +717,8 @@ export default function WeekTimeGrid({
                       onSelectEntry={onSelectEntry}
                       onSelectProposal={onSelectProposal}
                       onSkipRecurring={onSkipRecurring}
+                      onMoveEntry={onMoveEntry}
+                      onResizeEntry={onResizeEntry}
                     />
                   ));
                 })}

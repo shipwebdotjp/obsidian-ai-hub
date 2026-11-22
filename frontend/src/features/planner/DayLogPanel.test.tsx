@@ -29,15 +29,26 @@ function renderPanel(
   const props = {
     date: "2020-01-01",
     entries: [],
+    candidates: [],
+    plans: [],
     total: null,
     busy: false,
     initialCreateMinutes: null,
+    initialPlanMinutes: null,
     createRequestKey: 0,
+    planRequestKey: 0,
     selectedEntryId: null,
     onCreate: vi.fn().mockResolvedValue(undefined),
     onUpdate: vi.fn().mockResolvedValue(undefined),
     onDelete: vi.fn().mockResolvedValue(undefined),
     onSkip: vi.fn().mockResolvedValue(undefined),
+    onConfirmCandidate: vi.fn().mockResolvedValue(undefined),
+    onDismissCandidate: vi.fn().mockResolvedValue(undefined),
+    onCreatePlan: vi.fn().mockResolvedValue(undefined),
+    onUpdatePlan: vi.fn().mockResolvedValue(undefined),
+    onConfirmPlan: vi.fn().mockResolvedValue(undefined),
+    onSkipPlan: vi.fn().mockResolvedValue(undefined),
+    onDeletePlan: vi.fn().mockResolvedValue(undefined),
     onSelectEntry: vi.fn(),
     onClose: vi.fn(),
     ...overrides,
@@ -147,5 +158,112 @@ describe("DayLogPanel", () => {
       entries: [makeEntry({ entry_date: "2020-01-02" })],
     });
     expect(screen.queryByTestId("planner-log-row")).not.toBeInTheDocument();
+  });
+});
+
+describe("DayLogPanel activity candidates", () => {
+  const candidate = {
+    candidate_id: "act_2020-01-01_0900_abcd1234",
+    date: "2020-01-01",
+    title: "開発",
+    category: "開発",
+    start_at: "2020-01-01T09:00:00+09:00",
+    end_at: "2020-01-01T10:00:00+09:00",
+    duration_minutes: 60,
+    sample_count: 4,
+    summary: "エディタで実装",
+    keywords: [],
+  };
+
+  it("shows candidates and dismisses one", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ candidates: [candidate] });
+    expect(screen.getByTestId("planner-candidate-row")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "違う" }));
+    expect(props.onDismissCandidate).toHaveBeenCalledWith(candidate);
+  });
+
+  it("confirms a candidate with editable values", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ candidates: [candidate] });
+    await user.click(screen.getByRole("button", { name: "記録する" }));
+    const title = screen.getByLabelText("タイトル");
+    await user.clear(title);
+    await user.type(title, "開発（確定）");
+    await user.click(screen.getByTestId("planner-save-entry"));
+
+    await waitFor(() => {
+      expect(props.onConfirmCandidate).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onConfirmCandidate).toHaveBeenCalledWith(
+      candidate.candidate_id,
+      expect.objectContaining({
+        title: "開発（確定）",
+        category: "開発",
+        start_at: "2020-01-01T09:00:00+09:00",
+        end_at: "2020-01-01T10:00:00+09:00",
+      }),
+    );
+  });
+});
+
+describe("DayLogPanel future plans", () => {
+  const plan = {
+    plan_id: "ptp_1",
+    plan_date: "2020-01-01",
+    start_at: "2020-01-01T09:00:00+09:00",
+    end_at: "2020-01-01T10:00:00+09:00",
+    title: "開発予定",
+    category: "開発",
+    note: null,
+    status: "planned" as const,
+    record_entry_id: null,
+    created_at: "2020-01-01T09:00:00+09:00",
+    updated_at: "2020-01-01T09:00:00+09:00",
+  };
+
+  it("confirms an ended plan into a record", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ plans: [plan] });
+    expect(screen.getByTestId("planner-plan-row")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "記録にする" }));
+    await user.click(screen.getByTestId("planner-save-entry"));
+    await waitFor(() => {
+      expect(props.onConfirmPlan).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onConfirmPlan).toHaveBeenCalledWith(
+      "ptp_1",
+      expect.objectContaining({
+        title: "開発予定",
+        start_at: "2020-01-01T09:00:00+09:00",
+        end_at: "2020-01-01T10:00:00+09:00",
+      }),
+    );
+  });
+
+  it("skips and deletes a plan", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ plans: [plan] });
+    await user.click(screen.getByRole("button", { name: "やらなかった" }));
+    expect(props.onSkipPlan).toHaveBeenCalledWith(plan);
+    await user.click(screen.getByRole("button", { name: "削除" }));
+    expect(props.onDeletePlan).toHaveBeenCalledWith(plan);
+  });
+
+  it("creates a future plan from the plan form", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ date: "2099-01-01" });
+    await user.click(screen.getByTestId("planner-add-plan"));
+    await user.type(screen.getByLabelText("タイトル"), "未来の予定");
+    await user.click(screen.getByTestId("planner-save-entry"));
+    await waitFor(() => {
+      expect(props.onCreatePlan).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onCreatePlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "未来の予定",
+        start_at: expect.stringContaining("2099-01-01T"),
+      }),
+    );
   });
 });

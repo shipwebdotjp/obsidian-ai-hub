@@ -72,27 +72,27 @@
 
 ## Phase B3: 活動ログ候補
 
-- [ ] `planner/activity_candidates.py` を追加する: 30分ギャップでセッション化、末尾+15分、未来除外、記録と50%以上重なる候補を除外。
-- [ ] timeline に `activity_candidates` を追加する。
-- [ ] `POST /planner/activity-candidates/{candidate_id}/confirm` と `.../dismiss` を追加する（candidate は再導出で検証）。
-- [ ] `source=activity` の recorded/skipped 行で候補の確定・却下を永続化する。
-- [ ] UI: 破線の候補ブロック、日パネルで「記録する」「違う」、確定時のタイトル・時間編集。
-- [ ] tests: セッション化、重複抑制、確定・却下、再導出、`activity_logs` 非破壊。
-- [ ] sandbox で活動ログ候補の表示・確定・却下を確認する。確認用の記録を削除する。
-- [ ] `user-guide/docs/features/planner.md` に候補の説明を追記する。
+- [x] `planner/activity_candidates.py` を追加する: 30分ギャップでセッション化、末尾+15分、未来除外、記録と50%以上重なる候補を除外。
+- [x] timeline に `activity_candidates` を追加する。
+- [x] `POST /planner/activity-candidates/{candidate_id}/confirm` と `.../dismiss` を追加する（candidate は再導出で検証）。
+- [x] `source=activity` の recorded/skipped 行で候補の確定・却下を永続化する。
+- [x] UI: 破線の候補ブロック、日パネルで「記録する」「違う」、確定時のタイトル・時間編集。
+- [x] tests: セッション化、重複抑制、確定・却下、再導出、`activity_logs` 非破壊。
+- [x] sandbox で活動ログ候補の表示・確定・却下を確認する。確認用の記録を削除する。
+- [x] `user-guide/docs/features/planner.md` に候補の説明を追記する。
 
 ## Phase B4: テンプレート・未来の予定・サマリー
 
-- [ ] migration v86: `planner_time_templates` と `planner_time_plans` を追加する。
-- [ ] テンプレートの CRUD API と `DayLogPanel` / 週ビュー下部のパレットを追加する。
-- [ ] テンプレートのクリック追加と、過去時間へのドラッグ追加を実装する（5分スナップ）。
-- [ ] 記録ブロックのドラッグ移動・リサイズを実装する（5分スナップ）。
-- [ ] 未来のローカル予定を `planner_time_plans` の別テーブルで追加する。`planned → done | skipped | expired`、時刻経過では自動変換しない、未確認は7日で expired。
-- [ ] 予定の confirm（記録作成＋リンク）、skip、expire、記録リンク付き削除の409、記録削除時の予定復帰を実装する。
-- [ ] 日次/週次サマリーに確定記録だけを渡す。候補・スキップ・未来予定は渡さない。
-- [ ] tests: テンプレート CRUD、ドラッグの純関数、予定の状態遷移、二重確定、期限切れ、リンク/削除、未来予定と記録の分離、サマリー入力の境界。
-- [ ] `user-guide/docs/features/planner.md` とサマリーのガイドを更新する。
-- [ ] sandbox でテンプレート追加→ドラッグ→記録、未来予定、サマリー入力の境界を確認する。
+- [x] migration v86: `planner_time_templates` と `planner_time_plans` を追加する。
+- [x] テンプレートの CRUD API と `DayLogPanel` / 週ビュー下部のパレットを追加する。
+- [x] テンプレートのクリック追加と、過去時間へのドラッグ追加を実装する（5分スナップ）。
+- [x] 記録ブロックのドラッグ移動・リサイズを実装する（5分スナップ）。
+- [x] 未来のローカル予定を `planner_time_plans` の別テーブルで追加する。`planned → done | skipped | expired`、時刻経過では自動変換しない、未確認は7日で expired。
+- [x] 予定の confirm（記録作成＋リンク）、skip、expire、記録リンク付き削除の409、記録削除時の予定復帰を実装する。
+- [x] 日次/週次サマリーに確定記録だけを渡す。候補・スキップ・未来予定は渡さない。
+- [x] tests: テンプレート CRUD、ドラッグの純関数、予定の状態遷移、二重確定、期限切れ、リンク/削除、未来予定と記録の分離、サマリー入力の境界。
+- [x] `user-guide/docs/features/planner.md` とサマリーのガイドを更新する。
+- [x] sandbox でテンプレート追加→ドラッグ→記録、未来予定、サマリー入力の境界を確認する。
 
 ## 品質ゲート
 

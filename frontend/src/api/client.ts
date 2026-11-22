@@ -30,6 +30,8 @@ import type {
   EditOptionsResponse,
   Person,
   PlannerGenerateResponse,
+  PlannerActivityCandidate,
+  PlannerActivityCandidateConfirmPayload,
   PlannerProposal,
   PlannerProposalListResponse,
   PlannerProposalUpdatePayload,
@@ -41,6 +43,14 @@ import type {
   PlannerTimeEntryRestoreResponse,
   PlannerTimeEntrySkipPayload,
   PlannerTimeEntryUpdatePayload,
+  PlannerTimePlan,
+  PlannerTimePlanConfirmPayload,
+  PlannerTimePlanConfirmResponse,
+  PlannerTimePlanCreatePayload,
+  PlannerTimePlanUpdatePayload,
+  PlannerTimeTemplate,
+  PlannerTimeTemplateCreatePayload,
+  PlannerTimeTemplateUpdatePayload,
   Agent,
   AgentTool,
   AgentSession,
@@ -1034,6 +1044,25 @@ export function createPlannerTimeEntry(
   });
 }
 
+export function confirmPlannerActivityCandidate(
+  candidateId: string,
+  payload: PlannerActivityCandidateConfirmPayload,
+): Promise<PlannerTimeEntryMutationResponse> {
+  return request<PlannerTimeEntryMutationResponse>(
+    `/api/v1/planner/activity-candidates/${encodeURIComponent(candidateId)}/confirm`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
+export function dismissPlannerActivityCandidate(
+  candidateId: string,
+): Promise<PlannerTimeEntry> {
+  return request<PlannerTimeEntry>(
+    `/api/v1/planner/activity-candidates/${encodeURIComponent(candidateId)}/dismiss`,
+    { method: "POST" },
+  );
+}
+
 export function updatePlannerTimeEntry(
   entryId: string,
   payload: PlannerTimeEntryUpdatePayload,
@@ -1065,6 +1094,85 @@ export function restorePlannerTimeEntry(
 ): Promise<PlannerTimeEntryRestoreResponse> {
   return request<PlannerTimeEntryRestoreResponse>(
     `/api/v1/planner/time-entries/${encodeURIComponent(entryId)}/restore`,
+    { method: "POST" },
+  );
+}
+
+export function listPlannerTimeTemplates(
+  includeArchived = false,
+): Promise<{ templates: PlannerTimeTemplate[] }> {
+  return request<{ templates: PlannerTimeTemplate[] }>(
+    withQuery("/api/v1/planner/time-templates", {
+      include_archived: includeArchived,
+    }),
+  );
+}
+
+export function createPlannerTimeTemplate(
+  payload: PlannerTimeTemplateCreatePayload,
+): Promise<PlannerTimeTemplate> {
+  return request<PlannerTimeTemplate>("/api/v1/planner/time-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlannerTimeTemplate(
+  templateId: string,
+  payload: PlannerTimeTemplateUpdatePayload,
+): Promise<PlannerTimeTemplate> {
+  return request<PlannerTimeTemplate>(
+    `/api/v1/planner/time-templates/${encodeURIComponent(templateId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+}
+
+export function deletePlannerTimeTemplate(templateId: string): Promise<void> {
+  return request<void>(
+    `/api/v1/planner/time-templates/${encodeURIComponent(templateId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function createPlannerTimePlan(
+  payload: PlannerTimePlanCreatePayload,
+): Promise<PlannerTimePlan> {
+  return request<PlannerTimePlan>("/api/v1/planner/time-plans", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlannerTimePlan(
+  planId: string,
+  payload: PlannerTimePlanUpdatePayload,
+): Promise<PlannerTimePlan> {
+  return request<PlannerTimePlan>(
+    `/api/v1/planner/time-plans/${encodeURIComponent(planId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+}
+
+export function deletePlannerTimePlan(planId: string): Promise<void> {
+  return request<void>(
+    `/api/v1/planner/time-plans/${encodeURIComponent(planId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function confirmPlannerTimePlan(
+  planId: string,
+  payload: PlannerTimePlanConfirmPayload,
+): Promise<PlannerTimePlanConfirmResponse> {
+  return request<PlannerTimePlanConfirmResponse>(
+    `/api/v1/planner/time-plans/${encodeURIComponent(planId)}/confirm`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
+export function skipPlannerTimePlan(planId: string): Promise<PlannerTimePlan> {
+  return request<PlannerTimePlan>(
+    `/api/v1/planner/time-plans/${encodeURIComponent(planId)}/skip`,
     { method: "POST" },
   );
 }

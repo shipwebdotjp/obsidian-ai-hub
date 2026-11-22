@@ -816,6 +816,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 84:
         run_migration_v85(conn)
 
+    if current_version <= 85:
+        run_migration_v86(conn)
+
     return conn
 
 
@@ -2162,6 +2165,55 @@ def run_migration_v85(conn: sqlite3.Connection) -> None:
     )
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA user_version = 85;")
+    conn.commit()
+
+
+def run_migration_v86(conn: sqlite3.Connection) -> None:
+    """Run migration for version 86 (planner templates and future plans)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS planner_time_templates (
+            template_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            category TEXT,
+            default_duration_min INTEGER NOT NULL
+                CHECK (default_duration_min >= 5 AND default_duration_min % 5 = 0),
+            color TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_templates_order "
+        "ON planner_time_templates(archived, sort_order, created_at);"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS planner_time_plans (
+            plan_id TEXT PRIMARY KEY,
+            plan_date TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT,
+            note TEXT,
+            status TEXT NOT NULL
+                CHECK (status IN ('planned', 'done', 'skipped', 'expired')),
+            record_entry_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK (start_at < end_at)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_plans_date_status "
+        "ON planner_time_plans(plan_date, status, start_at);"
+    )
+    conn.execute("PRAGMA user_version = 86;")
     conn.commit()
 
 

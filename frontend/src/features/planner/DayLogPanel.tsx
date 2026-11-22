@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import type {
+  PlannerActivityCandidate,
+  PlannerActivityCandidateConfirmPayload,
   PlannerDailyTotal,
   PlannerTimeEntry,
   PlannerTimeEntryCreatePayload,
   PlannerTimeEntryUpdatePayload,
+  PlannerTimePlan,
+  PlannerTimePlanConfirmPayload,
+  PlannerTimePlanCreatePayload,
+  PlannerTimePlanUpdatePayload,
 } from "../../api/types";
 import { ACTIVITY_CATEGORIES } from "../../constants/activityCategories";
 import { formatYmdWithDow } from "../../utils/date";
@@ -19,7 +25,14 @@ import {
   timeInputToMinutes,
 } from "./timeGrid";
 
-type Mode = "list" | "create" | "edit";
+type Mode =
+  | "list"
+  | "create"
+  | "edit"
+  | "confirm"
+  | "plan"
+  | "plan-edit"
+  | "plan-confirm";
 
 interface FormState {
   title: string;
@@ -28,6 +41,16 @@ interface FormState {
   endTime: string;
   note: string;
 }
+
+const FORM_TITLES: Record<Mode, string> = {
+  list: "記録を追加",
+  create: "記録を追加",
+  edit: "記録を編集",
+  confirm: "活動候補を記録にする",
+  plan: "予定を追加",
+  "plan-edit": "予定を編集",
+  "plan-confirm": "予定を記録にする",
+};
 
 const EMPTY_FORM: FormState = {
   title: "",
@@ -88,27 +111,66 @@ function formForEntry(entry: PlannerTimeEntry): FormState {
   };
 }
 
+function formForCandidate(candidate: PlannerActivityCandidate): FormState {
+  const start = parseJstDateTime(candidate.start_at);
+  const end = parseJstDateTime(candidate.end_at);
+  return {
+    title: candidate.title,
+    category: candidate.category,
+    startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
+    endTime: end ? minutesToTimeInput(Math.min(end.minutes, 23 * 60 + 55)) : "09:30",
+    note: "",
+  };
+}
+
+function formForPlan(plan: PlannerTimePlan): FormState {
+  const start = parseJstDateTime(plan.start_at);
+  const end = parseJstDateTime(plan.end_at);
+  return {
+    title: plan.title,
+    category: plan.category ?? "",
+    startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
+    endTime: end ? minutesToTimeInput(Math.min(end.minutes, 23 * 60 + 55)) : "09:30",
+    note: plan.note ?? "",
+  };
+}
+
 export default function DayLogPanel({
   date,
   entries,
+  candidates,
+  plans,
   total,
   busy,
   initialCreateMinutes,
+  initialPlanMinutes,
   createRequestKey,
+  planRequestKey,
   selectedEntryId,
   onCreate,
   onUpdate,
   onDelete,
   onSkip,
+  onConfirmCandidate,
+  onDismissCandidate,
+  onCreatePlan,
+  onUpdatePlan,
+  onConfirmPlan,
+  onSkipPlan,
+  onDeletePlan,
   onSelectEntry,
   onClose,
 }: {
   date: string;
   entries: PlannerTimeEntry[];
+  candidates: PlannerActivityCandidate[];
+  plans: PlannerTimePlan[];
   total: PlannerDailyTotal | null;
   busy: boolean;
   initialCreateMinutes: number | null;
+  initialPlanMinutes: number | null;
   createRequestKey: number;
+  planRequestKey: number;
   selectedEntryId: string | null;
   onCreate: (payload: PlannerTimeEntryCreatePayload) => Promise<void>;
   onUpdate: (
@@ -117,11 +179,34 @@ export default function DayLogPanel({
   ) => Promise<void>;
   onDelete: (entry: PlannerTimeEntry) => Promise<void>;
   onSkip: (entry: PlannerTimeEntry) => Promise<void>;
+  onConfirmCandidate: (
+    candidateId: string,
+    payload: PlannerActivityCandidateConfirmPayload,
+  ) => Promise<void>;
+  onDismissCandidate: (candidate: PlannerActivityCandidate) => Promise<void>;
+  onCreatePlan: (payload: PlannerTimePlanCreatePayload) => Promise<void>;
+  onUpdatePlan: (
+    planId: string,
+    payload: PlannerTimePlanUpdatePayload,
+  ) => Promise<void>;
+  onConfirmPlan: (
+    planId: string,
+    payload: PlannerTimePlanConfirmPayload,
+  ) => Promise<void>;
+  onSkipPlan: (plan: PlannerTimePlan) => Promise<void>;
+  onDeletePlan: (plan: PlannerTimePlan) => Promise<void>;
   onSelectEntry: (entryId: string) => void;
   onClose: () => void;
 }) {
   const [mode, setMode] = useState<Mode>("list");
   const [editing, setEditing] = useState<PlannerTimeEntry | null>(null);
+  const [confirming, setConfirming] = useState<PlannerActivityCandidate | null>(
+    null,
+  );
+  const [editingPlan, setEditingPlan] = useState<PlannerTimePlan | null>(null);
+  const [confirmingPlan, setConfirmingPlan] = useState<PlannerTimePlan | null>(
+    null,
+  );
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [error, setError] = useState<string | null>(null);
 
@@ -177,9 +262,58 @@ export default function DayLogPanel({
     setMode("create");
   };
 
+  const openPlanCreate = (minutes?: number | null) => {
+    const current = getJstNow();
+    const startMinutes = Math.max(
+      0,
+      Math.min(
+        23 * 60 + 55,
+        snapMinutes(
+          minutes ??
+            (date === current.date ? current.minutes : 9 * 60),
+        ),
+      ),
+    );
+    const endMinutes = Math.min(24 * 60, startMinutes + 30);
+    setForm({
+      ...EMPTY_FORM,
+      startTime: minutesToTimeInput(startMinutes),
+      endTime: endMinutes >= 24 * 60 ? "00:00" : minutesToTimeInput(endMinutes),
+    });
+    setEditing(null);
+    setConfirming(null);
+    setEditingPlan(null);
+    setConfirmingPlan(null);
+    setError(null);
+    setMode("plan");
+  };
+
+  const openPlanEdit = (plan: PlannerTimePlan) => {
+    setEditing(null);
+    setConfirming(null);
+    setEditingPlan(plan);
+    setConfirmingPlan(null);
+    setForm(formForPlan(plan));
+    setError(null);
+    setMode("plan-edit");
+  };
+
+  const openPlanConfirm = (plan: PlannerTimePlan) => {
+    setEditing(null);
+    setConfirming(null);
+    setEditingPlan(null);
+    setConfirmingPlan(plan);
+    setForm(formForPlan(plan));
+    setError(null);
+    setMode("plan-confirm");
+  };
+
   useEffect(() => {
     setMode("list");
     setEditing(null);
+    setConfirming(null);
+    setEditingPlan(null);
+    setConfirmingPlan(null);
     setError(null);
     setForm(EMPTY_FORM);
   }, [date]);
@@ -192,16 +326,38 @@ export default function DayLogPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date, initialCreateMinutes, createRequestKey]);
 
+  useEffect(() => {
+    if (initialPlanMinutes === null) return;
+    openPlanCreate(initialPlanMinutes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, initialPlanMinutes, planRequestKey]);
+
   const openEdit = (entry: PlannerTimeEntry) => {
     setEditing(entry);
+    setConfirming(null);
+    setEditingPlan(null);
+    setConfirmingPlan(null);
     setForm(formForEntry(entry));
     setError(null);
     setMode("edit");
   };
 
+  const openConfirm = (candidate: PlannerActivityCandidate) => {
+    setEditing(null);
+    setConfirming(candidate);
+    setEditingPlan(null);
+    setConfirmingPlan(null);
+    setForm(formForCandidate(candidate));
+    setError(null);
+    setMode("confirm");
+  };
+
   const closeForm = () => {
     setMode("list");
     setEditing(null);
+    setConfirming(null);
+    setEditingPlan(null);
+    setConfirmingPlan(null);
     setError(null);
   };
 
@@ -291,12 +447,95 @@ export default function DayLogPanel({
     };
   };
 
+  const validatePlan = (): PlannerTimePlanCreatePayload | null => {
+    if (!form.title.trim()) {
+      setError("タイトルを入力してください");
+      return null;
+    }
+    if (timeInputToMinutes(form.startTime) === null || timeInputToMinutes(form.endTime) === null) {
+      setError("時刻の形式が正しくありません");
+      return null;
+    }
+    if (!startIso || !endIso) {
+      setError("時刻の形式が正しくありません");
+      return null;
+    }
+    const startMoment = parseJstDateTime(startIso);
+    const endMoment = parseJstDateTime(endIso);
+    if (!startMoment || !endMoment) {
+      setError("時刻の形式が正しくありません");
+      return null;
+    }
+    const startMinutes = startMoment.date === date ? startMoment.minutes : -1;
+    const endMinutes =
+      endMoment.date === date
+        ? endMoment.minutes
+        : endMoment.date > date
+          ? 24 * 60
+          : -1;
+    if (
+      endMoment.date !== date &&
+      !(endMoment.date === addDays(date, 1) && endMoment.minutes === 0)
+    ) {
+      setError("日をまたぐ予定は翌日0時までにしてください");
+      return null;
+    }
+    if (startMinutes < 0 || endMinutes <= startMinutes) {
+      setError("終了は開始より後にしてください");
+      return null;
+    }
+    if (endMinutes - startMinutes < 5) {
+      setError("5分以上の予定にしてください");
+      return null;
+    }
+    return {
+      title: form.title.trim(),
+      category: form.category || null,
+      start_at: startIso,
+      end_at: endIso,
+      note: form.note.trim() || null,
+    };
+  };
+
   const handleSave = async () => {
+    if (mode === "plan" || mode === "plan-edit") {
+      const planPayload = validatePlan();
+      if (!planPayload) return;
+      setError(null);
+      try {
+        if (mode === "plan-edit" && editingPlan) {
+          await onUpdatePlan(editingPlan.plan_id, planPayload);
+        } else {
+          await onCreatePlan(planPayload);
+        }
+        closeForm();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "保存に失敗しました");
+      }
+      return;
+    }
+
     const payload = validateAndBuild();
     if (!payload) return;
     setError(null);
     try {
-      if (mode === "edit" && editing) {
+      if (mode === "plan-confirm" && confirmingPlan) {
+        await onConfirmPlan(confirmingPlan.plan_id, {
+          title: payload.title,
+          category: payload.category,
+          start_at: payload.start_at,
+          end_at: payload.end_at,
+          note: payload.note,
+        });
+      } else if (mode === "confirm" && confirming) {
+        await onConfirmCandidate(confirming.candidate_id, {
+          title: payload.title,
+          category: payload.category,
+          start_at: payload.start_at,
+          end_at: payload.end_at,
+          note: payload.note,
+        });
+      } else if (mode === "edit" && editing) {
         const update: PlannerTimeEntryUpdatePayload = {
           title: payload.title,
           category: payload.category,
@@ -319,7 +558,11 @@ export default function DayLogPanel({
     if (start === null) return;
     const current = getJstNow();
     let end = start + minutes;
-    if (date === current.date) {
+    if (
+      date === current.date &&
+      mode !== "plan" &&
+      mode !== "plan-edit"
+    ) {
       end = Math.min(end, current.minutes);
     }
     end = Math.min(end, 24 * 60);
@@ -341,8 +584,7 @@ export default function DayLogPanel({
     }));
   };
 
-  const formTitle =
-    mode === "edit" ? "記録を編集" : "記録を追加";
+  const formTitle = FORM_TITLES[mode];
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
@@ -372,23 +614,180 @@ export default function DayLogPanel({
       {mode === "list" ? (
         <>
           <div className="border-b border-slate-200 p-2">
-            <button
-              type="button"
-              disabled={busy || isFutureDate}
-              onClick={() => openCreate(null)}
-              data-testid="planner-add-entry"
-              className="w-full cursor-pointer rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              記録を追加
-            </button>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                disabled={busy || isFutureDate}
+                onClick={() => openCreate(null)}
+                data-testid="planner-add-entry"
+                className="flex-1 cursor-pointer rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                記録を追加
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => openPlanCreate(null)}
+                data-testid="planner-add-plan"
+                className="flex-1 cursor-pointer rounded border border-indigo-400 bg-indigo-50 px-3 py-1.5 text-sm text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                予定を追加
+              </button>
+            </div>
             {isFutureDate ? (
               <div className="mt-1 text-[10px] text-slate-500">
-                未来の日付には記録を作成できません
+                未来の日付には記録を作成できません。予定は作成できます。
               </div>
             ) : null}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {sortedEntries.length === 0 ? (
+            {plans.length > 0 ? (
+              <div className="mb-3">
+                <div className="mb-1 text-[10px] font-semibold text-slate-500">
+                  予定
+                </div>
+                <div className="flex flex-col gap-1">
+                  {plans.map((plan) => {
+                    const start = parseJstDateTime(plan.start_at);
+                    const end = parseJstDateTime(plan.end_at);
+                    const ended = end
+                      ? end.date < now.date ||
+                        (end.date === now.date && end.minutes <= now.minutes)
+                      : plan.plan_date < now.date;
+                    return (
+                      <div
+                        key={plan.plan_id}
+                        data-testid="planner-plan-row"
+                        className="rounded border border-dashed border-indigo-300 bg-indigo-50 p-2 text-xs"
+                      >
+                        <div className="flex items-center gap-1">
+                          <span className="font-medium text-indigo-900">
+                            {start
+                              ? `${formatMinutes(start.minutes)}–${
+                                  end ? formatMinutes(end.minutes) : ""
+                                }`
+                              : "-"}
+                          </span>
+                          {plan.category ? (
+                            <span className="rounded bg-indigo-100 px-1 text-[10px] text-indigo-700">
+                              {plan.category}
+                            </span>
+                          ) : null}
+                          <span className="ml-auto rounded bg-white px-1 text-[10px] text-indigo-700">
+                            {ended ? "未確認" : "予定"}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate text-indigo-900">
+                          {plan.title}
+                        </div>
+                        {plan.note ? (
+                          <div className="mt-0.5 line-clamp-2 text-[10px] text-indigo-700">
+                            {plan.note}
+                          </div>
+                        ) : null}
+                        <div className="mt-1 flex justify-end gap-1">
+                          {ended ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openPlanConfirm(plan)}
+                              className="cursor-pointer rounded bg-blue-600 px-2 py-0.5 text-xs text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              記録にする
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openPlanEdit(plan)}
+                              className="cursor-pointer rounded bg-slate-900 px-2 py-0.5 text-xs text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              編集
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void onSkipPlan(plan)}
+                            className="cursor-pointer rounded bg-slate-900 px-2 py-0.5 text-xs text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            やらなかった
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void onDeletePlan(plan)}
+                            className="cursor-pointer rounded bg-rose-800 px-2 py-0.5 text-xs text-white hover:bg-rose-900 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            削除
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            {candidates.length > 0 ? (
+              <div className="mb-3">
+                <div className="mb-1 text-[10px] font-semibold text-slate-500">
+                  活動ログ候補
+                </div>
+                <div className="flex flex-col gap-1">
+                  {candidates.map((candidate) => {
+                    const start = parseJstDateTime(candidate.start_at);
+                    const end = parseJstDateTime(candidate.end_at);
+                    return (
+                      <div
+                        key={candidate.candidate_id}
+                        data-testid="planner-candidate-row"
+                        className="rounded border border-dashed border-slate-400 bg-slate-50 p-2 text-xs"
+                      >
+                        <div className="flex items-center gap-1">
+                          <span className="font-medium text-slate-700">
+                            {start
+                              ? `${formatMinutes(start.minutes)}–${
+                                  end ? formatMinutes(end.minutes) : ""
+                                }`
+                              : "-"}
+                          </span>
+                          <span className="rounded bg-slate-200 px-1 text-[10px] text-slate-600">
+                            {candidate.category}
+                          </span>
+                          <span className="ml-auto text-[10px] text-slate-500">
+                            {formatDuration(candidate.duration_minutes)}
+                          </span>
+                        </div>
+                        {candidate.summary ? (
+                          <div className="mt-0.5 line-clamp-2 text-[10px] text-slate-500">
+                            {candidate.summary}
+                          </div>
+                        ) : null}
+                        <div className="mt-1 flex justify-end gap-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => openConfirm(candidate)}
+                            className="cursor-pointer rounded bg-blue-600 px-2 py-0.5 text-xs text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            記録する
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void onDismissCandidate(candidate)}
+                            className="cursor-pointer rounded bg-slate-900 px-2 py-0.5 text-xs text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            違う
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            {sortedEntries.length === 0 && candidates.length === 0 && plans.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
                 この日の記録はありません
               </div>
@@ -399,8 +798,10 @@ export default function DayLogPanel({
                   const duration = interval
                     ? interval[1] - interval[0]
                     : null;
-                  const canDelete = entry.source === "manual";
-                  const canSkip = entry.source === "recurring";
+                  const canDelete =
+                    entry.source === "manual" || entry.source === "plan";
+                  const canSkip =
+                    entry.source === "recurring" || entry.source === "activity";
                   return (
                     <div
                       key={entry.entry_id}
@@ -565,7 +966,7 @@ export default function DayLogPanel({
                   {minutes}分
                 </button>
               ))}
-              {date === now.date ? (
+              {date === now.date && mode !== "plan" && mode !== "plan-edit" ? (
                 <button
                   type="button"
                   onClick={setNowEnd}

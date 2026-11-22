@@ -99,7 +99,7 @@ API はすべて `/api/v1/...` 配下にあり、Bearer トークンが必要で
 | ワークフロー | `/workflows` | Node / Edge グラフの設計と実行 |
 | メディア | `/media` | 生成画像の一覧・詳細 |
 | 実行ログ | `/execution-logs/logs`, `/execution-logs/job-states` | CLI / LLM 実行ログ、ジョブ状態 |
-| プランナー | `/planner` | AI 提案の確認と Apple への登録、時間ログの記録 |
+| プランナー | `/planner` | AI 提案の確認と Apple への登録、時間ログ・活動候補・テンプレート・未来の予定 |
 | 設定 | `/settings` | API トークン、チャット入力の送信方法 |
 
 アプリのルート `/` と未定義のパスは `/memories` へリダイレクトされます。

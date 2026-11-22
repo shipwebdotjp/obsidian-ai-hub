@@ -240,7 +240,9 @@
 - `activity_logs` を日付順に読み、同一カテゴリで30分以内の間隔のサンプルを1セッションにまとめる。
 - セッションの終了は最終サンプル + 15分。開始は最初のサンプル。
 - 未来のセッション、確定記録と50%以上重なるセッションは出さない。
-- 候補IDは `act_<date>_<start HHMM>_<category hash>`。開始時刻をキーにするため、セッションが後ろに伸びても同じIDを保つ。
+- 候補IDは `act_<date>_<start HHMM>_<sha1(category)[:8]>`。開始時刻をキーにするため、セッションが後ろに伸びても同じIDを保つ。
+- 同一カテゴリのサンプルは、間に別カテゴリが挟まっても30分以内なら同じセッションに連結する。セッション同士は重なってよい。
+- 確定・却下済みの `source_ref` がある候補は再導出しない。確定行が後から編集されて候補と重ならなくなっても、同じ候補は復活しない。
 - 確定時は `source='activity'`、`status='recorded'` の行を作る。初期タイトルはカテゴリ名、時間は候補の範囲。ユーザーが編集できる。
 - 却下時は `source='activity'`、`status='skipped'` の行を作り、再導出で同じIDを出さない。
 - `activity_logs` は読み取り専用。候補の確定・却下で書き換えない。
@@ -249,13 +251,14 @@
 
 - `planner_time_templates` に `template_id`（`ptm_` + UUID hex）、`title`、`category`、`default_duration_min`、`color`、`sort_order`、`archived`、`created_at`、`updated_at` を持つ。
 - `default_duration_min` は5分以上、5分単位。
+- `color` は `slate` / `blue` / `cyan` / `emerald` / `amber` / `violet` / `rose` のいずれか、または未設定。
 - テンプレートは入力の雛形であり、記録はコピー。テンプレート削除は過去の記録に影響しない。
 - パレットのクリックで選択時刻（未選択なら現在時刻）に記録を作る。ドラッグで過去の時間に落とすと、その時刻の記録を作る（B4）。
 - 未来の時間に落とす操作は「予定」であり、記録とは別モデルにする。B4で設計する。
 
 ### 未来のローカル予定（B4）
 
-未来の予定は記録とは別の `planner_time_plans` テーブルで持つ。予定は意思であり、実施の申告ではないため、`planner_time_entries` には入れない。v1では作らないが、ブロック種別と状態遷移は先に固定する。
+未来の予定は記録とは別の `planner_time_plans` テーブルで持つ。予定は意思であり、実施の申告ではないため、`planner_time_entries` には入れない。
 
 | 列 | 型 | 内容 |
 | --- | --- | --- |
@@ -276,10 +279,10 @@
 - 「記録にする」で `source='plan'`、`source_ref=plan_id`、`status='recorded'` の記録を作る。記録の時刻は予定の時刻を初期値にし、実際に合わせて編集できる。予定は `status='done'`、`record_entry_id` を設定する。予定の元の時刻は比較用に残る。
 - 「やらなかった」で `status='skipped'` にし、週グリッド・日合計・サマリーから隠す。記録は作らない。
 - 過去の未解決予定は、終了から7日過ぎたら runner の日次処理で `status='expired'` にし、週グリッドから隠す。行は履歴として残す。7日以内は「未確認」として操作できる。
-- 記録がリンクされた予定は削除できない（409）。リンクされた記録を削除した場合は、予定を `planned` に戻し、`record_entry_id` をNULLにする。
-- 日次/週次サマリーは記録だけを読み、予定は読まない。`done` の予定はリンク先の記録として1回だけ数える。
+- 記録がリンクされた予定は削除できない（409）。リンクされた記録は `DELETE /time-entries/{id}` で削除でき、その場合は予定を `planned` に戻し、`record_entry_id` をNULLにする。予定の元の時刻は残る。
+- 日次サマリーは `status='recorded'` の記録だけを `TIME_RECORDS` としてLLMへ渡す。候補・スキップ・削除済み・未来の予定は渡さない。`done` の予定はリンク先の記録として1回だけ数える。週次サマリーは日次サマリーを入力にするため、同じ境界を間接的に守る。
 - 予定はローカルのみ。Appleへの書き込みは行わない。Appleへ送る操作は将来の別機能とする。
-- v1のAPIは `time_plans` を返さない（または空配列）。B4で `time_plans` を追加する。`planner_time_entries.source` のCHECKには `plan` をv84から含め、B4でテーブル再構築を不要にする。
+- timeline は `time_plans` を全状態で返す。週グリッドは `planned` だけを描画し、`done` はリンク先の記録、`skipped` / `expired` は非表示にする。
 
 ## 画面
 
@@ -429,7 +432,7 @@
 - カテゴリ別合計は参考値。重なりがある日は「参考値」と表示する。
 - 週合計は日合計の合計（日をまたぐ記録はv1では存在しない）。
 - `skipped`、活動候補、未来の予定は合計に入れない。
-- 日次/週次サマリーはB4で `status='recorded'` の行だけを入力にする。
+- 日次/週次サマリーは `status='recorded'` の行だけを入力にする。
 
 ## 操作シナリオ契約
 
@@ -437,7 +440,8 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 手動記録の作成 | フォームの title/category/start/end/note、JST正規化 | `entry_id` (`pte_`) | `planner_time_entries` | timeline / 日ログパネル | 5分未満・未来・同日外・不正カテゴリは400で保存しない | なし |
 | 手動記録の編集 | `entry_id` + 更新フィールド | `entry_id` | 同行を更新 | timeline / 日ログパネル | 対象なし404、検証失敗400 | なし |
-| 手動記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 日ログパネル | 対象なし404、source≠manualは409 | 非表示（restore可） |
+| 手動記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 日ログパネル | 対象なし404、source≠manual/planは409 | 非表示（restore可） |
+| 予定リンク記録の削除（B4） | `entry_id` | `entry_id` | 記録を物理削除し、予定をplannedへ戻す | timeline / 予定パネル | 対象なし404、source≠planは409 | 予定に戻る |
 | 定期の自動記録 | 終了済みoccurrence、`source_ref` | `source_ref` = `rule_id:date` | 行を冪等insert。カーソルを日単位で更新 | timeline | runnerの失敗はログし、カーソルを進めず次回再試行。既存行は上書きしない | なし |
 | やらなかった（既存行） | `entry_id` / `source_ref` + status | `entry_id` / `source_ref` | `status='skipped'` | timeline（非表示） | 対象なし404、occurrence不一致400 | 非表示（restore可） |
 | やらなかった（未来のoccurrence） | `source=recurring` + `source_ref` + 時刻 | `source_ref` | skipped行をupsert | materializer | occurrenceが正本と一致しない場合は400 | 非表示（restore可） |

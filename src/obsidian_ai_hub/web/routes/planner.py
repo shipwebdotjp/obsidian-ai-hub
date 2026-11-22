@@ -5,6 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from obsidian_ai_hub.planner.time_entries import PlannerTimeEntryConflict
+from obsidian_ai_hub.planner.time_plans import PlannerPlanConflict
 from obsidian_ai_hub.web import schemas, service
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
 
@@ -113,6 +114,198 @@ def restore_planner_time_entry(
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except PlannerTimeEntryConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.post(
+    "/planner/activity-candidates/{candidate_id}/confirm",
+    response_model=schemas.PlannerTimeEntryMutationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def confirm_planner_activity_candidate(
+    candidate_id: str,
+    body: schemas.PlannerActivityCandidateConfirmRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.confirm_planner_activity_candidate(
+            candidate_id, body.model_dump(exclude_unset=True)
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PlannerTimeEntryConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post(
+    "/planner/activity-candidates/{candidate_id}/dismiss",
+    response_model=schemas.PlannerTimeEntry,
+)
+def dismiss_planner_activity_candidate(
+    candidate_id: str,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.dismiss_planner_activity_candidate(candidate_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PlannerTimeEntryConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get(
+    "/planner/time-templates",
+    response_model=schemas.PlannerTimeTemplateListResponse,
+)
+def list_planner_time_templates(
+    include_archived: bool = Query(False),
+    _=Depends(require_bearer_token),
+):
+    return service.list_planner_time_templates(include_archived=include_archived)
+
+
+@router.post(
+    "/planner/time-templates",
+    response_model=schemas.PlannerTimeTemplate,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_planner_time_template(
+    body: schemas.PlannerTimeTemplateCreateRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.create_planner_time_template(
+            body.model_dump(exclude_unset=True)
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.patch(
+    "/planner/time-templates/{template_id}",
+    response_model=schemas.PlannerTimeTemplate,
+)
+def update_planner_time_template(
+    template_id: str,
+    body: schemas.PlannerTimeTemplateUpdateRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.update_planner_time_template(
+            template_id, body.model_dump(exclude_unset=True)
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete(
+    "/planner/time-templates/{template_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_planner_time_template(
+    template_id: str,
+    _=Depends(require_bearer_token),
+):
+    try:
+        service.delete_planner_time_template(template_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/planner/time-plans",
+    response_model=schemas.PlannerTimePlan,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_planner_time_plan(
+    body: schemas.PlannerTimePlanCreateRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.create_planner_time_plan(body.model_dump(exclude_unset=True))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.patch(
+    "/planner/time-plans/{plan_id}",
+    response_model=schemas.PlannerTimePlan,
+)
+def update_planner_time_plan(
+    plan_id: str,
+    body: schemas.PlannerTimePlanUpdateRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.update_planner_time_plan(
+            plan_id, body.model_dump(exclude_unset=True)
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except (PlannerPlanConflict, PlannerTimeEntryConflict) as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete(
+    "/planner/time-plans/{plan_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_planner_time_plan(
+    plan_id: str,
+    _=Depends(require_bearer_token),
+):
+    try:
+        service.delete_planner_time_plan(plan_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PlannerPlanConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/planner/time-plans/{plan_id}/confirm",
+    response_model=schemas.PlannerTimePlanConfirmResponse,
+)
+def confirm_planner_time_plan(
+    plan_id: str,
+    body: schemas.PlannerTimePlanConfirmRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.confirm_planner_time_plan(
+            plan_id, body.model_dump(exclude_unset=True)
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except (PlannerPlanConflict, PlannerTimeEntryConflict) as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post(
+    "/planner/time-plans/{plan_id}/skip",
+    response_model=schemas.PlannerTimePlan,
+)
+def skip_planner_time_plan(
+    plan_id: str,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.skip_planner_time_plan(plan_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PlannerPlanConflict as e:
         raise HTTPException(status_code=409, detail=str(e))
 
 

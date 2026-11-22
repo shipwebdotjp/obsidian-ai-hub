@@ -170,11 +170,20 @@ def _run_cycle_locked(now: datetime) -> dict:
     except Exception:
         logger.exception("Failed to materialize planner recurring records")
 
+    planner_plans_expired = 0
+    try:
+        from obsidian_ai_hub.planner import time_plans
+
+        planner_plans_expired = time_plans.expire_plans(now=now)
+    except Exception:
+        logger.exception("Failed to expire planner time plans")
+
     return {
         "recurring": ran_recurring,
         "one_shot": [j["job_id"] for j in finished],
         "recurring_event_reminders": recurring_event_reminders,
         "planner_recurring": planner_recurring,
+        "planner_plans_expired": planner_plans_expired,
         "interrupted": interrupted,
         "pruned": pruned,
         "skipped": False,

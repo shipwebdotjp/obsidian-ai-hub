@@ -232,27 +232,45 @@ def _find_overlaps(
     return [dict(row) for row in rows]
 
 
-def create_manual_entry(
+def insert_recorded_entry(
     *,
     title: str,
     start_at: str,
     end_at: str,
+    source: str,
     category: Optional[str] = None,
     note: Optional[str] = None,
+    source_ref: Optional[str] = None,
+    required_date: Optional[str] = None,
+    enforce_not_future: bool = True,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
+    in_transaction: bool = False,
 ) -> tuple[dict, list[dict]]:
+    """Insert one recorded entry from any source (manual, activity, plan)."""
+    if source not in ALLOWED_SOURCES:
+        raise ValueError(f"Invalid source: {source}")
+    if source in {"manual", "recurring"} and source_ref is not None:
+        raise ValueError(f"source_ref is not supported for {source} entries")
+
     title_text = _normalize_title(title)
     category_text = _normalize_category(category)
     note_text = _normalize_note(note)
-    start_dt, end_dt = _validate_range(start_at, end_at, now=now)
+    start_dt, end_dt = _validate_range(
+        start_at, end_at, now=now, enforce_not_future=enforce_not_future
+    )
     entry_date = _entry_date_for(start_dt)
+    if required_date is not None and entry_date != required_date:
+        raise PlannerTimeEntryConflict(
+            "The entry must stay on the source occurrence's date"
+        )
     start_iso = start_dt.isoformat(timespec="seconds")
     end_iso = end_dt.isoformat(timespec="seconds")
     timestamp = get_current_timestamp(now)
 
     with auto_connection(conn) as active_conn:
-        active_conn.execute("BEGIN IMMEDIATE")
+        if not in_transaction:
+            active_conn.execute("BEGIN IMMEDIATE")
         try:
             overlaps = _find_overlaps(
                 active_conn,
@@ -266,7 +284,7 @@ def create_manual_entry(
                 INSERT INTO planner_time_entries (
                     entry_id, entry_date, start_at, end_at, title, category, note,
                     source, source_ref, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', NULL, 'recorded', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?)
                 """,
                 (
                     entry_id,
@@ -276,19 +294,94 @@ def create_manual_entry(
                     title_text,
                     category_text,
                     note_text,
+                    source,
+                    source_ref,
                     timestamp,
                     timestamp,
                 ),
             )
-            active_conn.commit()
+            if not in_transaction:
+                active_conn.commit()
+        except sqlite3.IntegrityError as exc:
+            if not in_transaction:
+                active_conn.rollback()
+            raise PlannerTimeEntryConflict(
+                f"{source} entry already exists for {source_ref}"
+            ) from exc
         except Exception:
-            active_conn.rollback()
+            if not in_transaction:
+                active_conn.rollback()
             raise
 
     created = get_entry(entry_id, conn=conn)
     if created is None:
         raise RuntimeError("Created planner time entry vanished")
     return created, overlaps
+
+
+def create_manual_entry(
+    *,
+    title: str,
+    start_at: str,
+    end_at: str,
+    category: Optional[str] = None,
+    note: Optional[str] = None,
+    now: Optional[datetime] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> tuple[dict, list[dict]]:
+    return insert_recorded_entry(
+        title=title,
+        start_at=start_at,
+        end_at=end_at,
+        source="manual",
+        category=category,
+        note=note,
+        now=now,
+        conn=conn,
+    )
+
+
+def create_activity_entry(
+    *,
+    candidate_id: str,
+    candidate_date: str,
+    title: str,
+    start_at: str,
+    end_at: str,
+    category: Optional[str] = None,
+    note: Optional[str] = None,
+    now: Optional[datetime] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> tuple[dict, list[dict]]:
+    if not candidate_id or not candidate_id.strip():
+        raise ValueError("candidate_id is required")
+    return insert_recorded_entry(
+        title=title,
+        start_at=start_at,
+        end_at=end_at,
+        source="activity",
+        source_ref=candidate_id,
+        required_date=candidate_date,
+        category=category,
+        note=note,
+        now=now,
+        conn=conn,
+    )
+
+
+def find_entry_by_source_ref(
+    source: str,
+    source_ref: str,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[dict]:
+    with auto_connection(conn) as active_conn:
+        row = active_conn.execute(
+            "SELECT * FROM planner_time_entries "
+            "WHERE source = ? AND source_ref = ? AND status != 'deleted'",
+            (source, source_ref),
+        ).fetchone()
+        return dict(row) if row is not None else None
 
 
 def update_entry(
@@ -460,8 +553,9 @@ def skip_entry(
     return updated
 
 
-def upsert_skipped_recurring(
+def _upsert_skipped_entry(
     *,
+    source: str,
     source_ref: str,
     title: str,
     start_at: str,
@@ -470,6 +564,8 @@ def upsert_skipped_recurring(
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict:
+    if source not in {"recurring", "activity"}:
+        raise ValueError(f"Hidden entries are not supported for {source}")
     if not source_ref or not source_ref.strip():
         raise ValueError("source_ref is required")
     title_text = _normalize_title(title)
@@ -495,8 +591,8 @@ def upsert_skipped_recurring(
         try:
             row = active_conn.execute(
                 "SELECT * FROM planner_time_entries "
-                "WHERE source = 'recurring' AND source_ref = ?",
-                (source_ref,),
+                "WHERE source = ? AND source_ref = ?",
+                (source, source_ref),
             ).fetchone()
             if row is None:
                 entry_id = generate_entry_id()
@@ -505,7 +601,7 @@ def upsert_skipped_recurring(
                     INSERT INTO planner_time_entries (
                         entry_id, entry_date, start_at, end_at, title, category,
                         note, source, source_ref, status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'recurring', ?, 'skipped', ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'skipped', ?, ?)
                     """,
                     (
                         entry_id,
@@ -514,6 +610,7 @@ def upsert_skipped_recurring(
                         end_iso,
                         title_text,
                         category_text,
+                        source,
                         source_ref,
                         timestamp,
                         timestamp,
@@ -546,8 +643,52 @@ def upsert_skipped_recurring(
 
     result = get_entry(entry_id, conn=conn)
     if result is None:
-        raise RuntimeError("Skipped recurring entry vanished")
+        raise RuntimeError("Skipped planner time entry vanished")
     return result
+
+
+def upsert_skipped_recurring(
+    *,
+    source_ref: str,
+    title: str,
+    start_at: str,
+    end_at: str,
+    category: Optional[str] = None,
+    now: Optional[datetime] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> dict:
+    return _upsert_skipped_entry(
+        source="recurring",
+        source_ref=source_ref,
+        title=title,
+        start_at=start_at,
+        end_at=end_at,
+        category=category,
+        now=now,
+        conn=conn,
+    )
+
+
+def upsert_skipped_activity(
+    *,
+    candidate_id: str,
+    title: str,
+    start_at: str,
+    end_at: str,
+    category: Optional[str] = None,
+    now: Optional[datetime] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> dict:
+    return _upsert_skipped_entry(
+        source="activity",
+        source_ref=candidate_id,
+        title=title,
+        start_at=start_at,
+        end_at=end_at,
+        category=category,
+        now=now,
+        conn=conn,
+    )
 
 
 def restore_entry(

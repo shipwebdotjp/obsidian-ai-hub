@@ -16,13 +16,17 @@ from typing import Optional
 
 from obsidian_ai_hub.hitl import store as hitl_store
 from obsidian_ai_hub.planner import (
+    activity_candidates,
     apple,
     promote as promote_service,
     recurring,
     store,
     suggest,
     time_entries,
+    time_plans,
+    time_templates,
 )
+from obsidian_ai_hub.planner.time_entries import PlannerTimeEntryConflict
 
 logger = logging.getLogger(__name__)
 
@@ -178,8 +182,13 @@ def get_planner_timeline(start_date: date, end_date: date) -> dict:
         "recurring_events": recurring_events,
         "inbox_pending": inbox_pending,
         "ai_proposals": proposals,
+        "activity_candidates": activity_candidates.list_activity_candidates(
+            start_date, end_date
+        ),
         "time_entries": recorded_entries,
         "daily_totals": time_entries.compute_daily_totals(recorded_entries),
+        "time_templates": time_templates.list_templates(),
+        "time_plans": time_plans.list_plans(start_date, end_date),
     }
 
 
@@ -200,19 +209,30 @@ def update_planner_time_entry(entry_id: str, payload: dict) -> dict:
 
 
 def delete_planner_time_entry(entry_id: str) -> None:
+    entry = time_entries.get_entry(entry_id)
+    if entry is None:
+        raise LookupError(f"Time entry not found: {entry_id}")
+    if entry["source"] == "plan":
+        time_plans.delete_plan_record(entry_id)
+        return
     time_entries.delete_manual_entry(entry_id)
 
 
 def skip_planner_time_entry(payload: dict) -> dict:
     source = payload.get("source")
-    if source == "activity":
-        raise ValueError("Activity candidates are not available yet")
-    if source != "recurring":
-        raise ValueError(f"Unsupported skip source: {source}")
-
     source_ref = (payload.get("source_ref") or "").strip()
     if not source_ref:
         raise ValueError("source_ref is required")
+
+    if source == "activity":
+        entry = time_entries.find_entry_by_source_ref("activity", source_ref)
+        if entry is None:
+            raise LookupError(f"Activity entry not found: {source_ref}")
+        return time_entries.skip_entry(entry["entry_id"])
+
+    if source != "recurring":
+        raise ValueError(f"Unsupported skip source: {source}")
+
     try:
         occurrence_date = date.fromisoformat(source_ref.rsplit(":", 1)[1])
     except (IndexError, ValueError) as exc:
@@ -237,9 +257,98 @@ def skip_planner_time_entry(payload: dict) -> dict:
     )
 
 
+def confirm_planner_activity_candidate(candidate_id: str, payload: dict) -> dict:
+    candidate = activity_candidates.find_candidate(candidate_id)
+    if candidate is None:
+        if time_entries.find_entry_by_source_ref("activity", candidate_id):
+            raise PlannerTimeEntryConflict(
+                "This activity candidate was already handled"
+            )
+        raise LookupError(f"Activity candidate not found: {candidate_id}")
+
+    entry, overlaps = time_entries.create_activity_entry(
+        candidate_id=candidate_id,
+        candidate_date=candidate["date"],
+        title=payload.get("title") or candidate["title"],
+        start_at=payload.get("start_at") or candidate["start_at"],
+        end_at=payload.get("end_at") or candidate["end_at"],
+        category=payload.get("category", candidate["category"]),
+        note=payload.get("note"),
+    )
+    return {"entry": entry, "overlaps": overlaps}
+
+
+def dismiss_planner_activity_candidate(candidate_id: str) -> dict:
+    candidate = activity_candidates.find_candidate(candidate_id)
+    if candidate is None:
+        existing = time_entries.find_entry_by_source_ref("activity", candidate_id)
+        if existing is not None:
+            raise PlannerTimeEntryConflict(
+                "This activity candidate was already handled"
+            )
+        raise LookupError(f"Activity candidate not found: {candidate_id}")
+
+    return time_entries.upsert_skipped_activity(
+        candidate_id=candidate_id,
+        title=candidate["title"],
+        start_at=candidate["start_at"],
+        end_at=candidate["end_at"],
+        category=candidate["category"],
+    )
+
+
 def restore_planner_time_entry(entry_id: str) -> dict:
     entry, deleted = time_entries.restore_entry(entry_id)
     return {"entry": entry, "deleted": deleted}
+
+
+def list_planner_time_templates(include_archived: bool = False) -> dict:
+    return {"templates": time_templates.list_templates(include_archived=include_archived)}
+
+
+def create_planner_time_template(payload: dict) -> dict:
+    return time_templates.create_template(
+        title=payload["title"],
+        category=payload.get("category"),
+        default_duration_min=payload.get("default_duration_min", 30),
+        color=payload.get("color"),
+        sort_order=payload.get("sort_order"),
+    )
+
+
+def update_planner_time_template(template_id: str, payload: dict) -> dict:
+    return time_templates.update_template(template_id, payload)
+
+
+def delete_planner_time_template(template_id: str) -> None:
+    time_templates.delete_template(template_id)
+
+
+def create_planner_time_plan(payload: dict) -> dict:
+    return time_plans.create_plan(
+        title=payload["title"],
+        start_at=payload["start_at"],
+        end_at=payload["end_at"],
+        category=payload.get("category"),
+        note=payload.get("note"),
+    )
+
+
+def update_planner_time_plan(plan_id: str, payload: dict) -> dict:
+    return time_plans.update_plan(plan_id, payload)
+
+
+def confirm_planner_time_plan(plan_id: str, payload: dict) -> dict:
+    plan, entry, overlaps = time_plans.confirm_plan(plan_id, payload)
+    return {"plan": plan, "entry": entry, "overlaps": overlaps}
+
+
+def skip_planner_time_plan(plan_id: str) -> dict:
+    return time_plans.skip_plan(plan_id)
+
+
+def delete_planner_time_plan(plan_id: str) -> None:
+    time_plans.delete_plan(plan_id)
 
 
 def list_planner_proposals(

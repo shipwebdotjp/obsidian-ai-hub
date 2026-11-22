@@ -488,3 +488,256 @@ def test_planner_timeline_recurring_status(test_memory_db_path, client):
     assert data["recurring_events"][0]["auto_record"] is True
     assert len(data["time_entries"]) == 1
     assert data["time_entries"][0]["source"] == "recurring"
+
+
+def _seed_activity(day: str, time_text: str, category: str) -> None:
+    from obsidian_ai_hub.activity import store as activity_store
+
+    activity_store.add_activity(
+        activity_date=day,
+        occurred_at=f"{day}T{time_text}:00",
+        category=category,
+        summary=f"{category}の作業",
+    )
+
+
+def test_planner_timeline_includes_activity_candidates(
+    test_memory_db_path, client, monkeypatch
+):
+    from obsidian_ai_hub.planner import activity_candidates
+
+    fixed_now = datetime(2026, 11, 20, 18, 0, tzinfo=timezone(timedelta(hours=9)))
+    monkeypatch.setattr(
+        activity_candidates, "_normalize_now", lambda now=None: fixed_now
+    )
+    _seed_activity("2026-11-20", "09:00", "開発")
+    _seed_activity("2026-11-20", "09:15", "開発")
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    assert response.status_code == 200
+    candidates = response.json()["activity_candidates"]
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate["category"] == "開発"
+    assert candidate["start_at"] == "2026-11-20T09:00:00+09:00"
+    assert candidate["end_at"] == "2026-11-20T09:30:00+09:00"
+
+    response = client.post(
+        f"/api/v1/planner/activity-candidates/{candidate['candidate_id']}/confirm",
+        json={"title": "開発（確定）"},
+    )
+    assert response.status_code == 201
+    entry = response.json()["entry"]
+    assert entry["source"] == "activity"
+    assert entry["source_ref"] == candidate["candidate_id"]
+    assert entry["title"] == "開発（確定）"
+    assert entry["status"] == "recorded"
+
+    response = client.post(
+        f"/api/v1/planner/activity-candidates/{candidate['candidate_id']}/confirm",
+        json={},
+    )
+    assert response.status_code == 409
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    assert response.json()["activity_candidates"] == []
+
+
+def test_planner_activity_candidate_dismiss(
+    test_memory_db_path, client, monkeypatch
+):
+    from obsidian_ai_hub.planner import activity_candidates
+
+    fixed_now = datetime(2026, 11, 20, 18, 0, tzinfo=timezone(timedelta(hours=9)))
+    monkeypatch.setattr(
+        activity_candidates, "_normalize_now", lambda now=None: fixed_now
+    )
+    _seed_activity("2026-11-20", "14:00", "調査・リサーチ")
+    _seed_activity("2026-11-20", "14:15", "調査・リサーチ")
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    candidate = response.json()["activity_candidates"][0]
+
+    response = client.post(
+        f"/api/v1/planner/activity-candidates/{candidate['candidate_id']}/dismiss"
+    )
+    assert response.status_code == 200
+    skipped = response.json()
+    assert skipped["status"] == "skipped"
+    assert skipped["source"] == "activity"
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    assert response.json()["activity_candidates"] == []
+
+    response = client.post(
+        f"/api/v1/planner/activity-candidates/{candidate['candidate_id']}/dismiss"
+    )
+    assert response.status_code == 409
+
+
+def test_planner_time_template_crud(test_memory_db_path, client):
+    response = client.post(
+        "/api/v1/planner/time-templates",
+        json={
+            "title": "開発",
+            "category": "開発",
+            "default_duration_min": 90,
+            "color": "blue",
+        },
+    )
+    assert response.status_code == 201
+    template = response.json()
+    assert template["template_id"].startswith("ptm_")
+    assert template["default_duration_min"] == 90
+
+    response = client.get("/api/v1/planner/time-templates")
+    assert response.status_code == 200
+    assert [t["template_id"] for t in response.json()["templates"]] == [
+        template["template_id"]
+    ]
+
+    response = client.patch(
+        f"/api/v1/planner/time-templates/{template['template_id']}",
+        json={"default_duration_min": 30, "archived": True},
+    )
+    assert response.status_code == 200
+    assert response.json()["default_duration_min"] == 30
+    assert response.json()["archived"] is True
+    assert client.get("/api/v1/planner/time-templates").json()["templates"] == []
+
+    response = client.delete(
+        f"/api/v1/planner/time-templates/{template['template_id']}"
+    )
+    assert response.status_code == 204
+    response = client.delete(
+        f"/api/v1/planner/time-templates/{template['template_id']}"
+    )
+    assert response.status_code == 404
+
+    response = client.post(
+        "/api/v1/planner/time-templates",
+        json={"title": "不正", "default_duration_min": 7},
+    )
+    assert response.status_code == 400
+
+
+def test_planner_time_plan_confirm_and_unlink(test_memory_db_path, client, monkeypatch):
+    fixed_now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone(timedelta(hours=9)))
+    original_now = time_entries.normalize_now
+
+    def fake_now(now=None):
+        return original_now(now) if now is not None else fixed_now
+
+    monkeypatch.setattr(time_entries, "normalize_now", fake_now)
+
+    response = client.post(
+        "/api/v1/planner/time-plans",
+        json={
+            "title": "開発",
+            "category": "開発",
+            "start_at": "2026-11-20T09:00:00+09:00",
+            "end_at": "2026-11-20T10:00:00+09:00",
+        },
+    )
+    assert response.status_code == 201
+    plan = response.json()
+    assert plan["status"] == "planned"
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    timeline = response.json()
+    assert [p["plan_id"] for p in timeline["time_plans"]] == [plan["plan_id"]]
+    assert timeline["time_templates"] == []
+
+    response = client.post(
+        f"/api/v1/planner/time-plans/{plan['plan_id']}/confirm",
+        json={"title": "開発（実績）", "end_at": "2026-11-20T10:15:00+09:00"},
+    )
+    assert response.status_code == 200
+    confirmed = response.json()
+    assert confirmed["plan"]["status"] == "done"
+    assert confirmed["entry"]["source"] == "plan"
+    assert confirmed["entry"]["source_ref"] == plan["plan_id"]
+
+    response = client.post(
+        f"/api/v1/planner/time-plans/{plan['plan_id']}/confirm", json={}
+    )
+    assert response.status_code == 409
+
+    response = client.delete(f"/api/v1/planner/time-plans/{plan['plan_id']}")
+    assert response.status_code == 409
+
+    response = client.delete(
+        f"/api/v1/planner/time-entries/{confirmed['entry']['entry_id']}"
+    )
+    assert response.status_code == 204
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    timeline = response.json()
+    assert timeline["time_entries"] == []
+    assert timeline["time_plans"][0]["status"] == "planned"
+    assert timeline["time_plans"][0]["record_entry_id"] is None
+
+
+def test_planner_time_plan_skip(test_memory_db_path, client):
+    response = client.post(
+        "/api/v1/planner/time-plans",
+        json={
+            "title": "未来",
+            "start_at": "2026-11-23T09:00:00+09:00",
+            "end_at": "2026-11-23T10:00:00+09:00",
+        },
+    )
+    assert response.status_code == 201
+    plan = response.json()
+    response = client.post(f"/api/v1/planner/time-plans/{plan['plan_id']}/skip")
+    assert response.status_code == 200
+    assert response.json()["status"] == "skipped"
+    response = client.post(f"/api/v1/planner/time-plans/{plan['plan_id']}/skip")
+    assert response.status_code == 409
+    response = client.delete(f"/api/v1/planner/time-plans/{plan['plan_id']}")
+    assert response.status_code == 204
+
+    response = client.post(
+        "/api/v1/planner/time-plans",
+        json={
+            "title": "不正",
+            "start_at": "2026-11-23T09:00:00+09:00",
+            "end_at": "2026-11-23T09:04:00+09:00",
+        },
+    )
+    assert response.status_code == 400
