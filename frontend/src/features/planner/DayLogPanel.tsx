@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   PlannerActivityCandidate,
   PlannerActivityCandidateConfirmPayload,
+  PlannerAppleEvent,
+  PlannerAppleEventConfirmPayload,
   PlannerDailyTotal,
   PlannerTimeEntry,
   PlannerTimeEntryCreatePayload,
@@ -11,7 +13,7 @@ import type {
   PlannerTimePlanCreatePayload,
   PlannerTimePlanUpdatePayload,
 } from "../../api/types";
-import { ACTIVITY_CATEGORIES } from "../../constants/activityCategories";
+import { PLANNER_CATEGORIES } from "../../constants/activityCategories";
 import { formatYmdWithDow } from "../../utils/date";
 import {
   addDays,
@@ -30,6 +32,7 @@ type Mode =
   | "create"
   | "edit"
   | "confirm"
+  | "apple-confirm"
   | "plan"
   | "plan-edit"
   | "plan-confirm";
@@ -40,6 +43,7 @@ interface FormState {
   startTime: string;
   endTime: string;
   note: string;
+  endNextDay: boolean;
 }
 
 const FORM_TITLES: Record<Mode, string> = {
@@ -47,6 +51,7 @@ const FORM_TITLES: Record<Mode, string> = {
   create: "記録を追加",
   edit: "記録を編集",
   confirm: "活動候補を記録にする",
+  "apple-confirm": "Apple予定を記録にする",
   plan: "予定を追加",
   "plan-edit": "予定を編集",
   "plan-confirm": "予定を記録にする",
@@ -58,37 +63,48 @@ const EMPTY_FORM: FormState = {
   startTime: "09:00",
   endTime: "09:30",
   note: "",
+  endNextDay: false,
 };
 
-function entryInterval(entry: PlannerTimeEntry): [number, number] | null {
+function entryInterval(
+  entry: PlannerTimeEntry,
+  date: string,
+): [number, number] | null {
   const start = parseJstDateTime(entry.start_at);
   const end = parseJstDateTime(entry.end_at);
   if (!start || !end) return null;
   let startMinutes: number | null = null;
-  if (start.date === entry.entry_date) startMinutes = start.minutes;
-  else if (start.date > entry.entry_date) startMinutes = 0;
+  if (start.date < date) startMinutes = 0;
+  else if (start.date === date) startMinutes = start.minutes;
   if (startMinutes === null) return null;
-  let endMinutes: number;
-  if (end.date === entry.entry_date) {
-    endMinutes = end.minutes;
-  } else if (end.date > entry.entry_date) {
-    endMinutes = 24 * 60;
-  } else {
-    return null;
-  }
+  let endMinutes: number | null = null;
+  if (end.date > date) endMinutes = 24 * 60;
+  else if (end.date === date) endMinutes = end.minutes;
+  if (endMinutes === null) return null;
   return endMinutes > startMinutes ? [startMinutes, endMinutes] : null;
 }
 
-function timeRangeLabel(entry: PlannerTimeEntry): string {
-  const interval = entryInterval(entry);
+function timeRangeLabel(entry: PlannerTimeEntry, date: string): string {
+  const interval = entryInterval(entry, date);
   if (!interval) return "-";
   return `${formatMinutes(interval[0])}–${formatMinutes(interval[1])}`;
+}
+
+function entryContinuesBefore(entry: PlannerTimeEntry, date: string): boolean {
+  const start = parseJstDateTime(entry.start_at);
+  return Boolean(start && start.date < date);
+}
+
+function entryContinuesAfter(entry: PlannerTimeEntry, date: string): boolean {
+  const end = parseJstDateTime(entry.end_at);
+  return Boolean(end && end.date > date);
 }
 
 function sourceLabel(entry: PlannerTimeEntry): string {
   if (entry.source === "recurring") return "定期";
   if (entry.source === "activity") return "活動";
   if (entry.source === "plan") return "予定";
+  if (entry.source === "apple") return "Apple";
   return "手動";
 }
 
@@ -96,8 +112,11 @@ function formForEntry(entry: PlannerTimeEntry): FormState {
   const start = parseJstDateTime(entry.start_at);
   const end = parseJstDateTime(entry.end_at);
   const startTime = start ? minutesToTimeInput(start.minutes) : "09:00";
+  const endNextDay = Boolean(
+    end && end.date > entry.entry_date && end.minutes > 0,
+  );
   const endTime =
-    end && end.date !== entry.entry_date
+    end && end.date > entry.entry_date && end.minutes === 0
       ? "00:00"
       : end
         ? minutesToTimeInput(end.minutes)
@@ -108,6 +127,7 @@ function formForEntry(entry: PlannerTimeEntry): FormState {
     startTime,
     endTime,
     note: entry.note ?? "",
+    endNextDay,
   };
 }
 
@@ -120,6 +140,7 @@ function formForCandidate(candidate: PlannerActivityCandidate): FormState {
     startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
     endTime: end ? minutesToTimeInput(Math.min(end.minutes, 23 * 60 + 55)) : "09:30",
     note: "",
+    endNextDay: false,
   };
 }
 
@@ -132,6 +153,22 @@ function formForPlan(plan: PlannerTimePlan): FormState {
     startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
     endTime: end ? minutesToTimeInput(Math.min(end.minutes, 23 * 60 + 55)) : "09:30",
     note: plan.note ?? "",
+    endNextDay: false,
+  };
+}
+
+function formForAppleEvent(event: PlannerAppleEvent): FormState {
+  const start = parseJstDateTime(event.start_time);
+  const end = parseJstDateTime(event.end_time);
+  return {
+    title: event.title,
+    category: "",
+    startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
+    endTime: end ? minutesToTimeInput(end.minutes) : "09:30",
+    note: "",
+    endNextDay: Boolean(
+      start && end && end.date > start.date && end.minutes > 0,
+    ),
   };
 }
 
@@ -146,6 +183,8 @@ export default function DayLogPanel({
   initialPlanMinutes,
   createRequestKey,
   planRequestKey,
+  appleEvent,
+  appleRequestKey,
   selectedEntryId,
   onCreate,
   onUpdate,
@@ -153,6 +192,7 @@ export default function DayLogPanel({
   onSkip,
   onConfirmCandidate,
   onDismissCandidate,
+  onConfirmApple,
   onCreatePlan,
   onUpdatePlan,
   onConfirmPlan,
@@ -171,6 +211,8 @@ export default function DayLogPanel({
   initialPlanMinutes: number | null;
   createRequestKey: number;
   planRequestKey: number;
+  appleEvent: PlannerAppleEvent | null;
+  appleRequestKey: number;
   selectedEntryId: string | null;
   onCreate: (payload: PlannerTimeEntryCreatePayload) => Promise<void>;
   onUpdate: (
@@ -184,6 +226,10 @@ export default function DayLogPanel({
     payload: PlannerActivityCandidateConfirmPayload,
   ) => Promise<void>;
   onDismissCandidate: (candidate: PlannerActivityCandidate) => Promise<void>;
+  onConfirmApple: (
+    sourceRef: string,
+    payload: PlannerAppleEventConfirmPayload,
+  ) => Promise<void>;
   onCreatePlan: (payload: PlannerTimePlanCreatePayload) => Promise<void>;
   onUpdatePlan: (
     planId: string,
@@ -195,7 +241,7 @@ export default function DayLogPanel({
   ) => Promise<void>;
   onSkipPlan: (plan: PlannerTimePlan) => Promise<void>;
   onDeletePlan: (plan: PlannerTimePlan) => Promise<void>;
-  onSelectEntry: (entryId: string) => void;
+  onSelectEntry: (entryId: string, date?: string) => void;
   onClose: () => void;
 }) {
   const [mode, setMode] = useState<Mode>("list");
@@ -207,17 +253,28 @@ export default function DayLogPanel({
   const [confirmingPlan, setConfirmingPlan] = useState<PlannerTimePlan | null>(
     null,
   );
+  const [confirmingApple, setConfirmingApple] =
+    useState<PlannerAppleEvent | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [formDate, setFormDate] = useState(date);
   const [error, setError] = useState<string | null>(null);
+  const previousDateRef = useRef(date);
 
   const now = getJstNow();
   const isFutureDate = date > now.date;
+  const showNextDay =
+    mode === "create" || mode === "edit" || mode === "apple-confirm";
 
   const sortedEntries = useMemo(
     () =>
       [...entries]
-        .filter((entry) => entry.entry_date === date)
-        .sort((a, b) => a.start_at.localeCompare(b.start_at)),
+        .filter((entry) => entryInterval(entry, date) !== null)
+        .sort((a, b) => {
+          const aInterval = entryInterval(a, date);
+          const bInterval = entryInterval(b, date);
+          if (!aInterval || !bInterval) return 0;
+          return aInterval[0] - bInterval[0];
+        }),
     [entries, date],
   );
 
@@ -252,6 +309,7 @@ export default function DayLogPanel({
     }
     startMinutes = Math.max(0, Math.min(23 * 60 + 55, snapMinutes(startMinutes)));
     endMinutes = Math.max(0, Math.min(24 * 60, snapMinutes(endMinutes)));
+    setFormDate(date);
     setForm({
       ...EMPTY_FORM,
       startTime: minutesToTimeInput(startMinutes),
@@ -275,6 +333,7 @@ export default function DayLogPanel({
       ),
     );
     const endMinutes = Math.min(24 * 60, startMinutes + 30);
+    setFormDate(date);
     setForm({
       ...EMPTY_FORM,
       startTime: minutesToTimeInput(startMinutes),
@@ -284,6 +343,7 @@ export default function DayLogPanel({
     setConfirming(null);
     setEditingPlan(null);
     setConfirmingPlan(null);
+    setConfirmingApple(null);
     setError(null);
     setMode("plan");
   };
@@ -293,6 +353,8 @@ export default function DayLogPanel({
     setConfirming(null);
     setEditingPlan(plan);
     setConfirmingPlan(null);
+    setConfirmingApple(null);
+    setFormDate(plan.plan_date);
     setForm(formForPlan(plan));
     setError(null);
     setMode("plan-edit");
@@ -303,20 +365,29 @@ export default function DayLogPanel({
     setConfirming(null);
     setEditingPlan(null);
     setConfirmingPlan(plan);
+    setConfirmingApple(null);
+    setFormDate(plan.plan_date);
     setForm(formForPlan(plan));
     setError(null);
     setMode("plan-confirm");
   };
 
   useEffect(() => {
+    if (previousDateRef.current === date) return;
+    previousDateRef.current = date;
+    if (mode === "edit" && editing && editing.entry_date === date) {
+      return;
+    }
     setMode("list");
     setEditing(null);
     setConfirming(null);
     setEditingPlan(null);
     setConfirmingPlan(null);
+    setConfirmingApple(null);
     setError(null);
     setForm(EMPTY_FORM);
-  }, [date]);
+    setFormDate(date);
+  }, [date, mode, editing]);
 
   useEffect(() => {
     if (initialCreateMinutes === null) return;
@@ -332,11 +403,44 @@ export default function DayLogPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date, initialPlanMinutes, planRequestKey]);
 
+  const openAppleConfirm = (event: PlannerAppleEvent) => {
+    setEditing(null);
+    setConfirming(null);
+    setEditingPlan(null);
+    setConfirmingPlan(null);
+    setConfirmingApple(event);
+    const eventStart = parseJstDateTime(event.start_time);
+    setFormDate(eventStart?.date ?? date);
+    setForm(formForAppleEvent(event));
+    setError(null);
+    setMode("apple-confirm");
+  };
+
+  useEffect(() => {
+    if (!appleEvent || appleEvent.status === "recorded") return;
+    openAppleConfirm(appleEvent);
+    // The parent increments appleRequestKey for every click so the same event
+    // can reopen the form after an error or cancellation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appleRequestKey]);
+
+  useEffect(() => {
+    if (mode !== "apple-confirm") return;
+    if (!appleEvent || appleEvent.status === "recorded") {
+      setMode("list");
+      setConfirmingApple(null);
+      setError(null);
+    }
+  }, [appleEvent, mode]);
+
   const openEdit = (entry: PlannerTimeEntry) => {
+    onSelectEntry(entry.entry_id);
     setEditing(entry);
     setConfirming(null);
     setEditingPlan(null);
     setConfirmingPlan(null);
+    setConfirmingApple(null);
+    setFormDate(entry.entry_date);
     setForm(formForEntry(entry));
     setError(null);
     setMode("edit");
@@ -347,6 +451,8 @@ export default function DayLogPanel({
     setConfirming(candidate);
     setEditingPlan(null);
     setConfirmingPlan(null);
+    setConfirmingApple(null);
+    setFormDate(candidate.date);
     setForm(formForCandidate(candidate));
     setError(null);
     setMode("confirm");
@@ -358,33 +464,32 @@ export default function DayLogPanel({
     setConfirming(null);
     setEditingPlan(null);
     setConfirmingPlan(null);
+    setConfirmingApple(null);
     setError(null);
   };
 
-  const startIso = combineDateAndTime(date, form.startTime);
-  const endIso = combineDateAndTime(date, form.endTime, {
-    endOfDayIfMidnight: true,
+  const startIso = combineDateAndTime(formDate, form.startTime);
+  const endDate = form.endNextDay ? addDays(formDate, 1) : formDate;
+  const endIso = combineDateAndTime(endDate, form.endTime, {
+    endOfDayIfMidnight: !form.endNextDay,
   });
 
   const overlap = useMemo(() => {
     if (!startIso || !endIso) return null;
-    const start = parseJstDateTime(startIso);
-    const end = parseJstDateTime(endIso);
-    if (!start || !end) return null;
-    const startMinutes = start.minutes;
-    const endMinutes =
-      end.date > date ? 24 * 60 : end.date === date ? end.minutes : -1;
-    if (endMinutes <= startMinutes) return null;
-    for (const entry of sortedEntries) {
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) return null;
+    for (const entry of entries) {
       if (editing && entry.entry_id === editing.entry_id) continue;
-      const interval = entryInterval(entry);
-      if (!interval) continue;
-      if (startMinutes < interval[1] && endMinutes > interval[0]) {
+      const candidateStart = Date.parse(entry.start_at);
+      const candidateEnd = Date.parse(entry.end_at);
+      if (Number.isNaN(candidateStart) || Number.isNaN(candidateEnd)) continue;
+      if (candidateStart < endMs && candidateEnd > startMs) {
         return entry;
       }
     }
     return null;
-  }, [startIso, endIso, date, sortedEntries, editing]);
+  }, [startIso, endIso, entries, editing]);
 
   const validateAndBuild = (): PlannerTimeEntryCreatePayload | null => {
     const current = getJstNow();
@@ -408,27 +513,31 @@ export default function DayLogPanel({
       setError("時刻の形式が正しくありません");
       return null;
     }
-    const startMinutes =
-      startMoment.date === date ? startMoment.minutes : -1;
-    const endMinutes =
-      endMoment.date === date
-        ? endMoment.minutes
-        : endMoment.date > date
-          ? 24 * 60
-          : -1;
-    if (
-      endMoment.date !== date &&
-      !(endMoment.date === addDays(date, 1) && endMoment.minutes === 0)
-    ) {
-      setError("日をまたぐ記録は翌日0時までにしてください");
-      return null;
-    }
-    if (startMinutes < 0 || endMinutes <= startMinutes) {
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
       setError("終了は開始より後にしてください");
       return null;
     }
-    if (endMinutes - startMinutes < 5) {
+    if (startMoment.date !== formDate) {
+      setError("開始日が正しくありません");
+      return null;
+    }
+    const nextDay = addDays(formDate, 1);
+    const endDateOk = form.endNextDay
+      ? endMoment.date === nextDay
+      : endMoment.date === formDate ||
+        (endMoment.date === nextDay && endMoment.minutes === 0);
+    if (!endDateOk) {
+      setError("終了日が正しくありません");
+      return null;
+    }
+    if (endMs - startMs < 5 * 60 * 1000) {
       setError("5分以上の記録にしてください");
+      return null;
+    }
+    if (endMs - startMs > 24 * 60 * 60 * 1000) {
+      setError("記録は24時間以内にしてください");
       return null;
     }
     if (
@@ -466,16 +575,16 @@ export default function DayLogPanel({
       setError("時刻の形式が正しくありません");
       return null;
     }
-    const startMinutes = startMoment.date === date ? startMoment.minutes : -1;
+    const startMinutes = startMoment.date === formDate ? startMoment.minutes : -1;
     const endMinutes =
-      endMoment.date === date
+      endMoment.date === formDate
         ? endMoment.minutes
-        : endMoment.date > date
+        : endMoment.date > formDate
           ? 24 * 60
           : -1;
     if (
-      endMoment.date !== date &&
-      !(endMoment.date === addDays(date, 1) && endMoment.minutes === 0)
+      endMoment.date !== formDate &&
+      !(endMoment.date === addDays(formDate, 1) && endMoment.minutes === 0)
     ) {
       setError("日をまたぐ予定は翌日0時までにしてください");
       return null;
@@ -535,6 +644,15 @@ export default function DayLogPanel({
           end_at: payload.end_at,
           note: payload.note,
         });
+      } else if (mode === "apple-confirm" && confirmingApple) {
+        await onConfirmApple(confirmingApple.source_ref, {
+          source_ref: confirmingApple.source_ref,
+          title: payload.title,
+          category: payload.category,
+          start_at: payload.start_at,
+          end_at: payload.end_at,
+          note: payload.note,
+        });
       } else if (mode === "edit" && editing) {
         const update: PlannerTimeEntryUpdatePayload = {
           title: payload.title,
@@ -557,28 +675,46 @@ export default function DayLogPanel({
     const start = timeInputToMinutes(form.startTime);
     if (start === null) return;
     const current = getJstNow();
-    let end = start + minutes;
-    if (
-      date === current.date &&
-      mode !== "plan" &&
-      mode !== "plan-edit"
-    ) {
-      end = Math.min(end, current.minutes);
+    let rawEnd = start + minutes;
+    const isPlan = mode === "plan" || mode === "plan-edit";
+    if (formDate === current.date && !isPlan) {
+      rawEnd = Math.min(rawEnd, current.minutes);
     }
-    end = Math.min(end, 24 * 60);
+    if (isPlan) {
+      const capped = Math.min(rawEnd, 24 * 60);
+      setForm((prev) => ({
+        ...prev,
+        endNextDay: false,
+        endTime:
+          capped >= 24 * 60 ? "00:00" : minutesToTimeInput(capped),
+      }));
+      return;
+    }
+    if (rawEnd === 24 * 60) {
+      setForm((prev) => ({
+        ...prev,
+        endNextDay: false,
+        endTime: "00:00",
+      }));
+      return;
+    }
+    const crosses = rawEnd > 24 * 60;
+    const end = crosses ? rawEnd - 24 * 60 : rawEnd;
     setForm((prev) => ({
       ...prev,
-      endTime: end >= 24 * 60 ? "00:00" : minutesToTimeInput(end),
+      endNextDay: crosses,
+      endTime: minutesToTimeInput(end),
     }));
   };
 
   const setNowEnd = () => {
     const current = getJstNow();
-    if (date !== current.date) return;
+    if (formDate !== current.date || form.endNextDay) return;
     const end = Math.min(24 * 60, snapMinutes(current.minutes));
     const start = Math.max(0, end - 30);
     setForm((prev) => ({
       ...prev,
+      endNextDay: false,
       startTime: minutesToTimeInput(start),
       endTime: end >= 24 * 60 ? "00:00" : minutesToTimeInput(end),
     }));
@@ -794,14 +930,18 @@ export default function DayLogPanel({
             ) : (
               <div className="flex flex-col gap-1">
                 {sortedEntries.map((entry) => {
-                  const interval = entryInterval(entry);
+                  const interval = entryInterval(entry, date);
                   const duration = interval
                     ? interval[1] - interval[0]
                     : null;
                   const canDelete =
-                    entry.source === "manual" || entry.source === "plan";
+                    entry.source === "manual" ||
+                    entry.source === "plan" ||
+                    entry.source === "apple";
                   const canSkip =
                     entry.source === "recurring" || entry.source === "activity";
+                  const continuesBefore = entryContinuesBefore(entry, date);
+                  const continuesAfter = entryContinuesAfter(entry, date);
                   return (
                     <div
                       key={entry.entry_id}
@@ -820,8 +960,18 @@ export default function DayLogPanel({
                       >
                         <div className="flex items-center gap-1">
                           <span className="font-medium text-slate-800">
-                            {timeRangeLabel(entry)}
+                            {timeRangeLabel(entry, date)}
                           </span>
+                          {continuesBefore ? (
+                            <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-500">
+                              前日から
+                            </span>
+                          ) : null}
+                          {continuesAfter ? (
+                            <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-500">
+                              翌日へ
+                            </span>
+                          ) : null}
                           <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-600">
                             {sourceLabel(entry)}
                           </span>
@@ -887,6 +1037,11 @@ export default function DayLogPanel({
           <div className="mb-2 text-sm font-semibold text-slate-800">
             {formTitle}
           </div>
+          {formDate !== date ? (
+            <div className="mb-2 text-[10px] text-slate-500">
+              開始日: {formatYmdWithDow(formDate)}
+            </div>
+          ) : null}
           <div className="flex flex-col gap-2">
             <label className="flex flex-col gap-0.5 text-xs text-slate-600">
               タイトル
@@ -911,7 +1066,7 @@ export default function DayLogPanel({
                 aria-label="カテゴリ"
               >
                 <option value="">未設定</option>
-                {ACTIVITY_CATEGORIES.map((category) => (
+                {PLANNER_CATEGORIES.map((category) => (
                   <option key={category} value={category}>
                     {category}
                   </option>
@@ -952,8 +1107,27 @@ export default function DayLogPanel({
                 />
               </label>
             </div>
+            {showNextDay ? (
+              <label className="flex items-center gap-1 text-xs text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={form.endNextDay}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      endNextDay: event.target.checked,
+                    }))
+                  }
+                  aria-label="終了は翌日"
+                  className="cursor-pointer"
+                />
+                終了は翌日
+              </label>
+            ) : null}
             <div className="text-[10px] text-slate-400">
-              終了が 00:00 の場合は、この日の終わり（翌日0時）として扱います。
+              {showNextDay
+                ? "終了が 00:00 の場合は、この日の終わりとして扱います。翌日まで続く記録は「終了は翌日」をチェックしてください。"
+                : "終了が 00:00 の場合は、この日の終わり（翌日0時）として扱います。"}
             </div>
             <div className="flex flex-wrap gap-1">
               {[15, 30, 60, 90].map((minutes) => (
@@ -966,7 +1140,10 @@ export default function DayLogPanel({
                   {minutes}分
                 </button>
               ))}
-              {date === now.date && mode !== "plan" && mode !== "plan-edit" ? (
+              {formDate === now.date &&
+              !form.endNextDay &&
+              mode !== "plan" &&
+              mode !== "plan-edit" ? (
                 <button
                   type="button"
                   onClick={setNowEnd}
@@ -993,7 +1170,14 @@ export default function DayLogPanel({
                 data-testid="planner-overlap-warning"
                 className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] text-amber-800"
               >
-                重複: {timeRangeLabel(overlap)} {overlap.title}
+                重複:{" "}
+                {timeRangeLabel(overlap, date) !== "-"
+                  ? timeRangeLabel(overlap, date)
+                  : `${formatYmdWithDow(overlap.entry_date)} ${timeRangeLabel(
+                      overlap,
+                      overlap.entry_date,
+                    )}`}{" "}
+                {overlap.title}
               </div>
             ) : null}
             {error ? (

@@ -387,23 +387,42 @@ def load_time_records(target_date: datetime) -> list[dict]:
 
     Only ``status='recorded'`` rows are passed to the summary prompt. Activity
     candidates, skipped entries, deleted tombstones, and future plans are not
-    records and must not be summarized as time spent.
+    records and must not be summarized as time spent. Cross-midnight records
+    are clipped to the target day; a note marks the continuation so the model
+    does not attribute the whole interval to this day.
     """
     from obsidian_ai_hub.planner import time_entries
 
     day = target_date.date()
     entries = time_entries.list_entries(day, day)
-    return [
-        {
-            "start_at": entry["start_at"],
-            "end_at": entry["end_at"],
-            "title": entry["title"],
-            "category": entry.get("category"),
-            "source": entry["source"],
-            "note": entry.get("note"),
-        }
-        for entry in entries
-    ]
+    records = []
+    for entry in entries:
+        start = time_entries.normalize_datetime(entry["start_at"])
+        end = time_entries.normalize_datetime(entry["end_at"])
+        day_start = datetime.combine(day, datetime.min.time(), tzinfo=start.tzinfo)
+        day_end = day_start + timedelta(days=1)
+        segment_start = max(start, day_start)
+        segment_end = min(end, day_end)
+        if segment_end <= segment_start:
+            continue
+        note_parts = []
+        if start < day_start:
+            note_parts.append("前日から継続")
+        if end > day_end:
+            note_parts.append("翌日へ継続")
+        if entry.get("note"):
+            note_parts.append(entry["note"])
+        records.append(
+            {
+                "start_at": segment_start.isoformat(timespec="seconds"),
+                "end_at": segment_end.isoformat(timespec="seconds"),
+                "title": entry["title"],
+                "category": entry.get("category"),
+                "source": entry["source"],
+                "note": " / ".join(note_parts) if note_parts else None,
+            }
+        )
+    return records
 
 
 def load_conversation_logs(log_file_dir: str, target_date: datetime) -> list[dict]:

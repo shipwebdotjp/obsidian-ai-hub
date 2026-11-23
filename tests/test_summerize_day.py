@@ -488,6 +488,47 @@ def test_summarize_day_llm_exhaustion_records_stage_and_preserves_summary(
     assert all(call["status"] == "failed" for call in detail["llm_calls"])
 
 
+def test_load_time_records_clips_cross_midnight_entry():
+    from datetime import timedelta, timezone
+
+    from obsidian_ai_hub.planner import time_entries
+
+    jst = timezone(timedelta(hours=9))
+    now = datetime(2026, 11, 21, 8, 0, tzinfo=jst)
+    time_entries.create_manual_entry(
+        title="睡眠・昼寝",
+        start_at="2026-11-20T23:00:00+09:00",
+        end_at="2026-11-21T07:00:00+09:00",
+        category="睡眠・昼寝",
+        now=now,
+    )
+    from obsidian_ai_hub.summerize_day import load_time_records
+
+    first_day = load_time_records(datetime(2026, 11, 20))
+    assert first_day == [
+        {
+            "start_at": "2026-11-20T23:00:00+09:00",
+            "end_at": "2026-11-21T00:00:00+09:00",
+            "title": "睡眠・昼寝",
+            "category": "睡眠・昼寝",
+            "source": "manual",
+            "note": "翌日へ継続",
+        }
+    ]
+
+    second_day = load_time_records(datetime(2026, 11, 21))
+    assert second_day == [
+        {
+            "start_at": "2026-11-21T00:00:00+09:00",
+            "end_at": "2026-11-21T07:00:00+09:00",
+            "title": "睡眠・昼寝",
+            "category": "睡眠・昼寝",
+            "source": "manual",
+            "note": "前日から継続",
+        }
+    ]
+
+
 def test_load_time_records_only_returns_confirmed():
     from datetime import timedelta, timezone
 

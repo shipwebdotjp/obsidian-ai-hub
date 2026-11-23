@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   confirmPlannerActivityCandidate,
+  confirmPlannerAppleEvent,
   confirmPlannerTimePlan,
   createPlannerTimeEntry,
   createPlannerTimePlan,
@@ -25,6 +26,7 @@ import {
 import type {
   PlannerActivityCandidate,
   PlannerActivityCandidateConfirmPayload,
+  PlannerAppleEventConfirmPayload,
   PlannerInboxPending,
   PlannerProposal,
   PlannerProposalUpdatePayload,
@@ -52,6 +54,7 @@ import {
   combineDateAndTime,
   getJstNow,
   minutesToTimeInput,
+  parseJstDateTime,
 } from "./timeGrid";
 
 type ViewMode = "month" | "week";
@@ -151,12 +154,16 @@ function errorMessage(e: unknown): string {
 
 function DayItems({
   group,
+  date,
   selectedId,
   onSelect,
+  onSelectAppleEvent,
 }: {
   group: DayGroup;
+  date: string;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onSelectAppleEvent: (sourceRef: string, date: string) => void;
 }) {
   return (
     <>
@@ -168,19 +175,48 @@ function DayItems({
             className="rounded bg-blue-200 px-2 py-1 text-xs font-medium text-blue-900"
           >
             ◐ {e.title}
+            {e.status === "recorded" ? " ✓" : ""}
           </div>
         ))}
       {group.appleEvents
         .filter((e) => !e.all_day)
-        .map((e, i) => (
-          <div
-            key={`ae-${i}`}
-            className="rounded bg-blue-100 px-2 py-1 text-xs text-blue-900"
-          >
-            <span className="font-medium">{timePartOf(e.start_time)}</span>{" "}
-            {e.title}
-          </div>
-        ))}
+        .map((e, i) => {
+          const recorded = e.status === "recorded";
+          const content = (
+            <>
+              <span className="font-medium">{timePartOf(e.start_time)}</span>{" "}
+              {e.title}
+              {recorded ? " ✓" : ""}
+            </>
+          );
+          if (recorded || !e.source_ref) {
+            return (
+              <div
+                key={`ae-${e.source_ref || i}`}
+                className={`rounded px-2 py-1 text-xs ${
+                  recorded
+                    ? "bg-slate-100 text-slate-400"
+                    : "bg-blue-100 text-blue-900"
+                }`}
+              >
+                {content}
+              </div>
+            );
+          }
+          return (
+            <button
+              type="button"
+              key={`ae-${e.source_ref}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelectAppleEvent(e.source_ref, date);
+              }}
+              className="cursor-pointer rounded bg-blue-100 px-2 py-1 text-left text-xs text-blue-900 hover:bg-blue-200"
+            >
+              {content}
+            </button>
+          );
+        })}
       {group.appleReminders.map((r, i) => (
         <div
           key={`ar-${i}`}
@@ -287,6 +323,11 @@ export default function PlannerPage() {
     minutes: number;
     key: number;
   } | null>(null);
+  const [appleConfirmRequest, setAppleConfirmRequest] = useState<{
+    sourceRef: string;
+    date: string;
+    key: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const { toasts, notify, dismiss } = useToasts();
@@ -336,6 +377,7 @@ export default function PlannerPage() {
     setSelectedEntryId(null);
     setCreateRequest(null);
     setCreatePlanRequest(null);
+    setAppleConfirmRequest(null);
   };
 
   const handleViewChange = (next: ViewMode) => {
@@ -370,13 +412,6 @@ export default function PlannerPage() {
       (p) => !datePartOf(p.kind === "calendar" ? p.start_time : p.due_date),
     ) ?? [];
 
-  const selectedDayEntries = useMemo(() => {
-    if (!timeline || !selectedDay) return [];
-    return (timeline.time_entries ?? []).filter(
-      (entry) => entry.entry_date === selectedDay,
-    );
-  }, [timeline, selectedDay]);
-
   const selectedDayTotal = useMemo(() => {
     if (!timeline || !selectedDay) return null;
     return (
@@ -398,12 +433,25 @@ export default function PlannerPage() {
     );
   }, [timeline, selectedDay]);
 
+  const selectedAppleEvent = useMemo(() => {
+    if (!timeline || !appleConfirmRequest) return null;
+    return (
+      timeline.apple_events.find(
+        (event) =>
+          event.source_ref === appleConfirmRequest.sourceRef &&
+          (parseJstDateTime(event.start_time)?.date ??
+            appleConfirmRequest.date) === appleConfirmRequest.date,
+      ) ?? null
+    );
+  }, [timeline, appleConfirmRequest]);
+
   const handleSelectProposal = (proposalId: string) => {
     setSelectedId(proposalId);
     setSelectedDay(null);
     setSelectedEntryId(null);
     setCreateRequest(null);
     setCreatePlanRequest(null);
+    setAppleConfirmRequest(null);
   };
 
   const handleSelectDay = (date: string) => {
@@ -412,14 +460,56 @@ export default function PlannerPage() {
     setSelectedEntryId(null);
     setCreateRequest(null);
     setCreatePlanRequest(null);
+    setAppleConfirmRequest(null);
   };
 
-  const handleSelectEntry = (entryId: string, date: string) => {
+  const handleSelectEntry = (entryId: string, date?: string) => {
+    const entry = timeline?.time_entries?.find(
+      (candidate) => candidate.entry_id === entryId,
+    );
     setSelectedId(null);
-    setSelectedDay(date);
+    setSelectedDay(
+      date ?? selectedDay ?? entry?.entry_date ?? null,
+    );
     setSelectedEntryId(entryId);
     setCreateRequest(null);
     setCreatePlanRequest(null);
+    setAppleConfirmRequest(null);
+  };
+
+  const handleSelectAppleEvent = (sourceRef: string, date: string) => {
+    const event = timeline?.apple_events.find(
+      (candidate) => candidate.source_ref === sourceRef,
+    );
+    if (!event) return;
+    const start = parseJstDateTime(event.start_time);
+    const end = parseJstDateTime(event.end_time);
+    const now = getJstNow();
+    const ended = Boolean(
+      end &&
+        (end.date < now.date ||
+          (end.date === now.date && end.minutes <= now.minutes)),
+    );
+    const eventDate = start?.date ?? date;
+    if (event.status === "recorded") {
+      handleSelectDay(date);
+      return;
+    }
+    if (event.all_day || !ended) {
+      notify("終了した時刻付きのApple予定のみ記録できます", "info");
+      handleSelectDay(date);
+      return;
+    }
+    setSelectedId(null);
+    setSelectedDay(date);
+    setSelectedEntryId(null);
+    setCreateRequest(null);
+    setCreatePlanRequest(null);
+    setAppleConfirmRequest((previous) => ({
+      sourceRef,
+      date: eventDate,
+      key: (previous?.key ?? 0) + 1,
+    }));
   };
 
   const handleCreateAt = (date: string, minutes: number) => {
@@ -427,6 +517,7 @@ export default function PlannerPage() {
     setSelectedDay(date);
     setSelectedEntryId(null);
     setCreatePlanRequest(null);
+    setAppleConfirmRequest(null);
     setCreateRequest((previous) => ({
       date,
       minutes,
@@ -439,6 +530,7 @@ export default function PlannerPage() {
     setSelectedDay(date);
     setSelectedEntryId(null);
     setCreateRequest(null);
+    setAppleConfirmRequest(null);
     setCreatePlanRequest((previous) => ({
       date,
       minutes,
@@ -632,6 +724,36 @@ export default function PlannerPage() {
         notify("予定を記録にしました");
       }
       setSelectedEntryId(response.entry.entry_id);
+      setRefreshKey((value) => value + 1);
+    } catch (e) {
+      notify(errorMessage(e), "error");
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmApple = async (
+    sourceRef: string,
+    payload: PlannerAppleEventConfirmPayload,
+  ) => {
+    setBusy(true);
+    try {
+      const response = await confirmPlannerAppleEvent({
+        ...payload,
+        source_ref: sourceRef,
+      });
+      if (response.overlaps.length > 0) {
+        notify(
+          `記録しました（重複: ${response.overlaps
+            .map((overlap) => overlap.title)
+            .join("、")}）`,
+        );
+      } else {
+        notify("Apple予定を記録にしました");
+      }
+      setSelectedEntryId(response.entry.entry_id);
+      setAppleConfirmRequest(null);
       setRefreshKey((value) => value + 1);
     } catch (e) {
       notify(errorMessage(e), "error");
@@ -1118,8 +1240,10 @@ export default function PlannerPage() {
                             <div className="flex max-h-32 flex-col gap-1 overflow-hidden p-1">
                               <DayItems
                                 group={group}
+                                date={toISODate(day)}
                                 selectedId={selectedId}
                                 onSelect={handleSelectProposal}
+                                onSelectAppleEvent={handleSelectAppleEvent}
                               />
                             </div>
                           </div>
@@ -1147,6 +1271,7 @@ export default function PlannerPage() {
                     onSelectDay={handleSelectDay}
                     onSelectEntry={handleSelectEntry}
                     onSelectProposal={handleSelectProposal}
+                    onSelectAppleEvent={handleSelectAppleEvent}
                     onCreateAt={handleCreateAt}
                     onCreatePlanAt={handleCreatePlanAt}
                     onSkipRecurring={(sourceRef) =>
@@ -1209,7 +1334,7 @@ export default function PlannerPage() {
               ) : selectedDay ? (
                 <DayLogPanel
                   date={selectedDay}
-                  entries={selectedDayEntries}
+                  entries={timeline?.time_entries ?? []}
                   candidates={selectedDayCandidates}
                   plans={selectedDayPlans}
                   total={selectedDayTotal}
@@ -1226,6 +1351,8 @@ export default function PlannerPage() {
                   }
                   createRequestKey={createRequest?.key ?? 0}
                   planRequestKey={createPlanRequest?.key ?? 0}
+                  appleEvent={selectedAppleEvent}
+                  appleRequestKey={appleConfirmRequest?.key ?? 0}
                   selectedEntryId={selectedEntryId}
                   onCreate={handleCreateEntry}
                   onUpdate={handleUpdateEntry}
@@ -1233,17 +1360,19 @@ export default function PlannerPage() {
                   onSkip={handleSkipEntry}
                   onConfirmCandidate={handleConfirmCandidate}
                   onDismissCandidate={handleDismissCandidate}
+                  onConfirmApple={handleConfirmApple}
                   onCreatePlan={handleCreatePlan}
                   onUpdatePlan={handleUpdatePlan}
                   onConfirmPlan={handleConfirmPlan}
                   onSkipPlan={handleSkipPlan}
                   onDeletePlan={handleDeletePlan}
-                  onSelectEntry={(entryId) => setSelectedEntryId(entryId)}
+                  onSelectEntry={handleSelectEntry}
                   onClose={() => {
                     setSelectedDay(null);
                     setSelectedEntryId(null);
                     setCreateRequest(null);
                     setCreatePlanRequest(null);
+                    setAppleConfirmRequest(null);
                   }}
                 />
               ) : null}

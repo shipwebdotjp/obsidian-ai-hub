@@ -140,6 +140,19 @@ def fetch_calendar_events(
         elif hasattr(e, "allDay"):
             is_all_day = bool(e.allDay())
 
+        event_identifier = ""
+        if hasattr(e, "eventIdentifier"):
+            try:
+                event_identifier = str(e.eventIdentifier() or "")
+            except Exception:  # pragma: no cover - EventKit edge case
+                logger.debug("Could not read Apple event identifier", exc_info=True)
+        is_recurring = False
+        if hasattr(e, "hasRecurrenceRules"):
+            try:
+                is_recurring = bool(e.hasRecurrenceRules())
+            except Exception:  # pragma: no cover - EventKit edge case
+                logger.debug("Could not read Apple recurrence flag", exc_info=True)
+
         s = datetime.fromtimestamp(
             float(e.startDate().timeIntervalSince1970()), tz=tz
         ).isoformat()
@@ -147,13 +160,25 @@ def fetch_calendar_events(
             float(e.endDate().timeIntervalSince1970()), tz=tz
         ).isoformat()
 
+        common = {
+            "title": title,
+            "event_identifier": event_identifier,
+            "recurring": is_recurring,
+        }
         if is_all_day:
             out.append(
-                {"title": title, "all_day": True, "start": s, "end": en}
+                {
+                    **common,
+                    "all_day": True,
+                    "start": s,
+                    "end": en,
+                }
             )
             continue
 
-        out.append({"title": title, "start": s, "end": en, "all_day": False})
+        out.append(
+            {**common, "start": s, "end": en, "all_day": False}
+        )
 
     return out
 

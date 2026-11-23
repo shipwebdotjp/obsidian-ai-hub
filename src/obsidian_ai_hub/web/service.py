@@ -139,6 +139,7 @@ from obsidian_ai_hub.web.services.person_relations import (
 )
 from obsidian_ai_hub.web.services.planner import (
     confirm_planner_activity_candidate,
+    confirm_planner_apple_event,
     confirm_planner_time_plan,
     create_planner_time_entry,
     create_planner_time_plan,

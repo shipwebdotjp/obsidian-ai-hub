@@ -2,7 +2,7 @@
 
 ## 目的
 
-プランナーの週タブを、チップ一覧から時間軸のある週タイムグリッドへ変える。過去の時間の使い方を振り返るために、人が申告した時間ログを正本として追加する。Apple カレンダー / リマインダーは引き続き読み取り専用の文脈として扱い、外部への書き込みは行わない。
+プランナーの週タブを、チップ一覧から時間軸のある週タイムグリッドへ変える。過去の時間の使い方を振り返るために、人が申告した時間ログを正本として追加する。Apple カレンダー / リマインダーは引き続き**書き込み先にはしない**が、終了した時刻付き予定はローカル記録の確定元にできる。記録はJSTの日付をまたげる（最大24時間）。
 
 現状の週タブは7列のチップ一覧で、予定の重なり・空き・現在時刻が分からない。既存の `activity_logs` は15分ごとの観測として存在するが、申告ではない。本仕様では、**手動入力の記録**を正本とし、活動ログは後段で候補としてのみ使う。終了済みの時刻付き定期予定は、入力の手間を省くため既定で自動記録し、イレギュラーだけ「やらなかった」で外す。
 
@@ -40,6 +40,13 @@
 - 未来のローカル予定（記録とは別モデル）。
 - 日次/週次サマリーに確定記録だけを渡す。
 
+### Phase C: Apple予定の確定と日またぎ記録
+
+- 終了した時刻付きApple予定を、ローカル記録として確定する。
+- 確定時にタイトル・カテゴリ・開始・終了を編集できる。
+- 記録はJSTの日付をまたげる。手動記録とApple確定は「終了は翌日」で最大24時間。予定は同日のみ。
+- プランナーのカテゴリに生活カテゴリ（`睡眠・昼寝` / `食事` / `入浴` / `身支度`）を追加する。活動ログの分類には渡さない。
+
 ### 非対象
 
 - Appleへの書き込み、HITLの変更。
@@ -52,8 +59,9 @@
 
 | 用語 | 意味 |
 | --- | --- |
-| 文脈 | Apple予定、未来の定期予定、Inbox保留、AI提案。読み取り専用。 |
+| 文脈 | Apple予定、未来の定期予定、Inbox保留、AI提案。Appleは書き込み先にせず、読み取った予定は記録の確定元にできる。 |
 | 記録 | 人が申告した確定済みの時間。`planner_time_entries.status='recorded'`。 |
+| Apple確定 | 終了した時刻付きApple予定を、編集したうえでローカル記録にしたもの。`source='apple'`。Apple側は変更しない。 |
 | 自動記録 | 終了済みの定期予定を、既定値として記録に落としたもの。 |
 | 候補 | 活動ログから導出した未確認の時間。確定するまで記録ではない。 |
 | やらなかった | 定期予定のその日の occurrence を非表示にした状態。`status='skipped'`。 |
@@ -66,7 +74,7 @@
 - 既定は 8:00–24:00（16時間）。
 - その週に 8:00 より前または 24:00 以降の時刻付きセグメントがある場合は、その週だけ 0:00–24:00 に拡張する。拡張した週はヘッダーに範囲を表示する。
 - 終日項目、時刻なしのリマインダー、日付だけのAI提案は、時間軸の外の上部レーンに表示する。
-- 日をまたぐ項目は次の「表示モデル」でJST 00:00に分割する。手動記録は日をまたげない。
+- 日をまたぐ項目は次の「表示モデル」でJST 00:00に分割する。手動記録とApple確定は日をまたげる（最大24時間）。予定は同日のみ。
 
 ### 表示モデル（全レイヤー共通）
 
@@ -79,7 +87,7 @@
 - **週外への継続**: 分割セグメントが表示週の外に出る場合は、端のセグメントに「翌日へ続く」「前日から続く」のマーカーを付ける。週外の列は描画しない。
 - **終了なしの項目**: 時刻付きなら開始時刻の `marker`（小さな菱形/旗）として描画する。ブロックにはしない。同時刻に複数ある場合は横にずらす。時刻なしなら上部レーンにチップで表示する。
 - **終了だけの項目**: 開始がないため `all_day` として上部レーンに置き、警告ログを残す。
-- **自動記録との関係**: 日またぎの定期予定は、開始日のセグメントだけを 24:00 でクリップして自動記録する。翌日セグメントは表示のみで、自動記録しない。手動記録は日またぎを作れない。
+- **自動記録との関係**: 日またぎの定期予定は、開始日のセグメントだけを 24:00 でクリップして自動記録する。翌日セグメントは表示のみで、自動記録しない。手動記録とApple確定は日をまたげる。日をまたぐ記録は、日合計・日ログパネル・日次サマリーで日ごとのセグメントに切って扱う。
 
 | レイヤー | 終日 / 時刻なし | 時刻付き・終了あり | 時刻付き・終了なし |
 | --- | --- | --- | --- |
@@ -120,7 +128,7 @@
 
 - 記録はカテゴリ色の塗りブロック。カテゴリ未設定はグレー。
 - 自動記録は同じ塗りに「定期」バッジを付ける。
-- Apple予定は青い枠線と薄い塗り。読み取り専用。
+- Apple予定は青い枠線と薄い塗り。Appleへの書き込みはしない。終了した時刻付き予定はローカル記録の確定元にできる。
 - Inbox保留は琥珀の破線。AI提案は紫の破線。
 - 活動ログ候補はグレーの破線またはハッチ。
 - 今日の日付ヘッダーを強調し、日合計（例: `記録 2h30m`）を表示する。
@@ -151,41 +159,44 @@
 | `start_at` | TEXT | ISO 8601（`+09:00`） |
 | `end_at` | TEXT | ISO 8601（`+09:00`） |
 | `title` | TEXT | 表示名。1–200文字 |
-| `category` | TEXT NULL | `ACTIVITY_CATEGORIES` のいずれか。任意 |
+| `category` | TEXT NULL | `PLANNER_CATEGORIES` のいずれか。任意 |
 | `note` | TEXT NULL | 任意。最大2000文字 |
-| `source` | TEXT | `manual` / `recurring` / `activity` / `plan`（`plan` はB4で使用） |
-| `source_ref` | TEXT NULL | 定期は `rule_id:YYYY-MM-DD`、活動は候補ID |
+| `source` | TEXT | `manual` / `recurring` / `activity` / `plan` / `apple` |
+| `source_ref` | TEXT NULL | 定期は `rule_id:YYYY-MM-DD`、活動は候補ID、予定は `plan_id`、Appleは `apple:<eventIdentifier>[:<occurrence start>]` |
 | `status` | TEXT | `recorded` / `skipped` / `deleted` |
 | `created_at` | TEXT | ISO 8601 JST |
 | `updated_at` | TEXT | ISO 8601 JST |
 
-- `CHECK (source IN ('manual','recurring','activity','plan'))`
+- `CHECK (source IN ('manual','recurring','activity','plan','apple'))`
 - `CHECK (status IN ('recorded','skipped','deleted'))`
 - `CHECK (start_at < end_at)`
-- 一意索引 `(source, source_ref) WHERE source_ref IS NOT NULL`。定期・活動の重複生成を防ぐ。
-- 索引 `(entry_date, start_at)`。
+- 一意索引 `(source, source_ref) WHERE source_ref IS NOT NULL`。定期・活動・予定・Appleの重複生成を防ぐ。
+- 索引 `(entry_date, start_at)` と `(start_at, end_at)`。日またぎの交差検索に使う。
 - `skipped` 行はタイムライン・日合計・サマリーの対象外。UIにも出さない。復活防止と復元のためだけに保持する。
 
 ### 日付と時刻
 
 - すべてJST。`entry_date` は開始日のJST日付。
-- 手動記録は同一日以内。終了が翌日00:00の場合は開始日に帰属する。
+- 手動記録とApple確定は日をまたげる。開始日から最大24時間。終了が翌日00:00の場合は開始日に帰属する。
+- 日をまたぐ記録は、日合計・日ログパネル・日次サマリーで日ごとのセグメントに切る。日ログパネルの翌日側には「前日から」と表示する。
+- 予定は同日以内。終了が翌日00:00の場合は開始日に帰属する。
 - 日をまたぐ定期 occurrence は、開始日の24:00でクリップして記録する。翌日分は自動記録しない。
-- 未来の手動記録は作れない（開始・終了とも現在時刻以前）。
+- 未来の記録は作れない（終了が現在時刻以前であること）。
 
 ### 検証
 
 - タイトル必須、前後空白を除去。
-- カテゴリは任意。指定時は `ACTIVITY_CATEGORIES` のみ。
-- 継続時間は5分以上。
+- カテゴリは任意。指定時は `PLANNER_CATEGORIES` のみ。
+- 継続時間は5分以上、24時間以内。
 - 開始 < 終了。
-- 重なりは許可する。作成・更新の応答に重複一覧を含め、UIが警告する。
+- 重なりは許可する。作成・更新の応答に重複一覧を含め、UIが警告する。重複判定は日付をまたいだ区間の交差で行う。
 
-### 手動記録の削除
+### 手動記録・Apple確定の削除
 
-- `source=manual` のみ削除できる。
+- `source=manual` と `source=apple` は削除できる。
 - 削除は `status='deleted'` のトゥームストーンにし、timeline・日合計・サマリーから除外する。UIには出さない。
 - 直後の「元に戻す」は同じ行を `status='recorded'` に戻す。再作成ではないため、entry_id・時刻・タイトルは変わらない。
+- Apple確定の記録を削除すると、対応するApple予定は未確定として再表示される。
 - `deleted` 行はv1では自動削除しない。必要なら将来のクリーンアップで物理削除する。
 - 定期・活動の記録は削除ではなく「やらなかった / 違う」を使う。
 
@@ -267,7 +278,7 @@
 | `start_at` | TEXT | ISO 8601（`+09:00`） |
 | `end_at` | TEXT | ISO 8601（`+09:00`） |
 | `title` | TEXT | 表示名。1–200文字 |
-| `category` | TEXT NULL | `ACTIVITY_CATEGORIES` のいずれか。任意 |
+| `category` | TEXT NULL | `PLANNER_CATEGORIES` のいずれか。任意 |
 | `note` | TEXT NULL | 任意。最大2000文字 |
 | `status` | TEXT | `planned` / `done` / `skipped` / `expired` |
 | `record_entry_id` | TEXT NULL | 確定時に作った `planner_time_entries.entry_id` |
@@ -284,6 +295,21 @@
 - 予定はローカルのみ。Appleへの書き込みは行わない。Appleへ送る操作は将来の別機能とする。
 - timeline は `time_plans` を全状態で返す。週グリッドは `planned` だけを描画し、`done` はリンク先の記録、`skipped` / `expired` は非表示にする。
 
+## Apple予定の確定
+
+- 読み取りは EventKit の `eventIdentifier` と `hasRecurrenceRules` を追加で取得する。
+- `source_ref` は次の規則で作る。
+  - 単発予定: `apple:<eventIdentifier>`
+  - 繰り返し予定: `apple:<eventIdentifier>:<occurrence start ISO>`
+  - IDがない場合: `apple:fallback_<sha1(title|start|end)[:16]>`
+- 単発予定は時刻を編集しても同じ `source_ref` を保つ。繰り返し予定は occurrence の開始日時が変わるため、時刻編集後は未確定に戻る。記録はスナップショットとして残る。
+- 確定対象は**終了した時刻付き予定**のみ。終日・未来の予定は対象外。
+- 確定APIは `POST /planner/apple-events/confirm`。`source_ref` / `title` / `start_at` / `end_at` / `category` / `note` を受け取り、`source='apple'` の recorded 行を作る。
+- 同じ `source_ref` の二重確定は409。確定済みの予定は週グリッドから隠し、月表示では `✓` を付ける。
+- 確定した記録を削除すると `status='deleted'` になり、Apple予定は未確定として再表示される。
+- Apple側の予定を後から編集しても、記録は同期しない。単発予定は記録済みのまま、繰り返し予定は occurrence キーが変わり未確定に戻る。再確定時の重複は警告で気づけるようにする。
+- 確定時のカテゴリは手動で選ぶ。タイトルからの自動推測は行わない。
+
 ## 画面
 
 ### 週ビュー
@@ -292,15 +318,17 @@
 - 上部に日ヘッダーと終日/時刻なしレーン。
 - 時間軸部分だけを縦スクロールし、日ヘッダーと時間軸ラベルは固定する。
 - 横スクロールが必要な幅では、時間軸を左に固定したまま7列をスクロールする。
-- 空きクリックで追加フォーム、記録クリックで日ログパネル。Apple予定は読み取り専用で、クリックしても編集しない。
+- 空きクリックで追加フォーム、記録クリックで日ログパネル。
+- 終了した時刻付きApple予定のクリックで、日ログパネルを「Apple予定を記録にする」フォーム付きで開く。未来・終日は日ログパネルの一覧を開く。
 - AI提案クリックは既存の提案詳細パネルを開く。
 
 ### 日ログパネル
 
-- 選択日の記録を開始時刻順に一覧表示する。
-- 各行に時刻、タイトル、カテゴリ、ソース（手動/定期/活動）、継続時間、編集・削除・やらなかったを出す。
-- 上部に日合計と重複警告。
-- 追加フォームはタイトル、カテゴリ、開始、終了、メモ、クイック時間（15/30/60/90分）、現在時刻ボタンを持つ。
+- 選択日に重なる記録を、その日のセグメントの開始時刻順に一覧表示する。
+- 各行に時刻、タイトル、カテゴリ、ソース（手動/定期/活動/予定/Apple）、継続時間、編集・削除・やらなかったを出す。
+- 日をまたぐ記録は、翌日側に「前日から」、開始日側に「翌日へ」を付ける。
+- 上部に日合計と重複警告。日合計はその日のセグメントの union。
+- 追加・編集・Apple確定フォームはタイトル、カテゴリ、開始、終了、「終了は翌日」、メモ、クイック時間（15/30/60/90分）、現在時刻ボタンを持つ。予定フォームは「終了は翌日」を持たず、同日のみ。
 - テンプレートパレットを下部に置く（B4）。
 - デスクトップは右ペイン。既存の `SplitHandle` / `usePaneResize` を再利用する。
 - 「提案詳細」と「日ログ」は同時に開かない。片方を開くともう片方を閉じる。
@@ -310,6 +338,7 @@
 
 - 既存のチップ一覧を維持する。
 - `skipped` の定期予定は月ビューでも表示しない。
+- 確定済みのApple予定は `✓` を付けて薄く残す。確定前の時刻付き予定クリックは、週表示と同じ確定フォームを開く。
 - 日合計の小さなバッジは任意。v1では必須にしない。
 
 ## API
@@ -319,11 +348,12 @@
 ### `GET /api/v1/planner/timeline`
 
 - 既存の `apple_events`、`apple_reminders`、`recurring_events`、`inbox_pending`、`ai_proposals` を維持する。
+- `apple_events` の各itemに `source_ref`、`status`（`planned` / `recorded`）、`entry_id` を追加する。
 - `recurring_events` の各itemに `source_ref`、`status`（`planned` / `recorded` / `skipped`）、`auto_record`（自動記録対象か）を追加する。
-- `time_entries`（`status='recorded'` のみ）を追加する。
-- `daily_totals` を追加する: `date`、`recorded_minutes`（重複除去）、`overlap_minutes`。
+- `time_entries`（`status='recorded'` のみ）を追加する。日またぎの記録も検索範囲と交差すれば返す。
+- `daily_totals` を追加する: `date`、`recorded_minutes`（重複除去）、`overlap_minutes`。日をまたぐ記録は日ごとに切る。
 - `recurring_events` は全occurrenceを返す。月ビューは `planned`/`recorded` を表示し、`skipped` を隠す。週ビューは `planned` を文脈ブロックとして表示し、`recorded` は `time_entries` 側で描画し、`skipped` を隠す。
-- v1では `time_plans` を返さない。B4で `time_plans`（`planned` / `done` / `skipped` / `expired`）を追加する。
+- `time_plans` は全状態を返す。週ビューは `planned` だけを描画する。
 
 ### `POST /api/v1/planner/time-entries`
 
@@ -340,20 +370,40 @@
 ```
 
 - `201` で `{ "entry": ..., "overlaps": [...] }` を返す。
-- 5分未満、未来、同日外、不正カテゴリは `400`。保存しない。
+- 5分未満、24時間超、未来、不正カテゴリは `400`。保存しない。
+- 日をまたぐ記録は許可する。`entry_date` は開始日。
 
 ### `PATCH /api/v1/planner/time-entries/{entry_id}`
 
 - 記録のタイトル・カテゴリ・開始・終了・メモを更新する。
 - `source` は変更しない。
-- `manual` / `recurring` / `activity` の `recorded` 行を編集できる。
+- `manual` / `apple` は日付をまたいで移動できる。`recurring` / `activity` / `plan` は元の日付に固定する。
 - 応答は作成と同じ `{ "entry": ..., "overlaps": [...] }`。
 - 対象なし `404`、検証失敗 `400`。
 
 ### `DELETE /api/v1/planner/time-entries/{entry_id}`
 
-- `source=manual` の行だけ物理削除する。
-- `204`。対象なし `404`、`source≠manual` は `409`（skipを使う）。
+- `source=manual` / `source=apple` の行を `status='deleted'` にする。Apple確定の記録を消すと予定は未確定に戻る。
+- `204`。対象なし `404`、`source` がそれ以外なら `409`（skipを使う）。
+
+### `POST /api/v1/planner/apple-events/confirm`
+
+終了した時刻付きApple予定を記録にする。
+
+```json
+{
+  "source_ref": "apple:ABC123",
+  "title": "睡眠・昼寝",
+  "start_at": "2026-11-22T23:00:00+09:00",
+  "end_at": "2026-11-23T07:00:00+09:00",
+  "category": "睡眠・昼寝",
+  "note": null
+}
+```
+
+- `201` で `{ "entry": ..., "overlaps": [...] }` を返す。
+- 同じ `source_ref` の二重確定は `409`。
+- 不正な `source_ref`、検証失敗は `400`。Appleへの書き込みは行わない。
 
 ### `POST /api/v1/planner/time-entries/skip`
 
@@ -427,20 +477,22 @@
 
 ## 集計
 
-- 日合計は、その日の `status='recorded'` の区間を開始時刻でソートし、重なりをマージした union の分数。
+- 日合計は、その日に交差する `status='recorded'` の区間を日ごとにクリップし、開始時刻でソートして重なりをマージした union の分数。
 - `overlap_minutes = 各区間の合計 - union`。
 - カテゴリ別合計は参考値。重なりがある日は「参考値」と表示する。
-- 週合計は日合計の合計（日をまたぐ記録はv1では存在しない）。
+- 週合計は日合計の合計。日をまたぐ記録は各日のセグメントに分けて合計する。
 - `skipped`、活動候補、未来の予定は合計に入れない。
-- 日次/週次サマリーは `status='recorded'` の行だけを入力にする。
+- 日次/週次サマリーは `status='recorded'` の行だけを入力にする。日をまたぐ記録はその日の部分に切り、前日からの継続を注記する。
 
 ## 操作シナリオ契約
 
 | 段階 | 入力と正本 | 機械可読な識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 手動記録の作成 | フォームの title/category/start/end/note、JST正規化 | `entry_id` (`pte_`) | `planner_time_entries` | timeline / 日ログパネル | 5分未満・未来・同日外・不正カテゴリは400で保存しない | なし |
+| 手動記録の作成 | フォームの title/category/start/end/note、JST正規化 | `entry_id` (`pte_`) | `planner_time_entries` | timeline / 日ログパネル | 5分未満・24時間超・未来・不正カテゴリは400で保存しない | なし |
 | 手動記録の編集 | `entry_id` + 更新フィールド | `entry_id` | 同行を更新 | timeline / 日ログパネル | 対象なし404、検証失敗400 | なし |
-| 手動記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 日ログパネル | 対象なし404、source≠manual/planは409 | 非表示（restore可） |
+| 手動記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 日ログパネル | 対象なし404、source≠manual/apple/planは409 | 非表示（restore可） |
+| Apple予定の確定 | `source_ref` + 実際の title/category/start/end/note | `source_ref` = `apple:<id>[:<occurrence start>]` | `source='apple'` の recorded 行を作成 | timeline / 日ログパネル / サマリー | 二重確定409、終日・未来・検証失敗は400 | なし（Apple側は変更しない） |
+| Apple確定記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 予定パネル | 対象なし404、source≠appleは409 | 予定が未確定に戻る（restore可） |
 | 予定リンク記録の削除（B4） | `entry_id` | `entry_id` | 記録を物理削除し、予定をplannedへ戻す | timeline / 予定パネル | 対象なし404、source≠planは409 | 予定に戻る |
 | 定期の自動記録 | 終了済みoccurrence、`source_ref` | `source_ref` = `rule_id:date` | 行を冪等insert。カーソルを日単位で更新 | timeline | runnerの失敗はログし、カーソルを進めず次回再試行。既存行は上書きしない | なし |
 | やらなかった（既存行） | `entry_id` / `source_ref` + status | `entry_id` / `source_ref` | `status='skipped'` | timeline（非表示） | 対象なし404、occurrence不一致400 | 非表示（restore可） |
@@ -474,7 +526,8 @@
 ### Phase B1
 
 - 手動記録のCRUDと日合計が動く。
-- 5分未満・未来・同日外・不正カテゴリが保存されない。
+- 5分未満・24時間超・未来・不正カテゴリが保存されない。
+- 日をまたぐ記録が日ごとに集計される。
 - 重複警告と取り消しトーストが動く。
 - backend/API/frontendのテストが通る。
 - ユーザーガイドを更新する。
@@ -510,6 +563,17 @@
 - テストとユーザーガイド更新。
 - sandboxで確認。
 
+### Phase C
+
+- 終了した時刻付きApple予定のクリックで確定フォームが開き、時刻を編集して記録にできる。
+- Apple予定の `source_ref` が単発・繰り返しで安定し、二重確定は409になる。
+- 確定済みの予定は週グリッドから消え、月表示では `✓` になる。記録を削除すると予定が戻る。
+- 手動記録とApple確定で日またぎ（最大24時間）が保存でき、日合計・日ログパネル・日次サマリーが日ごとに切る。
+- 予定は同日のみで、日またぎは400になる。
+- プランナーのカテゴリに生活カテゴリが出る。活動ログの分類プロンプトには出ない。
+- テストとユーザーガイド更新。
+- sandboxでApple確定→編集→削除→予定復帰と、日またぎ記録の日合計を確認する。
+
 ## テストと確認
 
 - Backend: `uv run pytest tests/`。pytestの隔離DBを使い、本番DBを触らない。
@@ -521,7 +585,7 @@
 
 ## 前提
 
-- カテゴリは既存の `ACTIVITY_CATEGORIES` を再利用する。独自カテゴリはB3以降で必要になったら拡張する。
+- プランナーのカテゴリは `PLANNER_CATEGORIES`（仕事9個 + `睡眠・昼寝` / `食事` / `入浴` / `身支度`）。活動ログの自動分類とダッシュボードは `ACTIVITY_CATEGORIES`（仕事9個）のまま。画面から生活カテゴリを判別できないため。
 - 定期予定の同一性は、明示 `id` または同一性ハッシュで固定する。時刻変更は同一ルール、タイトル・曜日/日付パターン・offset・category の変更は新ルールとして扱う。
 - 自動記録は `job_runner` の毎分サイクルで実行し、`jobs.local.yml` のジョブ定義には依存しない。カーソルは `planner_record_state` で回収する。
 - 未来のローカル予定は `planner_time_plans` の別テーブルで持つ。v1では作らず、B4で実装する。

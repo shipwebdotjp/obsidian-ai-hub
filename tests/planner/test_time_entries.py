@@ -50,6 +50,105 @@ def test_create_manual_entry_and_overlaps(monkeypatch):
     ]
 
 
+def test_cross_midnight_entry_lists_and_totals_split(monkeypatch):
+    _empty_rules(monkeypatch)
+    entry, overlaps = time_entries.create_manual_entry(
+        title="睡眠・昼寝",
+        start_at="2026-11-22T23:00:00+09:00",
+        end_at="2026-11-23T07:00:00+09:00",
+        category="睡眠・昼寝",
+        now=datetime(2026, 11, 23, 8, 0, tzinfo=JST),
+    )
+    assert overlaps == []
+    assert entry["entry_date"] == "2026-11-22"
+
+    next_day = time_entries.list_entries(date(2026, 11, 23), date(2026, 11, 23))
+    assert [row["entry_id"] for row in next_day] == [entry["entry_id"]]
+
+    totals = time_entries.compute_daily_totals(
+        next_day, start_date=date(2026, 11, 22), end_date=date(2026, 11, 23)
+    )
+    assert totals == [
+        {"date": "2026-11-22", "recorded_minutes": 60, "overlap_minutes": 0},
+        {"date": "2026-11-23", "recorded_minutes": 420, "overlap_minutes": 0},
+    ]
+
+    overlapping, overlaps = time_entries.create_manual_entry(
+        title="食事",
+        start_at="2026-11-23T06:00:00+09:00",
+        end_at="2026-11-23T08:00:00+09:00",
+        category="食事",
+        now=datetime(2026, 11, 23, 8, 0, tzinfo=JST),
+    )
+    assert [row["entry_id"] for row in overlaps] == [entry["entry_id"]]
+    totals = time_entries.compute_daily_totals(
+        time_entries.list_entries(date(2026, 11, 22), date(2026, 11, 23)),
+        start_date=date(2026, 11, 22),
+        end_date=date(2026, 11, 23),
+    )
+    assert totals == [
+        {"date": "2026-11-22", "recorded_minutes": 60, "overlap_minutes": 0},
+        {"date": "2026-11-23", "recorded_minutes": 480, "overlap_minutes": 60},
+    ]
+    assert overlapping["source"] == "manual"
+
+
+def test_cross_midnight_entry_can_move_date(monkeypatch):
+    _empty_rules(monkeypatch)
+    entry, _ = time_entries.create_manual_entry(
+        title="日またぎ",
+        start_at="2026-11-22T23:00:00+09:00",
+        end_at="2026-11-23T07:00:00+09:00",
+        now=datetime(2026, 11, 23, 8, 0, tzinfo=JST),
+    )
+    updated, _ = time_entries.update_entry(
+        entry["entry_id"],
+        {
+            "start_at": "2026-11-23T00:30:00+09:00",
+            "end_at": "2026-11-23T08:30:00+09:00",
+        },
+        now=datetime(2026, 11, 23, 9, 0, tzinfo=JST),
+    )
+    assert updated["entry_date"] == "2026-11-23"
+
+
+def test_apple_entry_delete_and_restore():
+    entry, overlaps = time_entries.confirm_apple_entry(
+        source_ref="apple:test-event",
+        title="Apple確定",
+        start_at="2026-11-22T09:00:00+09:00",
+        end_at="2026-11-22T10:00:00+09:00",
+        category="食事",
+        now=datetime(2026, 11, 22, 12, 0, tzinfo=JST),
+    )
+    assert overlaps == []
+    assert entry["source"] == "apple"
+    deleted = time_entries.delete_manual_entry(
+        entry["entry_id"], now=datetime(2026, 11, 22, 12, 0, tzinfo=JST)
+    )
+    assert deleted["status"] == "deleted"
+    restored, was_deleted = time_entries.restore_entry(
+        entry["entry_id"], now=datetime(2026, 11, 22, 12, 0, tzinfo=JST)
+    )
+    assert was_deleted is False
+    assert restored is not None
+    assert restored["status"] == "recorded"
+
+
+def test_planner_categories_include_life_categories():
+    from obsidian_ai_hub.activity.categories import (
+        ACTIVITY_CATEGORIES,
+        PLANNER_CATEGORIES,
+    )
+
+    assert "睡眠・昼寝" in PLANNER_CATEGORIES
+    assert "食事" in PLANNER_CATEGORIES
+    assert "入浴" in PLANNER_CATEGORIES
+    assert "身支度" in PLANNER_CATEGORIES
+    assert "睡眠・昼寝" not in ACTIVITY_CATEGORIES
+    assert "入浴" not in ACTIVITY_CATEGORIES
+
+
 def test_manual_entry_validation(monkeypatch):
     _empty_rules(monkeypatch)
     with pytest.raises(ValueError, match="at least 5 minutes"):
@@ -66,13 +165,6 @@ def test_manual_entry_validation(monkeypatch):
             end_at="2026-11-22T14:00:00+09:00",
             now=NOW,
         )
-    with pytest.raises(ValueError, match="one JST day"):
-        time_entries.create_manual_entry(
-            title="日またぎ",
-            start_at="2026-11-22T23:00:00+09:00",
-            end_at="2026-11-23T01:00:00+09:00",
-            now=NOW,
-        )
     with pytest.raises(ValueError, match="Unknown category"):
         time_entries.create_manual_entry(
             title="カテゴリ",
@@ -81,15 +173,21 @@ def test_manual_entry_validation(monkeypatch):
             category="存在しない",
             now=NOW,
         )
-    # Ending at exactly next-day 00:00 belongs to the start day. Use a "now"
-    # after midnight so the range is not in the future.
+    # Cross-midnight records are allowed within 24 hours.
     entry, _ = time_entries.create_manual_entry(
-        title="終端",
-        start_at="2026-11-22T22:00:00+09:00",
-        end_at="2026-11-23T00:00:00+09:00",
-        now=datetime(2026, 11, 23, 0, 30, tzinfo=JST),
+        title="日またぎ",
+        start_at="2026-11-22T23:00:00+09:00",
+        end_at="2026-11-23T07:00:00+09:00",
+        now=datetime(2026, 11, 23, 8, 0, tzinfo=JST),
     )
     assert entry["entry_date"] == "2026-11-22"
+    with pytest.raises(ValueError, match="at most 24 hours"):
+        time_entries.create_manual_entry(
+            title="長すぎ",
+            start_at="2026-11-22T09:00:00+09:00",
+            end_at="2026-11-23T10:00:00+09:00",
+            now=datetime(2026, 11, 24, 0, 0, tzinfo=JST),
+        )
 
 
 def test_update_and_delete_manual_entry(monkeypatch):

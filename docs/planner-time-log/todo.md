@@ -94,6 +94,22 @@
 - [x] `user-guide/docs/features/planner.md` とサマリーのガイドを更新する。
 - [x] sandbox でテンプレート追加→ドラッグ→記録、未来予定、サマリー入力の境界を確認する。
 
+## Phase C: Apple予定の確定と日またぎ記録
+
+- [x] migration v87: `planner_time_entries.source` のCHECKに `apple` を追加する。`(start_at, end_at)` 索引を追加する。
+- [x] `ACTIVITY_CATEGORIES`（活動ログ用9個）と `PLANNER_CATEGORIES`（+生活4個）を分ける。`time_entries` の検証は後者を使う。
+- [x] 記録の日またぎを許可する（最大24時間）。予定は `allow_cross_midnight=False` で同日のみ。
+- [x] `list_entries` を期間交差、`_find_overlaps` を区間交差、`compute_daily_totals` を日ごとのクリップに変える。
+- [x] `manual` / `apple` は日付変更可、`recurring` / `activity` / `plan` は元の日付固定にする。
+- [x] EventKit から `eventIdentifier` / `hasRecurrenceRules` を取得し、`source_ref` を組み立てる。timeline に `status` / `entry_id` を追加する。
+- [x] `POST /planner/apple-events/confirm` を追加する。二重確定は409。
+- [x] UI: 終了した時刻付きApple予定のクリックで確定フォームを開く。確定済みは週グリッドから隠し、月表示は `✓`。
+- [x] UI: 日ログパネルに「終了は翌日」、日またぎの「前日から / 翌日へ」、Appleソース表示、Apple記録の削除を追加する。
+- [x] 日次サマリーで日またぎ記録を日ごとにクリップし、継続を注記する。
+- [x] tests: カテゴリ分離、日またぎCRUD・交差・日合計、24時間上限、予定の同日固定、Apple確定・二重確定、日次サマリーのクリップ。
+- [x] `user-guide/docs/features/planner.md` を更新する。
+- [x] 本番UI/APIでApple確定→削除→予定復帰と、日またぎ記録の日合計・日次サマリーのクリップを確認し、`__opcheck_` 行を物理削除した（0件）。
+
 ## 品質ゲート
 
 - [x] `uv run pytest tests/` を通す。

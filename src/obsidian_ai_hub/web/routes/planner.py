@@ -47,6 +47,23 @@ def create_planner_time_entry(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.post(
+    "/planner/apple-events/confirm",
+    response_model=schemas.PlannerTimeEntryMutationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def confirm_planner_apple_event(
+    body: schemas.PlannerAppleEventConfirmRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.confirm_planner_apple_event(body.model_dump())
+    except PlannerTimeEntryConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.patch(
     "/planner/time-entries/{entry_id}",
     response_model=schemas.PlannerTimeEntryMutationResponse,

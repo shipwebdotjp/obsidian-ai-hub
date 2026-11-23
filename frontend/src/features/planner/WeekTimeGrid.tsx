@@ -29,6 +29,10 @@ const CATEGORY_STYLES: Record<string, string> = {
   "創作・執筆": "bg-violet-600 text-white",
   学習: "bg-indigo-600 text-white",
   "趣味・休憩": "bg-rose-500 text-white",
+  "睡眠・昼寝": "bg-sky-700 text-white",
+  食事: "bg-orange-500 text-white",
+  入浴: "bg-cyan-500 text-white",
+  身支度: "bg-teal-500 text-white",
   その他: "bg-gray-500 text-white",
 };
 
@@ -97,6 +101,7 @@ function TimeBlock({
   onSelectDay,
   onSelectEntry,
   onSelectProposal,
+  onSelectAppleEvent,
   onSkipRecurring,
   onMoveEntry,
   onResizeEntry,
@@ -110,6 +115,7 @@ function TimeBlock({
   onSelectDay: (date: string) => void;
   onSelectEntry: (entryId: string, date: string) => void;
   onSelectProposal: (proposalId: string) => void;
+  onSelectAppleEvent?: (sourceRef: string, date: string) => void;
   onSkipRecurring?: (sourceRef: string) => void;
   onMoveEntry?: (
     entryId: string,
@@ -132,6 +138,8 @@ function TimeBlock({
     item.layer === "record" &&
     item.status === "recorded" &&
     Boolean(item.entryId) &&
+    !item.continuesBefore &&
+    !item.continuesAfter &&
     Boolean(onMoveEntry) &&
     Boolean(onResizeEntry);
   const [drag, setDrag] = useState<{
@@ -171,7 +179,8 @@ function TimeBlock({
     item.layer === "record" ||
     item.layer === "proposal" ||
     item.layer === "candidate" ||
-    item.layer === "plan";
+    item.layer === "plan" ||
+    (item.layer === "context" && item.source === "apple" && Boolean(item.sourceRef));
   const canSkip =
     item.layer === "context" &&
     item.source === "recurring" &&
@@ -189,6 +198,13 @@ function TimeBlock({
       onSelectEntry(item.entryId, item.date);
     } else if (item.layer === "proposal" && item.proposalId) {
       onSelectProposal(item.proposalId);
+    } else if (
+      item.layer === "context" &&
+      item.source === "apple" &&
+      item.sourceRef &&
+      onSelectAppleEvent
+    ) {
+      onSelectAppleEvent(item.sourceRef, item.date);
     } else {
       onSelectDay(item.date);
     }
@@ -313,6 +329,11 @@ function TimeBlock({
               定期
             </span>
           ) : null}
+          {item.source === "apple" && item.layer === "record" ? (
+            <span className="ml-auto shrink-0 rounded bg-white/20 px-1 text-[9px]">
+              Apple
+            </span>
+          ) : null}
         </div>
       )}
       {!compact ? (
@@ -408,6 +429,7 @@ export default function WeekTimeGrid({
   onSelectDay,
   onSelectEntry,
   onSelectProposal,
+  onSelectAppleEvent,
   onCreateAt,
   onCreatePlanAt,
   onSkipRecurring,
@@ -422,6 +444,7 @@ export default function WeekTimeGrid({
   onSelectDay: (date: string) => void;
   onSelectEntry: (entryId: string, date: string) => void;
   onSelectProposal: (proposalId: string) => void;
+  onSelectAppleEvent?: (sourceRef: string, date: string) => void;
   onCreateAt: (date: string, minutes: number) => void;
   onCreatePlanAt: (date: string, minutes: number) => void;
   onSkipRecurring?: (sourceRef: string) => void;
@@ -716,6 +739,7 @@ export default function WeekTimeGrid({
                       onSelectDay={onSelectDay}
                       onSelectEntry={onSelectEntry}
                       onSelectProposal={onSelectProposal}
+                      onSelectAppleEvent={onSelectAppleEvent}
                       onSkipRecurring={onSkipRecurring}
                       onMoveEntry={onMoveEntry}
                       onResizeEntry={onResizeEntry}

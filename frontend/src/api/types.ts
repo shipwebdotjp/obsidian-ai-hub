@@ -836,6 +836,9 @@ export interface PlannerAppleEvent {
   location: string | null;
   all_day: boolean;
   source: string;
+  source_ref: string;
+  status: "planned" | "recorded";
+  entry_id: string | null;
 }
 
 export interface PlannerAppleReminder {
@@ -858,7 +861,12 @@ export interface PlannerRecurringItem {
   all_day: boolean;
 }
 
-export type PlannerTimeEntrySource = "manual" | "recurring" | "activity" | "plan";
+export type PlannerTimeEntrySource =
+  | "manual"
+  | "recurring"
+  | "activity"
+  | "plan"
+  | "apple";
 export type PlannerTimeEntryStatus = "recorded" | "skipped" | "deleted";
 
 export interface PlannerActivityCandidate {
@@ -879,6 +887,15 @@ export interface PlannerActivityCandidateConfirmPayload {
   category?: string | null;
   start_at?: string;
   end_at?: string;
+  note?: string | null;
+}
+
+export interface PlannerAppleEventConfirmPayload {
+  source_ref: string;
+  title: string;
+  start_at: string;
+  end_at: string;
+  category?: string | null;
   note?: string | null;
 }
 

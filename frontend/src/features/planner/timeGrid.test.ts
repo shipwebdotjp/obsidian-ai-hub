@@ -106,6 +106,9 @@ describe("timeGrid", () => {
         location: null,
         all_day: false,
         source: "apple",
+        source_ref: "apple:test",
+        status: "planned",
+        entry_id: null,
       },
     ];
     const items = toGridItems(timeline);
@@ -114,6 +117,24 @@ describe("timeGrid", () => {
       startMinutes: 14 * 60,
       endMinutes: 14 * 60,
     });
+  });
+
+  it("skips Apple events that were already confirmed", () => {
+    const timeline = emptyTimeline();
+    timeline.apple_events = [
+      {
+        title: "記録済み",
+        start_time: "2026-11-22T14:00:00+09:00",
+        end_time: "2026-11-22T15:00:00+09:00",
+        location: null,
+        all_day: false,
+        source: "apple",
+        source_ref: "apple:recorded",
+        status: "recorded",
+        entry_id: "pte_recorded",
+      },
+    ];
+    expect(toGridItems(timeline)).toHaveLength(0);
   });
 
   it("shows a multi-day all-day event on every date", () => {
@@ -126,6 +147,9 @@ describe("timeGrid", () => {
         location: null,
         all_day: true,
         source: "apple",
+        source_ref: "apple:test",
+        status: "planned",
+        entry_id: null,
       },
     ];
     const items = toGridItems(timeline);
@@ -195,6 +219,9 @@ describe("timeGrid", () => {
         location: null,
         all_day: false,
         source: "apple",
+        source_ref: "apple:test",
+        status: "planned",
+        entry_id: null,
       },
     ];
     const range = computeVisibleRange(toGridItems(timeline));

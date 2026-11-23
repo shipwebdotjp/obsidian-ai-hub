@@ -9,6 +9,7 @@ reject, promote, and on-demand generation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import date, datetime
@@ -41,6 +42,32 @@ def _normalize_dt(value: Optional[str]) -> Optional[str]:
     except ValueError:
         logger.warning("Invalid planner datetime: %r", value)
         return value
+
+
+def _apple_source_ref(
+    event: dict, normalized_start: Optional[str], normalized_end: Optional[str]
+) -> str:
+    """Build a stable reference for an Apple event.
+
+    A non-recurring event is keyed by EventKit's identifier so editing its
+    time keeps the same reference. Recurring occurrences share the series
+    identifier, so the occurrence start is appended. Missing identifiers fall
+    back to a content hash; editing such an event creates a new reference.
+    """
+    identifier = str(event.get("event_identifier") or "").strip()
+    if not identifier:
+        basis = "|".join(
+            [
+                str(event.get("title") or ""),
+                normalized_start or "",
+                normalized_end or "",
+            ]
+        )
+        digest = hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+        identifier = f"fallback_{digest}"
+    if event.get("recurring") and normalized_start:
+        return f"apple:{identifier}:{normalized_start}"
+    return f"apple:{identifier}"
 
 
 def _parse_checkpoint(run: dict) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
@@ -101,26 +128,6 @@ def _list_pending_inbox() -> list[dict]:
 def get_planner_timeline(start_date: date, end_date: date) -> dict:
     external = apple.get_external_data(start_date, end_date)
 
-    apple_events = []
-    for ev in external.get("calendar_events", []) or []:
-        apple_events.append(
-            {
-                "title": ev.get("title") or "",
-                "start_time": _normalize_dt(ev.get("start")),
-                "end_time": _normalize_dt(ev.get("end")),
-                "location": None,
-                "all_day": bool(ev.get("all_day")),
-            }
-        )
-
-    apple_reminders = [
-        {
-            "title": r.get("title") or "",
-            "due_date": _normalize_dt(r.get("due")),
-        }
-        for r in (external.get("reminders", []) or [])
-    ]
-
     recurring_items = recurring.expand_recurring(start_date, end_date)
     entries = time_entries.list_entries(
         start_date, end_date, statuses=("recorded", "skipped")
@@ -131,6 +138,38 @@ def get_planner_timeline(start_date: date, end_date: date) -> dict:
         if entry["source"] == "recurring" and entry.get("source_ref")
     }
     recorded_entries = [entry for entry in entries if entry["status"] == "recorded"]
+    recorded_apple = {
+        entry["source_ref"]: entry
+        for entry in recorded_entries
+        if entry["source"] == "apple" and entry.get("source_ref")
+    }
+
+    apple_events = []
+    for ev in external.get("calendar_events", []) or []:
+        start_time = _normalize_dt(ev.get("start"))
+        end_time = _normalize_dt(ev.get("end"))
+        source_ref = _apple_source_ref(ev, start_time, end_time)
+        recorded = recorded_apple.get(source_ref)
+        apple_events.append(
+            {
+                "title": ev.get("title") or "",
+                "start_time": start_time,
+                "end_time": end_time,
+                "location": None,
+                "all_day": bool(ev.get("all_day")),
+                "source_ref": source_ref,
+                "status": "recorded" if recorded else "planned",
+                "entry_id": recorded["entry_id"] if recorded else None,
+            }
+        )
+
+    apple_reminders = [
+        {
+            "title": r.get("title") or "",
+            "due_date": _normalize_dt(r.get("due")),
+        }
+        for r in (external.get("reminders", []) or [])
+    ]
 
     recurring_events = []
     for item in recurring_items:
@@ -186,7 +225,9 @@ def get_planner_timeline(start_date: date, end_date: date) -> dict:
             start_date, end_date
         ),
         "time_entries": recorded_entries,
-        "daily_totals": time_entries.compute_daily_totals(recorded_entries),
+        "daily_totals": time_entries.compute_daily_totals(
+            recorded_entries, start_date=start_date, end_date=end_date
+        ),
         "time_templates": time_templates.list_templates(),
         "time_plans": time_plans.list_plans(start_date, end_date),
     }
@@ -194,6 +235,19 @@ def get_planner_timeline(start_date: date, end_date: date) -> dict:
 
 def create_planner_time_entry(payload: dict) -> dict:
     entry, overlaps = time_entries.create_manual_entry(
+        title=payload["title"],
+        start_at=payload["start_at"],
+        end_at=payload["end_at"],
+        category=payload.get("category"),
+        note=payload.get("note"),
+    )
+    return {"entry": entry, "overlaps": overlaps}
+
+
+def confirm_planner_apple_event(payload: dict) -> dict:
+    source_ref = (payload.get("source_ref") or "").strip()
+    entry, overlaps = time_entries.confirm_apple_entry(
+        source_ref=source_ref,
         title=payload["title"],
         start_at=payload["start_at"],
         end_at=payload["end_at"],

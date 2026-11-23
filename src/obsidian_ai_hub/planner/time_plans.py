@@ -102,6 +102,7 @@ def _validate_plan_range(
         end_at,
         now=now,
         enforce_not_future=enforce_not_future,
+        allow_cross_midnight=False,
     )
     return start_dt, end_dt, start_dt.date().isoformat()
 

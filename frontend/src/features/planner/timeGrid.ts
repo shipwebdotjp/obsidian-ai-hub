@@ -310,14 +310,16 @@ export function toGridItems(timeline: PlannerTimelineResponse): GridItem[] {
   const items: GridItem[] = [];
 
   (timeline.apple_events ?? []).forEach((event, index) => {
+    if (event.status === "recorded") return;
     const start = parseJstDateTime(event.start_time);
     const end = parseJstDateTime(event.end_time);
     const base = blockBase(
-      `apple-event-${index}`,
+      event.source_ref || `apple-event-${index}`,
       "context",
       "apple",
       "context",
       event.title,
+      { sourceRef: event.source_ref || undefined },
     );
     if (event.all_day || !start || start.dateOnly) {
       pushAllDayItems(items, base, start, end);

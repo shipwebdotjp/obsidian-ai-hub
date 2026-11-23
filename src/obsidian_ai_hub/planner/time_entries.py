@@ -15,17 +15,18 @@ from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from obsidian_ai_hub.activity.categories import ACTIVITY_CATEGORIES
+from obsidian_ai_hub.activity.categories import PLANNER_CATEGORIES
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.planner import recurring
 
 logger = logging.getLogger(__name__)
 
 JST = timezone(timedelta(hours=9))
-ALLOWED_SOURCES = frozenset({"manual", "recurring", "activity", "plan"})
+ALLOWED_SOURCES = frozenset({"manual", "recurring", "activity", "plan", "apple"})
 ALLOWED_STATUSES = frozenset({"recorded", "skipped", "deleted"})
 ALLOWED_UPDATE_FIELDS = frozenset({"title", "category", "note", "start_at", "end_at"})
 MIN_DURATION_MINUTES = 5
+MAX_DURATION_HOURS = 24
 MAX_TITLE_LENGTH = 200
 MAX_NOTE_LENGTH = 2000
 MAX_LOOKBACK_DAYS = 365
@@ -130,7 +131,7 @@ def _normalize_category(category: Optional[str]) -> Optional[str]:
     text = category.strip()
     if not text:
         return None
-    if text not in ACTIVITY_CATEGORIES:
+    if text not in PLANNER_CATEGORIES:
         raise ValueError(f"Unknown category: {category}")
     return text
 
@@ -141,22 +142,29 @@ def _validate_range(
     *,
     now: Optional[datetime] = None,
     enforce_not_future: bool = True,
+    allow_cross_midnight: bool = True,
 ) -> tuple[datetime, datetime]:
     start_dt = normalize_datetime(start_at)
     end_dt = normalize_datetime(end_at)
     if end_dt <= start_dt:
         raise ValueError("end_at must be after start_at")
-    if (end_dt - start_dt).total_seconds() < MIN_DURATION_MINUTES * 60:
+    duration = end_dt - start_dt
+    if duration.total_seconds() < MIN_DURATION_MINUTES * 60:
         raise ValueError(f"Duration must be at least {MIN_DURATION_MINUTES} minutes")
-
-    start_date = start_dt.date()
-    end_date = end_dt.date()
-    if start_date != end_date:
-        next_midnight = datetime.combine(
-            start_date + timedelta(days=1), time.min, tzinfo=JST
-        )
-        if end_dt != next_midnight:
-            raise ValueError("An entry must stay within one JST day")
+    if allow_cross_midnight:
+        if duration > timedelta(hours=MAX_DURATION_HOURS):
+            raise ValueError(
+                f"Duration must be at most {MAX_DURATION_HOURS} hours"
+            )
+    else:
+        start_date = start_dt.date()
+        end_date = end_dt.date()
+        if start_date != end_date:
+            next_midnight = datetime.combine(
+                start_date + timedelta(days=1), time.min, tzinfo=JST
+            )
+            if end_dt != next_midnight:
+                raise ValueError("An entry must stay within one JST day")
 
     if enforce_not_future and end_dt > normalize_now(now):
         raise ValueError("Future entries are not allowed")
@@ -195,15 +203,21 @@ def list_entries(
         raise ValueError(f"Invalid source: {source}")
 
     placeholders = ",".join("?" for _ in status_list)
-    params: list[Any] = [start_date.isoformat(), end_date.isoformat(), *status_list]
+    start_bound = datetime.combine(start_date, time.min, tzinfo=JST).isoformat(
+        timespec="seconds"
+    )
+    end_bound = datetime.combine(
+        end_date + timedelta(days=1), time.min, tzinfo=JST
+    ).isoformat(timespec="seconds")
+    params: list[Any] = [end_bound, start_bound, *status_list]
     sql = (
         "SELECT * FROM planner_time_entries "
-        f"WHERE entry_date >= ? AND entry_date <= ? AND status IN ({placeholders})"
+        f"WHERE start_at < ? AND end_at > ? AND status IN ({placeholders})"
     )
     if source is not None:
         sql += " AND source = ?"
         params.append(source)
-    sql += " ORDER BY entry_date ASC, start_at ASC"
+    sql += " ORDER BY start_at ASC"
 
     with auto_connection(conn) as active_conn:
         rows = active_conn.execute(sql, params).fetchall()
@@ -213,16 +227,14 @@ def list_entries(
 def _find_overlaps(
     conn: sqlite3.Connection,
     *,
-    entry_date: str,
     start_at: str,
     end_at: str,
     exclude_entry_id: Optional[str] = None,
 ) -> list[dict]:
-    params: list[Any] = [entry_date, end_at, start_at]
+    params: list[Any] = [end_at, start_at]
     sql = (
         "SELECT * FROM planner_time_entries "
-        "WHERE entry_date = ? AND status = 'recorded' "
-        "AND start_at < ? AND end_at > ?"
+        "WHERE status = 'recorded' AND start_at < ? AND end_at > ?"
     )
     if exclude_entry_id is not None:
         sql += " AND entry_id != ?"
@@ -252,6 +264,8 @@ def insert_recorded_entry(
         raise ValueError(f"Invalid source: {source}")
     if source in {"manual", "recurring"} and source_ref is not None:
         raise ValueError(f"source_ref is not supported for {source} entries")
+    if source in {"activity", "plan", "apple"} and not source_ref:
+        raise ValueError(f"source_ref is required for {source} entries")
 
     title_text = _normalize_title(title)
     category_text = _normalize_category(category)
@@ -274,7 +288,6 @@ def insert_recorded_entry(
         try:
             overlaps = _find_overlaps(
                 active_conn,
-                entry_date=entry_date,
                 start_at=start_iso,
                 end_at=end_iso,
             )
@@ -369,6 +382,104 @@ def create_activity_entry(
     )
 
 
+def confirm_apple_entry(
+    *,
+    source_ref: str,
+    title: str,
+    start_at: str,
+    end_at: str,
+    category: Optional[str] = None,
+    note: Optional[str] = None,
+    now: Optional[datetime] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> tuple[dict, list[dict]]:
+    """Confirm an Apple Calendar event into a local record.
+
+    A deleted tombstone for the same event is revived in place so the unique
+    ``(source, source_ref)`` index does not block re-confirmation after undo.
+    """
+    if not source_ref or not source_ref.startswith("apple:"):
+        raise ValueError("source_ref must be an Apple event reference")
+    title_text = _normalize_title(title)
+    category_text = _normalize_category(category)
+    note_text = _normalize_note(note)
+    start_dt, end_dt = _validate_range(start_at, end_at, now=now)
+    entry_date = _entry_date_for(start_dt)
+    start_iso = start_dt.isoformat(timespec="seconds")
+    end_iso = end_dt.isoformat(timespec="seconds")
+    timestamp = get_current_timestamp(now)
+
+    with auto_connection(conn) as active_conn:
+        active_conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = active_conn.execute(
+                "SELECT * FROM planner_time_entries "
+                "WHERE source = 'apple' AND source_ref = ?",
+                (source_ref,),
+            ).fetchone()
+            if row is not None and row["status"] != "deleted":
+                raise PlannerTimeEntryConflict(
+                    "This Apple event was already confirmed as a record"
+                )
+            overlaps = _find_overlaps(
+                active_conn,
+                start_at=start_iso,
+                end_at=end_iso,
+                exclude_entry_id=row["entry_id"] if row is not None else None,
+            )
+            if row is None:
+                entry_id = generate_entry_id()
+                active_conn.execute(
+                    """
+                    INSERT INTO planner_time_entries (
+                        entry_id, entry_date, start_at, end_at, title, category,
+                        note, source, source_ref, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'apple', ?, 'recorded', ?, ?)
+                    """,
+                    (
+                        entry_id,
+                        entry_date,
+                        start_iso,
+                        end_iso,
+                        title_text,
+                        category_text,
+                        note_text,
+                        source_ref,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            else:
+                entry_id = row["entry_id"]
+                active_conn.execute(
+                    """
+                    UPDATE planner_time_entries
+                    SET entry_date = ?, start_at = ?, end_at = ?, title = ?,
+                        category = ?, note = ?, status = 'recorded', updated_at = ?
+                    WHERE entry_id = ?
+                    """,
+                    (
+                        entry_date,
+                        start_iso,
+                        end_iso,
+                        title_text,
+                        category_text,
+                        note_text,
+                        timestamp,
+                        entry_id,
+                    ),
+                )
+            active_conn.commit()
+        except Exception:
+            active_conn.rollback()
+            raise
+
+    confirmed = get_entry(entry_id, conn=conn)
+    if confirmed is None:
+        raise RuntimeError("Confirmed Apple entry vanished")
+    return confirmed, overlaps
+
+
 def find_entry_by_source_ref(
     source: str,
     source_ref: str,
@@ -429,7 +540,7 @@ def update_entry(
             start_dt, end_dt = _validate_range(start_at, end_at, now=now)
             entry_date = _entry_date_for(start_dt)
             if (
-                current["source"] != "manual"
+                current["source"] not in {"manual", "apple"}
                 and entry_date != current["entry_date"]
             ):
                 raise PlannerTimeEntryConflict(
@@ -441,7 +552,6 @@ def update_entry(
 
             overlaps = _find_overlaps(
                 active_conn,
-                entry_date=entry_date,
                 start_at=start_iso,
                 end_at=end_iso,
                 exclude_entry_id=entry_id,
@@ -481,7 +591,7 @@ def delete_manual_entry(
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict:
-    """Hide a manual entry with a deleted tombstone.
+    """Hide a manual or Apple-confirmed entry with a deleted tombstone.
 
     The row is kept so the client-side undo can restore the exact record. The
     tombstone is excluded from the timeline, totals, and summaries.
@@ -497,9 +607,9 @@ def delete_manual_entry(
             current = dict(row)
             if current["status"] == "deleted":
                 raise LookupError(f"Time entry not found: {entry_id}")
-            if current["source"] != "manual":
+            if current["source"] not in {"manual", "apple"}:
                 raise PlannerTimeEntryConflict(
-                    "Only manual entries can be deleted; use skip for recurring/activity entries"
+                    "Only manual/Apple entries can be deleted; use skip for recurring/activity entries"
                 )
             active_conn.execute(
                 "UPDATE planner_time_entries SET status = 'deleted', updated_at = ? "
@@ -580,6 +690,7 @@ def _upsert_skipped_entry(
         clipped_end.isoformat(),
         now=now,
         enforce_not_future=False,
+        allow_cross_midnight=False,
     )
     entry_date = _entry_date_for(start_dt)
     start_iso = start_dt.isoformat(timespec="seconds")
@@ -697,11 +808,12 @@ def restore_entry(
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> tuple[Optional[dict], bool]:
-    """Restore a skipped entry.
+    """Restore a skipped or deleted entry.
 
     Returns ``(entry, deleted)``. A future recurring occurrence or an activity
     dismissal is deleted so it returns to its derived state; a past recurring
-    occurrence becomes recorded again.
+    occurrence becomes recorded again. Deleted manual/Apple tombstones are
+    revived in place.
     """
     now_dt = normalize_now(now)
     with auto_connection(conn) as active_conn:
@@ -714,9 +826,9 @@ def restore_entry(
                 raise LookupError(f"Time entry not found: {entry_id}")
             current = dict(row)
             if current["status"] == "deleted":
-                if current["source"] != "manual":
+                if current["source"] not in {"manual", "apple"}:
                     raise PlannerTimeEntryConflict(
-                        "Only deleted manual entries can be restored"
+                        "Only deleted manual/Apple entries can be restored"
                     )
                 active_conn.execute(
                     "UPDATE planner_time_entries SET status = 'recorded', updated_at = ? "
@@ -760,25 +872,46 @@ def restore_entry(
     return restored, False
 
 
-def compute_daily_totals(entries: Iterable[dict]) -> list[dict]:
+def compute_daily_totals(
+    entries: Iterable[dict],
+    *,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+) -> list[dict]:
     """Return per-day recorded minutes and overlap minutes.
 
-    ``recorded_minutes`` is the union of recorded intervals. Skipped entries
-    and candidates must not be passed in (or are ignored by status).
+    ``recorded_minutes`` is the union of recorded intervals clipped to each
+    JST day. An entry that crosses midnight contributes its tail to the next
+    day. ``start_date``/``end_date`` optionally restrict the returned days to
+    a query range.
     """
     by_date: dict[str, list[tuple[datetime, datetime]]] = {}
     for entry in entries:
         if entry.get("status") != "recorded":
             continue
-        entry_date = entry.get("entry_date")
-        if not entry_date:
-            continue
         start = normalize_datetime(entry["start_at"])
         end = normalize_datetime(entry["end_at"])
-        by_date.setdefault(entry_date, []).append((start, end))
+        if end <= start:
+            continue
+        cursor = start.date()
+        last_date = (end - timedelta(microseconds=1)).date()
+        while cursor <= last_date:
+            day_start = datetime.combine(cursor, time.min, tzinfo=JST)
+            day_end = day_start + timedelta(days=1)
+            segment_start = max(start, day_start)
+            segment_end = min(end, day_end)
+            if segment_end > segment_start:
+                by_date.setdefault(cursor.isoformat(), []).append(
+                    (segment_start, segment_end)
+                )
+            cursor += timedelta(days=1)
 
     results: list[dict] = []
     for entry_date in sorted(by_date):
+        if start_date is not None and entry_date < start_date.isoformat():
+            continue
+        if end_date is not None and entry_date > end_date.isoformat():
+            continue
         intervals = sorted(by_date[entry_date], key=lambda item: item[0])
         merged: list[list[datetime]] = []
         total_seconds = 0.0

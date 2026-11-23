@@ -4,7 +4,7 @@ import type {
   PlannerTimeTemplateCreatePayload,
   PlannerTimeTemplateUpdatePayload,
 } from "../../api/types";
-import { ACTIVITY_CATEGORIES } from "../../constants/activityCategories";
+import { PLANNER_CATEGORIES } from "../../constants/activityCategories";
 
 const COLORS: Array<{ value: string; label: string; className: string }> = [
   { value: "slate", label: "グレー", className: "bg-slate-500" },
@@ -229,7 +229,7 @@ export default function TemplatePalette({
               className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
             >
               <option value="">未設定</option>
-              {ACTIVITY_CATEGORIES.map((category) => (
+              {PLANNER_CATEGORIES.map((category) => (
                 <option key={category} value={category}>
                   {category}
                 </option>

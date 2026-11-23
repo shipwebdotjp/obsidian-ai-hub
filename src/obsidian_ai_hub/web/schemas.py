@@ -1461,6 +1461,9 @@ class PlannerAppleEvent(BaseModel):
     location: Optional[str] = None
     all_day: bool = False
     source: str = "apple"
+    source_ref: str
+    status: str = "planned"
+    entry_id: Optional[str] = None
 
 
 class PlannerAppleReminder(BaseModel):
@@ -1501,6 +1504,15 @@ class PlannerActivityCandidateConfirmRequest(BaseModel):
     category: Optional[str] = None
     start_at: Optional[str] = None
     end_at: Optional[str] = None
+    note: Optional[str] = None
+
+
+class PlannerAppleEventConfirmRequest(BaseModel):
+    source_ref: str
+    title: str
+    start_at: str
+    end_at: str
+    category: Optional[str] = None
     note: Optional[str] = None
 
 

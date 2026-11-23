@@ -819,6 +819,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 85:
         run_migration_v86(conn)
 
+    if current_version <= 86:
+        run_migration_v87(conn)
+
     return conn
 
 
@@ -2215,6 +2218,85 @@ def run_migration_v86(conn: sqlite3.Connection) -> None:
     )
     conn.execute("PRAGMA user_version = 86;")
     conn.commit()
+
+
+def run_migration_v87(conn: sqlite3.Connection) -> None:
+    """Run migration for version 87 (allow Apple-confirmed planner records)."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'planner_time_entries'"
+    ).fetchone()
+    if row is None:
+        conn.execute("PRAGMA user_version = 87;")
+        conn.commit()
+        return
+    table_sql = row[0] or ""
+    if "'apple'" in table_sql:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_planner_time_entries_start_end "
+            "ON planner_time_entries(start_at, end_at);"
+        )
+        conn.execute("PRAGMA user_version = 87;")
+        conn.commit()
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    conn.execute(
+        "ALTER TABLE planner_time_entries RENAME TO planner_time_entries_v86;"
+    )
+    conn.execute(
+        """
+        CREATE TABLE planner_time_entries (
+            entry_id TEXT PRIMARY KEY,
+            entry_date TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT,
+            note TEXT,
+            source TEXT NOT NULL CHECK (source IN (
+                'manual', 'recurring', 'activity', 'plan', 'apple'
+            )),
+            source_ref TEXT,
+            status TEXT NOT NULL CHECK (status IN (
+                'recorded', 'skipped', 'deleted'
+            )),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK (start_at < end_at)
+        );
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO planner_time_entries (
+            entry_id, entry_date, start_at, end_at, title, category, note,
+            source, source_ref, status, created_at, updated_at
+        )
+        SELECT
+            entry_id, entry_date, start_at, end_at, title, category, note,
+            source, source_ref, status, created_at, updated_at
+        FROM planner_time_entries_v86;
+        """
+    )
+    conn.execute("DROP TABLE planner_time_entries_v86;")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_entries_date_start "
+        "ON planner_time_entries(entry_date, start_at);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_entries_start_end "
+        "ON planner_time_entries(start_at, end_at);"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_planner_time_entries_source_ref "
+        "ON planner_time_entries(source, source_ref) "
+        "WHERE source_ref IS NOT NULL;"
+    )
+    conn.execute("PRAGMA user_version = 87;")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON;")
 
 
 def run_migration_v72(conn: sqlite3.Connection) -> None:

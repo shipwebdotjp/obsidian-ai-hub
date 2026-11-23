@@ -96,6 +96,85 @@ def test_planner_timeline_merges_layers(test_memory_db_path, client):
     assert data["inbox_pending"] == []
 
 
+def test_planner_apple_event_confirm_and_daily_totals(
+    test_memory_db_path, client, monkeypatch
+):
+    _patch_now(monkeypatch)
+
+    def fake_external(start_date, end_date):
+        return {
+            "calendar_events": [
+                {
+                    "title": "夜の睡眠",
+                    "start": "2026-11-20T23:00:00+09:00",
+                    "end": "2026-11-21T07:00:00+09:00",
+                    "all_day": False,
+                    "event_identifier": "apple-event-1",
+                    "recurring": False,
+                }
+            ],
+            "reminders": [],
+            "error": None,
+        }
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-21"
+        )
+
+    assert response.status_code == 200
+    event = response.json()["apple_events"][0]
+    assert event["source_ref"] == "apple:apple-event-1"
+    assert event["status"] == "planned"
+
+    payload = {
+        "source_ref": event["source_ref"],
+        "title": "夜の睡眠",
+        "start_at": "2026-11-20T23:00:00+09:00",
+        "end_at": "2026-11-21T07:00:00+09:00",
+        "category": "睡眠・昼寝",
+    }
+    response = client.post("/api/v1/planner/apple-events/confirm", json=payload)
+    assert response.status_code == 201, response.text
+    entry = response.json()["entry"]
+    assert entry["source"] == "apple"
+    assert entry["source_ref"] == event["source_ref"]
+    assert entry["category"] == "睡眠・昼寝"
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=fake_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-21"
+        )
+    timeline = response.json()
+    assert timeline["apple_events"][0]["status"] == "recorded"
+    assert timeline["daily_totals"] == [
+        {"date": "2026-11-20", "recorded_minutes": 60, "overlap_minutes": 0},
+        {"date": "2026-11-21", "recorded_minutes": 420, "overlap_minutes": 0},
+    ]
+
+    duplicate = client.post("/api/v1/planner/apple-events/confirm", json=payload)
+    assert duplicate.status_code == 409
+
+    deleted = client.delete(f"/api/v1/planner/time-entries/{entry['entry_id']}")
+    assert deleted.status_code == 204
+    redo_payload = {
+        **payload,
+        "end_at": "2026-11-21T08:00:00+09:00",
+    }
+    redone = client.post(
+        "/api/v1/planner/apple-events/confirm", json=redo_payload
+    )
+    assert redone.status_code == 201, redone.text
+    assert redone.json()["entry"]["entry_id"] == entry["entry_id"]
+    assert redone.json()["entry"]["end_at"] == "2026-11-21T08:00:00+09:00"
+
+
 def test_planner_timeline_includes_proposed_proposals(test_memory_db_path, client):
     proposal = _calendar_proposal()
     with (

@@ -32,6 +32,7 @@ import type {
   PlannerGenerateResponse,
   PlannerActivityCandidate,
   PlannerActivityCandidateConfirmPayload,
+  PlannerAppleEventConfirmPayload,
   PlannerProposal,
   PlannerProposalListResponse,
   PlannerProposalUpdatePayload,
@@ -1042,6 +1043,15 @@ export function createPlannerTimeEntry(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function confirmPlannerAppleEvent(
+  payload: PlannerAppleEventConfirmPayload,
+): Promise<PlannerTimeEntryMutationResponse> {
+  return request<PlannerTimeEntryMutationResponse>(
+    "/api/v1/planner/apple-events/confirm",
+    { method: "POST", body: JSON.stringify(payload) },
+  );
 }
 
 export function confirmPlannerActivityCandidate(

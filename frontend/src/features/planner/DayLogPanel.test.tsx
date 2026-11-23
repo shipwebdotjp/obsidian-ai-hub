@@ -37,6 +37,8 @@ function renderPanel(
     initialPlanMinutes: null,
     createRequestKey: 0,
     planRequestKey: 0,
+    appleEvent: null,
+    appleRequestKey: 0,
     selectedEntryId: null,
     onCreate: vi.fn().mockResolvedValue(undefined),
     onUpdate: vi.fn().mockResolvedValue(undefined),
@@ -44,6 +46,7 @@ function renderPanel(
     onSkip: vi.fn().mockResolvedValue(undefined),
     onConfirmCandidate: vi.fn().mockResolvedValue(undefined),
     onDismissCandidate: vi.fn().mockResolvedValue(undefined),
+    onConfirmApple: vi.fn().mockResolvedValue(undefined),
     onCreatePlan: vi.fn().mockResolvedValue(undefined),
     onUpdatePlan: vi.fn().mockResolvedValue(undefined),
     onConfirmPlan: vi.fn().mockResolvedValue(undefined),
@@ -155,9 +158,145 @@ describe("DayLogPanel", () => {
 
   it("does not show a row for another day", () => {
     renderPanel({
-      entries: [makeEntry({ entry_date: "2020-01-02" })],
+      entries: [
+        makeEntry({
+          entry_date: "2020-01-02",
+          start_at: "2020-01-02T09:00:00+09:00",
+          end_at: "2020-01-02T10:00:00+09:00",
+        }),
+      ],
     });
     expect(screen.queryByTestId("planner-log-row")).not.toBeInTheDocument();
+  });
+
+  it("saves a cross-midnight record when the next-day box is checked", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel();
+
+    await user.click(screen.getByTestId("planner-add-entry"));
+    await user.type(screen.getByLabelText("タイトル"), "睡眠・昼寝");
+    const start = screen.getByLabelText("開始時刻");
+    await user.clear(start);
+    await user.type(start, "23:00");
+    const end = screen.getByLabelText("終了時刻");
+    await user.clear(end);
+    await user.type(end, "07:00");
+    await user.click(screen.getByLabelText("終了は翌日"));
+    await user.click(screen.getByTestId("planner-save-entry"));
+
+    await waitFor(() => {
+      expect(props.onCreate).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "睡眠・昼寝",
+        start_at: "2020-01-01T23:00:00+09:00",
+        end_at: "2020-01-02T07:00:00+09:00",
+      }),
+    );
+  });
+
+  it("keeps an exact-midnight quick duration as the end of the day", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel();
+    await user.click(screen.getByTestId("planner-add-entry"));
+    await user.type(screen.getByLabelText("タイトル"), "深夜");
+    const start = screen.getByLabelText("開始時刻");
+    await user.clear(start);
+    await user.type(start, "23:30");
+    await user.click(screen.getByRole("button", { name: "30分" }));
+    await user.click(screen.getByTestId("planner-save-entry"));
+
+    await waitFor(() => {
+      expect(props.onCreate).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        start_at: "2020-01-01T23:30:00+09:00",
+        end_at: "2020-01-02T00:00:00+09:00",
+      }),
+    );
+  });
+
+  it("shows the next-day segment of a cross-midnight record", () => {
+    renderPanel({
+      date: "2020-01-02",
+      entries: [
+        makeEntry({
+          entry_date: "2020-01-01",
+          start_at: "2020-01-01T23:00:00+09:00",
+          end_at: "2020-01-02T07:00:00+09:00",
+          title: "睡眠・昼寝",
+          category: "睡眠・昼寝",
+        }),
+      ],
+    });
+    expect(screen.getByText("00:00–07:00")).toBeInTheDocument();
+    expect(screen.getByText("前日から")).toBeInTheDocument();
+  });
+
+  it("edits the full cross-midnight record from the next-day row", async () => {
+    const user = userEvent.setup();
+    const entry = makeEntry({
+      entry_date: "2020-01-01",
+      start_at: "2020-01-01T23:00:00+09:00",
+      end_at: "2020-01-02T07:00:00+09:00",
+      title: "睡眠・昼寝",
+      category: "睡眠・昼寝",
+    });
+    const { props } = renderPanel({ date: "2020-01-02", entries: [entry] });
+    await user.click(screen.getByRole("button", { name: "編集" }));
+    expect(props.onSelectEntry).toHaveBeenCalledWith(entry.entry_id);
+    expect(screen.getByLabelText("タイトル")).toHaveValue("睡眠・昼寝");
+    expect(screen.getByLabelText("終了は翌日")).toBeChecked();
+
+    await user.click(screen.getByTestId("planner-save-entry"));
+    await waitFor(() => {
+      expect(props.onUpdate).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onUpdate).toHaveBeenCalledWith(
+      entry.entry_id,
+      expect.objectContaining({
+        start_at: "2020-01-01T23:00:00+09:00",
+        end_at: "2020-01-02T07:00:00+09:00",
+      }),
+    );
+  });
+
+  it("confirms an Apple event with an editable cross-midnight range", async () => {
+    const user = userEvent.setup();
+    const appleEvent = {
+      title: "夜の予定",
+      start_time: "2020-01-01T23:00:00+09:00",
+      end_time: "2020-01-02T07:00:00+09:00",
+      location: null,
+      all_day: false,
+      source: "apple",
+      source_ref: "apple:event-1",
+      status: "planned" as const,
+      entry_id: null,
+    };
+    const { props } = renderPanel({
+      appleEvent,
+      appleRequestKey: 1,
+    });
+
+    expect(screen.getByDisplayValue("夜の予定")).toBeInTheDocument();
+    expect(screen.getByLabelText("終了は翌日")).toBeChecked();
+    await user.click(screen.getByTestId("planner-save-entry"));
+
+    await waitFor(() => {
+      expect(props.onConfirmApple).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onConfirmApple).toHaveBeenCalledWith(
+      "apple:event-1",
+      expect.objectContaining({
+        source_ref: "apple:event-1",
+        title: "夜の予定",
+        start_at: "2020-01-01T23:00:00+09:00",
+        end_at: "2020-01-02T07:00:00+09:00",
+      }),
+    );
   });
 });
 
@@ -248,6 +387,28 @@ describe("DayLogPanel future plans", () => {
     expect(props.onSkipPlan).toHaveBeenCalledWith(plan);
     await user.click(screen.getByRole("button", { name: "削除" }));
     expect(props.onDeletePlan).toHaveBeenCalledWith(plan);
+  });
+
+  it("clamps a plan quick duration to the end of the day", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel();
+    await user.click(screen.getByTestId("planner-add-plan"));
+    await user.type(screen.getByLabelText("タイトル"), "夜の予定");
+    const start = screen.getByLabelText("開始時刻");
+    await user.clear(start);
+    await user.type(start, "23:30");
+    await user.click(screen.getByRole("button", { name: "90分" }));
+    await user.click(screen.getByTestId("planner-save-entry"));
+
+    await waitFor(() => {
+      expect(props.onCreatePlan).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onCreatePlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        start_at: "2020-01-01T23:30:00+09:00",
+        end_at: "2020-01-02T00:00:00+09:00",
+      }),
+    );
   });
 
   it("creates a future plan from the plan form", async () => {
