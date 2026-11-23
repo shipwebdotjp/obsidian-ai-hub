@@ -10,7 +10,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  ExternalLink,
   RefreshCw,
   SlidersHorizontal,
   X,
@@ -302,68 +301,28 @@ function NewsCard({
   const originalUrl = safeExternalUrl(article.url);
   const tags = article.tags ?? [];
   const hasLongSummary = Boolean(article.long_summary?.trim());
+  const longSummaryId = `news-long-${article.id}`;
 
   return (
     <article
       className="rounded border border-slate-200 bg-white p-4"
       data-testid="news-card"
     >
-      <div className="flex items-start gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-1">
-          <h2 className="min-w-0 text-sm font-semibold text-slate-900">
-            {hasLongSummary ? (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                data-testid={`news-toggle-${article.id}`}
-                onClick={onToggle}
-                className="cursor-pointer text-left hover:text-blue-800"
-              >
-                {article.title}
-              </button>
-            ) : (
-              article.title
-            )}
-          </h2>
-          {originalUrl && (
-            <a
-              href={originalUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="原文を開く"
-              title="原文を開く"
-              data-testid={`news-original-link-${article.id}`}
-              className="mt-0.5 shrink-0 cursor-pointer text-slate-500 hover:text-blue-700"
-            >
-              <ExternalLink size={14} aria-hidden="true" />
-            </a>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={onCopyMarkdown}
-          aria-label="Markdownをコピー"
-          title="Markdownをコピー"
-          data-testid={`news-copy-markdown-${article.id}`}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50"
-        >
-          {copied ? (
-            <>
-              <Check
-                size={14}
-                className="text-emerald-600"
-                aria-hidden="true"
-              />
-              <span className="text-emerald-700">コピーしました</span>
-            </>
-          ) : (
-            <>
-              <ClipboardIcon />
-              <span>Markdown</span>
-            </>
-          )}
-        </button>
-      </div>
+      <h2 className="min-w-0 text-sm font-semibold text-slate-900">
+        {originalUrl ? (
+          <a
+            href={originalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid={`news-title-link-${article.id}`}
+            className="cursor-pointer hover:text-blue-800 hover:underline"
+          >
+            {article.title}
+          </a>
+        ) : (
+          article.title
+        )}
+      </h2>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
         {article.source_name &&
           (article.source_id !== null ? (
@@ -416,12 +375,58 @@ function NewsCard({
           <MarkdownPreview content={article.summary} />
         </div>
       )}
+      {hasLongSummary && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={expanded ? longSummaryId : undefined}
+          data-testid={`news-toggle-${article.id}`}
+          onClick={onToggle}
+          className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
+        >
+          {expanded ? (
+            <ChevronUp size={14} aria-hidden="true" />
+          ) : (
+            <ChevronDown size={14} aria-hidden="true" />
+          )}
+          {expanded ? "閉じる" : "詳しく読む"}
+        </button>
+      )}
       {expanded && hasLongSummary && (
         <div
+          id={longSummaryId}
           className="mt-3 border-t border-slate-100 pt-3"
           data-testid={`news-long-${article.id}`}
         >
           <MarkdownPreview content={article.long_summary as string} />
+        </div>
+      )}
+      {(expanded || !hasLongSummary) && (
+        <div className="mt-3 flex justify-end">
+          <button
+            type="button"
+            onClick={onCopyMarkdown}
+            aria-label="Markdownをコピー"
+            title="Markdownをコピー"
+            data-testid={`news-copy-markdown-${article.id}`}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50"
+          >
+            {copied ? (
+              <>
+                <Check
+                  size={14}
+                  className="text-emerald-600"
+                  aria-hidden="true"
+                />
+                <span className="text-emerald-700">コピーしました</span>
+              </>
+            ) : (
+              <>
+                <ClipboardIcon />
+                <span>Markdown</span>
+              </>
+            )}
+          </button>
         </div>
       )}
     </article>

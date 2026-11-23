@@ -127,7 +127,7 @@ describe("NewsPage", () => {
     expect(mockListNews.mock.calls[0]?.[0]?.to_date).toBeUndefined();
   });
 
-  it("toggles the long summary from the card title", async () => {
+  it("toggles the long summary from the read more button", async () => {
     const user = userEvent.setup();
     render(<NewsPage />);
 
@@ -138,6 +138,12 @@ describe("NewsPage", () => {
     await user.click(toggle);
     expect(screen.getByText("Long summary one")).toBeInTheDocument();
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen
+        .getByTestId("news-long-a1")
+        .compareDocumentPosition(screen.getByTestId("news-copy-markdown-a1")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     await user.click(toggle);
     expect(screen.queryByText("Long summary one")).not.toBeInTheDocument();
@@ -147,16 +153,16 @@ describe("NewsPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows the original link only for valid http(s) urls", async () => {
+  it("links the title only for valid http(s) urls", async () => {
     render(<NewsPage />);
 
     expect(await screen.findByText("Article One")).toBeInTheDocument();
-    const link = screen.getByTestId("news-original-link-a1");
+    const link = screen.getByTestId("news-title-link-a1");
     expect(link).toHaveAttribute("href", "https://example.com/a1");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
     expect(link.getAttribute("rel")).toContain("noreferrer");
-    expect(screen.queryByTestId("news-original-link-a2")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("news-title-link-a2")).not.toBeInTheDocument();
   });
 
   it("copies an article as Markdown with frontmatter", async () => {
@@ -169,6 +175,12 @@ describe("NewsPage", () => {
     render(<NewsPage />);
 
     expect(await screen.findByText("Article One")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("news-copy-markdown-a1"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("news-copy-markdown-a2")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("news-toggle-a1"));
     await user.click(screen.getByTestId("news-copy-markdown-a1"));
 
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
