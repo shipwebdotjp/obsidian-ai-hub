@@ -34,6 +34,8 @@ export interface GridItem {
   source: string;
   status: string;
   category?: string | null;
+  categoryId?: string | null;
+  categoryColor?: string | null;
   entryId?: string;
   proposalId?: string;
   candidateId?: string;
@@ -47,6 +49,14 @@ export interface GridItem {
 export interface LayoutItem extends GridItem {
   column: number;
   columnCount: number;
+}
+
+export const CATEGORY_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export function hasValidCategoryColor(item: GridItem): boolean {
+  return Boolean(
+    item.categoryColor && CATEGORY_COLOR_RE.test(item.categoryColor),
+  );
 }
 
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -152,6 +162,18 @@ export function formatDuration(minutes: number): string {
   const hours = Math.floor(total / 60);
   const mins = total % 60;
   return mins === 0 ? `${hours}h` : `${hours}h${mins}m`;
+}
+
+export function contrastText(hex: string): string {
+  const match = CATEGORY_COLOR_RE.exec(hex);
+  if (!match) return "#ffffff";
+  const value = parseInt(hex.slice(1), 16);
+  const red = (value >> 16) & 0xff;
+  const green = (value >> 8) & 0xff;
+  const blue = value & 0xff;
+  const luminance =
+    (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+  return luminance > 0.6 ? "#111827" : "#ffffff";
 }
 
 export function snapMinutes(minutes: number): number {
@@ -444,6 +466,8 @@ export function toGridItems(timeline: PlannerTimelineResponse): GridItem[] {
       {
         candidateId: candidate.candidate_id,
         category: candidate.category,
+        categoryId: candidate.category_id,
+        categoryColor: candidate.category_color,
         detail: candidate.summary ?? undefined,
       },
     );
@@ -465,6 +489,8 @@ export function toGridItems(timeline: PlannerTimelineResponse): GridItem[] {
         {
           planId: plan.plan_id,
           category: plan.category,
+          categoryId: plan.category_id,
+          categoryColor: plan.category_color,
           detail: plan.note ?? undefined,
         },
       );
@@ -484,6 +510,8 @@ export function toGridItems(timeline: PlannerTimelineResponse): GridItem[] {
       {
         entryId: entry.entry_id,
         category: entry.category,
+        categoryId: entry.category_id,
+        categoryColor: entry.category_color,
         sourceRef: entry.source_ref ?? undefined,
         detail: entry.note ?? undefined,
       },

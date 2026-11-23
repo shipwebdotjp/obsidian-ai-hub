@@ -822,6 +822,12 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 86:
         run_migration_v87(conn)
 
+    if current_version <= 87:
+        run_migration_v88(conn)
+
+    if current_version <= 88:
+        run_migration_v89(conn)
+
     return conn
 
 
@@ -2297,6 +2303,98 @@ def run_migration_v87(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 87;")
     conn.commit()
     conn.execute("PRAGMA foreign_keys = ON;")
+
+
+def run_migration_v88(conn: sqlite3.Connection) -> None:
+    """Run migration for version 88 (shared planner/activity categories).
+
+    Creates the user-managed ``categories`` table, seeds the initial 13
+    categories with short immutable IDs, and links the planner tables to a
+    category by ID. The existing ``category`` name column remains as a display
+    cache and is updated on rename.
+    """
+    from obsidian_ai_hub.planner.categories import (
+        backfill_planner_category_ids,
+        seed_defaults,
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS categories (
+            category_id TEXT PRIMARY KEY,
+            stable_key TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            color TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            activity_enabled INTEGER NOT NULL DEFAULT 0,
+            is_fallback INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_categories_order "
+        "ON categories(archived, sort_order);"
+    )
+
+    for table in (
+        "planner_time_entries",
+        "planner_time_plans",
+        "planner_time_templates",
+    ):
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN category_id TEXT;")
+        except sqlite3.OperationalError as e:
+            _ignore_duplicate_schema_object(e)
+
+    seed_defaults(conn)
+    backfill_planner_category_ids(conn)
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_entries_category "
+        "ON planner_time_entries(category_id);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_plans_category "
+        "ON planner_time_plans(category_id);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_planner_time_templates_category "
+        "ON planner_time_templates(category_id);"
+    )
+    conn.execute("PRAGMA user_version = 88;")
+    conn.commit()
+
+
+def run_migration_v89(conn: sqlite3.Connection) -> None:
+    """Run migration for version 89 (activity-log category IDs).
+
+    Adds ``activity_logs.category_id`` and the optional category description
+    used by the activity classifier prompt. Existing logs are mapped through
+    ``stable_key`` first so a category renamed in v88 still resolves.
+    """
+    from obsidian_ai_hub.planner.categories import (
+        backfill_activity_category_ids,
+    )
+
+    try:
+        conn.execute("ALTER TABLE activity_logs ADD COLUMN category_id TEXT;")
+    except sqlite3.OperationalError as e:
+        _ignore_duplicate_schema_object(e)
+    try:
+        conn.execute("ALTER TABLE categories ADD COLUMN description TEXT;")
+    except sqlite3.OperationalError as e:
+        _ignore_duplicate_schema_object(e)
+
+    backfill_activity_category_ids(conn)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_activity_logs_category_id "
+        "ON activity_logs(category_id);"
+    )
+    conn.execute("PRAGMA user_version = 89;")
+    conn.commit()
 
 
 def run_migration_v72(conn: sqlite3.Connection) -> None:

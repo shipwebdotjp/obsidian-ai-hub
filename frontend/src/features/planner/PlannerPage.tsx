@@ -869,14 +869,14 @@ export default function PlannerPage() {
       if (isFuture) {
         await handleCreatePlan({
           title: template.title,
-          category: template.category,
+          category_id: template.category_id,
           start_at: startAt,
           end_at: endAt,
         });
       } else {
         await handleCreateEntry({
           title: template.title,
-          category: template.category,
+          category_id: template.category_id,
           start_at: startAt,
           end_at: endAt,
         });
@@ -1298,6 +1298,7 @@ export default function PlannerPage() {
                 </div>
                 <TemplatePalette
                   templates={timeline.time_templates ?? []}
+                  categories={timeline.categories ?? []}
                   busy={busy}
                   onAdd={handleAddTemplate}
                   onCreate={handleCreateTemplate}
@@ -1337,6 +1338,7 @@ export default function PlannerPage() {
                   entries={timeline?.time_entries ?? []}
                   candidates={selectedDayCandidates}
                   plans={selectedDayPlans}
+                  categories={timeline?.categories ?? []}
                   total={selectedDayTotal}
                   busy={busy}
                   initialCreateMinutes={

@@ -20,6 +20,7 @@ import type {
 import { useChatSendMode } from "./chatSendMode";
 import { useMessageSpeech } from "../agents/useMessageSpeech";
 import { PLAYBACK_RATES, formatPlaybackRate } from "../agents/playbackRate";
+import CategorySettings from "./CategorySettings";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -522,6 +523,8 @@ export default function SettingsPage() {
             </label>
           </div>
         </section>
+
+        <CategorySettings />
 
         <section className="w-full max-w-xl space-y-3 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
           <div>

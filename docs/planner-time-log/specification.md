@@ -47,6 +47,22 @@
 - 記録はJSTの日付をまたげる。手動記録とApple確定は「終了は翌日」で最大24時間。予定は同日のみ。
 - プランナーのカテゴリに生活カテゴリ（`睡眠・昼寝` / `食事` / `入浴` / `身支度`）を追加する。活動ログの分類には渡さない。
 
+### Phase C2: カテゴリ管理（プランナー）
+
+- カテゴリを定数から `categories` テーブルへ移し、設定 > カテゴリから追加・リネーム・色変更・並び替え・アーカイブ・復元できるようにする。
+- `category_id` は LLMが返しても取り違えにくい短い不変ID（`c01` 形式）にする。表示名は `name` として別に持つ。
+- 記録・予定・テンプレートは `category_id` で参照する。既存の `category` 名は表示用キャッシュとして残し、リネーム時に一括更新する。
+- 色は `#RRGGBB` の自由設定にし、フロントはインラインstyleで描画する。
+- この段階では活動ログの分類プロンプトは固定リストのまま変えない。活動候補は `stable_key` で新しいカテゴリ名に名寄せする。
+
+### Phase C3: 活動ログ分類カテゴリ
+
+- 活動ログの分類に使うカテゴリを `activity_enabled` で選択できるようにする。活動ログ専用カテゴリは作らず、すべてプランナーでも使えるカテゴリにする。
+- 分類プロンプトに `category_id` と表示名を渡し、LLMには `category_id` を返させる。
+- `activity_logs.category_id` を追加し、既存ログを `stable_key` / `name` でバックフィルする。
+- カテゴリに説明文を持たせ、分類プロンプトの補足に使う。
+- カテゴリ変更後、次回の定期観測から新しい分類候補になる。
+
 ### 非対象
 
 - Appleへの書き込み、HITLの変更。
@@ -66,6 +82,9 @@
 | 候補 | 活動ログから導出した未確認の時間。確定するまで記録ではない。 |
 | やらなかった | 定期予定のその日の occurrence を非表示にした状態。`status='skipped'`。 |
 | occurrence | 定期ルールをある日付に展開した1回分。 |
+| カテゴリ | 記録・予定・テンプレートを分類するユーザー管理の項目。`categories` の1行。 |
+| `category_id` | カテゴリの不変ID。`c01` 形式の短い文字列。LLMの分類結果にも使う。 |
+| `stable_key` | リネーム後も変わらない内部キー。活動候補IDのハッシュ入力と旧データの名寄せに使う。APIには出さない。 |
 
 ## 時間軸と週ビュー
 
@@ -126,7 +145,7 @@
 
 ### 色とバッジ
 
-- 記録はカテゴリ色の塗りブロック。カテゴリ未設定はグレー。
+- 記録はカテゴリの `color`（`#RRGGBB`）の塗りブロック。カテゴリ未設定はグレー。文字色は背景輝度から白/黒を選ぶ。色はユーザーが設定する。
 - 自動記録は同じ塗りに「定期」バッジを付ける。
 - Apple予定は青い枠線と薄い塗り。Appleへの書き込みはしない。終了した時刻付き予定はローカル記録の確定元にできる。
 - Inbox保留は琥珀の破線。AI提案は紫の破線。
@@ -159,7 +178,8 @@
 | `start_at` | TEXT | ISO 8601（`+09:00`） |
 | `end_at` | TEXT | ISO 8601（`+09:00`） |
 | `title` | TEXT | 表示名。1–200文字 |
-| `category` | TEXT NULL | `PLANNER_CATEGORIES` のいずれか。任意 |
+| `category_id` | TEXT NULL | `categories.category_id`。任意 |
+| `category` | TEXT NULL | 表示名のキャッシュ。`category_id` から解決した `name` を保存し、リネーム時に更新する。任意 |
 | `note` | TEXT NULL | 任意。最大2000文字 |
 | `source` | TEXT | `manual` / `recurring` / `activity` / `plan` / `apple` |
 | `source_ref` | TEXT NULL | 定期は `rule_id:YYYY-MM-DD`、活動は候補ID、予定は `plan_id`、Appleは `apple:<eventIdentifier>[:<occurrence start>]` |
@@ -171,7 +191,7 @@
 - `CHECK (status IN ('recorded','skipped','deleted'))`
 - `CHECK (start_at < end_at)`
 - 一意索引 `(source, source_ref) WHERE source_ref IS NOT NULL`。定期・活動・予定・Appleの重複生成を防ぐ。
-- 索引 `(entry_date, start_at)` と `(start_at, end_at)`。日またぎの交差検索に使う。
+- 索引 `(entry_date, start_at)` と `(start_at, end_at)`、`(category_id)`。日またぎの交差検索とカテゴリ別集計に使う。
 - `skipped` 行はタイムライン・日合計・サマリーの対象外。UIにも出さない。復活防止と復元のためだけに保持する。
 
 ### 日付と時刻
@@ -186,10 +206,86 @@
 ### 検証
 
 - タイトル必須、前後空白を除去。
-- カテゴリは任意。指定時は `PLANNER_CATEGORIES` のみ。
+- カテゴリは任意。指定時は `categories` に存在する `category_id` のみ。アーカイブ済みは既存行の編集と活動候補の確定では許可し、新規の選択肢には出さない。
 - 継続時間は5分以上、24時間以内。
 - 開始 < 終了。
 - 重なりは許可する。作成・更新の応答に重複一覧を含め、UIが警告する。重複判定は日付をまたいだ区間の交差で行う。
+
+### カテゴリ
+
+プランナーの記録・予定・テンプレートと、活動ログの自動分類は、ユーザーが管理する `categories` を共有する。すべてのカテゴリはプランナーで使えるものとし、活動ログ専用カテゴリは作らない。活動ログの自動分類に使うかどうかだけを `activity_enabled` で切り替える。
+
+#### `categories`
+
+| 列 | 型 | 内容 |
+| --- | --- | --- |
+| `category_id` | TEXT PK | `c` + 2桁の連番（`c01`–`c99`）。99を超えたら `c100`。不変で、アーカイブ後も再利用しない |
+| `stable_key` | TEXT UNIQUE | リネーム後も変わらない内部キー。活動候補IDのハッシュ入力と旧データの名寄せに使う。APIには出さない |
+| `name` | TEXT UNIQUE COLLATE NOCASE | 表示名。1–30文字、前後空白を除去、制御文字禁止。ASCIIは大文字小文字を区別しない |
+| `color` | TEXT | `#RRGGBB`。ユーザーが自由に設定する。既定はパレットから自動割当 |
+| `description` | TEXT NULL | 活動ログ分類の補足。C3で追加する |
+| `sort_order` | INTEGER | 表示順。10刻みで並べる |
+| `activity_enabled` | INTEGER | 1なら活動ログの分類候補にする。C2では読み取り専用、C3で編集する |
+| `is_fallback` | INTEGER | 1は活動ログ分類のフォールバック。`その他` だけが1。アーカイブ不可 |
+| `archived` | INTEGER | 1は選択肢と分類候補から隠す。既存データの表示は維持する |
+| `created_at` | TEXT | ISO 8601 JST |
+| `updated_at` | TEXT | ISO 8601 JST |
+
+- `color` の形式と `name` の長さはAPI境界で検証する。
+- 初期データは次の13件。`category_id` は固定で、既存環境でも同じIDになる。
+
+| `category_id` | `name` | `activity_enabled` | `is_fallback` |
+| --- | --- | --- | --- |
+| `c01` | 開発 | 1 | 0 |
+| `c02` | 調査・リサーチ | 1 | 0 |
+| `c03` | 事務・記録 | 1 | 0 |
+| `c04` | コミュニケーション | 1 | 0 |
+| `c05` | インプット・読書 | 1 | 0 |
+| `c06` | 創作・執筆 | 1 | 0 |
+| `c07` | 学習 | 1 | 0 |
+| `c08` | 趣味・休憩 | 1 | 0 |
+| `c09` | 睡眠・昼寝 | 0 | 0 |
+| `c10` | 食事 | 0 | 0 |
+| `c11` | 入浴 | 0 | 0 |
+| `c12` | 身支度 | 0 | 0 |
+| `c13` | その他 | 1 | 1 |
+
+- 初期色は現行の表示に合わせる: `#2563eb` 開発、`#0891b2` 調査・リサーチ、`#475569` 事務・記録、`#059669` コミュニケーション、`#d97706` インプット・読書、`#7c3aed` 創作・執筆、`#4f46e5` 学習、`#f43f5e` 趣味・休憩、`#0369a1` 睡眠・昼寝、`#f97316` 食事、`#06b6d4` 入浴、`#14b8a6` 身支度、`#6b7280` その他。
+- `その他` は活動ログ分類のフォールバックなので、アーカイブと `activity_enabled=0` を拒否する（409）。リネームは許可する。
+
+#### 安定IDとリネーム
+
+- `category_id` は表示名と独立した不変ID。LLMには `c01: 開発` の形式で渡し、`c01` を返させる。長いUUIDは使わない。
+- `stable_key` は初期13件では元の名前、新規カテゴリでは `category_id` にする。リネームしても変えない。
+- 活動候補IDは `sha1(stable_key)[:8]` を使う。初期カテゴリの `stable_key` は元の名前なので、既存の候補IDは変わらない。リネーム後も候補IDが変わらないため、却下済み候補が復活しない。
+- リネームは1トランザクションで行う:
+  1. `categories.name` を更新する。
+  2. `planner_time_entries` / `planner_time_plans` / `planner_time_templates` の `category`（表示名キャッシュ）を `category_id` 一致で更新する。
+  3. C3では `activity_logs.category` も `category_id` 一致で更新する。
+- `category_id` と `stable_key` は変えない。重複する `name` は409。
+- 既存データの `category` は表示名のキャッシュとして残す。書き込み時は `category_id` から `name` を解決して両方を保存する。
+
+#### アーカイブ
+
+- 削除は物理削除ではなく `archived=1`。過去の記録・予定・テンプレートは `category_id` と表示名を保持する。
+- アーカイブしたカテゴリは、プランナーの選択肢と活動ログの分類候補から外れる。既存行の表示・編集と活動候補の確定では引き続き参照できる。
+- 復元は `PATCH` で `archived=false` にする。アーカイブ済みと同名のカテゴリは新規作成できない（復元を促す）。
+- 並び替えは有効なカテゴリ全体の `category_id` を順番に送り、1トランザクションで `sort_order` を更新する。部分的なIDリストは400。
+- ハード削除はv1では提供しない。
+
+#### 色
+
+- `color` は `^#[0-9a-fA-F]{6}$` を検証し、小文字に正規化して保存する。
+- 追加時の色は固定パレットから自動割当し、設定画面のカラーピッカーで変更できる。
+- 週グリッドはカテゴリ色をインラインstyleで描画する。Tailwindの動的クラス生成は使わない。文字色は背景の相対輝度から白または濃色を選ぶ。
+- カテゴリ色は記録ブロックだけに使い、Apple予定・Inbox保留・AI提案のレイヤー色は変えない。
+
+#### 活動ログとの関係
+
+- すべてのカテゴリはプランナーで使える。活動ログ専用カテゴリは作らない。
+- C2では `logging_activity.py` の分類プロンプトを固定リストのまま変えない。活動候補は `activity_logs.category` を `stable_key` → `name` の順で `categories` に解決し、`category_id` と現在の表示名を返す。
+- C3では `activity_enabled=1` かつ `archived=0` のカテゴリを分類プロンプトに渡す。LLMの返り値は `category_id` で検証し、一致しなければ `is_fallback=1` のカテゴリにする。
+- C3で `activity_logs.category_id` を追加し、既存ログを `stable_key` → `name` の順でバックフィルする。リネーム済みのカテゴリも旧名から正しく名寄せできる。
 
 ### 手動記録・Apple確定の削除
 
@@ -251,7 +347,8 @@
 - `activity_logs` を日付順に読み、同一カテゴリで30分以内の間隔のサンプルを1セッションにまとめる。
 - セッションの終了は最終サンプル + 15分。開始は最初のサンプル。
 - 未来のセッション、確定記録と50%以上重なるセッションは出さない。
-- 候補IDは `act_<date>_<start HHMM>_<sha1(category)[:8]>`。開始時刻をキーにするため、セッションが後ろに伸びても同じIDを保つ。
+- セッションのカテゴリは `category_id` で保持し、表示名は現在の `categories.name` を使う。C2では `activity_logs.category` を `stable_key` → `name` の順で解決する。C3では `activity_logs.category_id` を使う。
+- 候補IDは `act_<date>_<start HHMM>_<sha1(stable_key)[:8]>`。開始時刻をキーにするため、セッションが後ろに伸びても同じIDを保つ。カテゴリをリネームしても `stable_key` が変わらないため、IDも変わらない。
 - 同一カテゴリのサンプルは、間に別カテゴリが挟まっても30分以内なら同じセッションに連結する。セッション同士は重なってよい。
 - 確定・却下済みの `source_ref` がある候補は再導出しない。確定行が後から編集されて候補と重ならなくなっても、同じ候補は復活しない。
 - 確定時は `source='activity'`、`status='recorded'` の行を作る。初期タイトルはカテゴリ名、時間は候補の範囲。ユーザーが編集できる。
@@ -260,9 +357,9 @@
 
 ### テンプレート（B4）
 
-- `planner_time_templates` に `template_id`（`ptm_` + UUID hex）、`title`、`category`、`default_duration_min`、`color`、`sort_order`、`archived`、`created_at`、`updated_at` を持つ。
+- `planner_time_templates` に `template_id`（`ptm_` + UUID hex）、`title`、`category_id`、`category`（表示名キャッシュ）、`default_duration_min`、`color`、`sort_order`、`archived`、`created_at`、`updated_at` を持つ。
 - `default_duration_min` は5分以上、5分単位。
-- `color` は `slate` / `blue` / `cyan` / `emerald` / `amber` / `violet` / `rose` のいずれか、または未設定。
+- テンプレートの `color` はパレット上のアクセント色（`slate` / `blue` / `cyan` / `emerald` / `amber` / `violet` / `rose`）で、カテゴリ色とは別。記録ブロックの色はカテゴリ色を使う。
 - テンプレートは入力の雛形であり、記録はコピー。テンプレート削除は過去の記録に影響しない。
 - パレットのクリックで選択時刻（未選択なら現在時刻）に記録を作る。ドラッグで過去の時間に落とすと、その時刻の記録を作る（B4）。
 - 未来の時間に落とす操作は「予定」であり、記録とは別モデルにする。B4で設計する。
@@ -278,7 +375,8 @@
 | `start_at` | TEXT | ISO 8601（`+09:00`） |
 | `end_at` | TEXT | ISO 8601（`+09:00`） |
 | `title` | TEXT | 表示名。1–200文字 |
-| `category` | TEXT NULL | `PLANNER_CATEGORIES` のいずれか。任意 |
+| `category_id` | TEXT NULL | `categories.category_id`。任意 |
+| `category` | TEXT NULL | 表示名のキャッシュ。リネーム時に更新する |
 | `note` | TEXT NULL | 任意。最大2000文字 |
 | `status` | TEXT | `planned` / `done` / `skipped` / `expired` |
 | `record_entry_id` | TEXT NULL | 確定時に作った `planner_time_entries.entry_id` |
@@ -304,7 +402,7 @@
   - IDがない場合: `apple:fallback_<sha1(title|start|end)[:16]>`
 - 単発予定は時刻を編集しても同じ `source_ref` を保つ。繰り返し予定は occurrence の開始日時が変わるため、時刻編集後は未確定に戻る。記録はスナップショットとして残る。
 - 確定対象は**終了した時刻付き予定**のみ。終日・未来の予定は対象外。
-- 確定APIは `POST /planner/apple-events/confirm`。`source_ref` / `title` / `start_at` / `end_at` / `category` / `note` を受け取り、`source='apple'` の recorded 行を作る。
+- 確定APIは `POST /planner/apple-events/confirm`。`source_ref` / `title` / `start_at` / `end_at` / `category_id` / `note` を受け取り、`source='apple'` の recorded 行を作る。
 - 同じ `source_ref` の二重確定は409。確定済みの予定は週グリッドから隠し、月表示では `✓` を付ける。
 - 確定した記録を削除すると `status='deleted'` になり、Apple予定は未確定として再表示される。
 - Apple側の予定を後から編集しても、記録は同期しない。単発予定は記録済みのまま、繰り返し予定は occurrence キーが変わり未確定に戻る。再確定時の重複は警告で気づけるようにする。
@@ -328,7 +426,7 @@
 - 各行に時刻、タイトル、カテゴリ、ソース（手動/定期/活動/予定/Apple）、継続時間、編集・削除・やらなかったを出す。
 - 日をまたぐ記録は、翌日側に「前日から」、開始日側に「翌日へ」を付ける。
 - 上部に日合計と重複警告。日合計はその日のセグメントの union。
-- 追加・編集・Apple確定フォームはタイトル、カテゴリ、開始、終了、「終了は翌日」、メモ、クイック時間（15/30/60/90分）、現在時刻ボタンを持つ。予定フォームは「終了は翌日」を持たず、同日のみ。
+- 追加・編集・Apple確定フォームはタイトル、カテゴリ、開始、終了、「終了は翌日」、メモ、クイック時間（15/30/60/90分）、現在時刻ボタンを持つ。カテゴリは `category_id` を値にし、色付きの選択肢を出す。予定フォームは「終了は翌日」を持たず、同日のみ。
 - テンプレートパレットを下部に置く（B4）。
 - デスクトップは右ペイン。既存の `SplitHandle` / `usePaneResize` を再利用する。
 - 「提案詳細」と「日ログ」は同時に開かない。片方を開くともう片方を閉じる。
@@ -341,19 +439,72 @@
 - 確定済みのApple予定は `✓` を付けて薄く残す。確定前の時刻付き予定クリックは、週表示と同じ確定フォームを開く。
 - 日合計の小さなバッジは任意。v1では必須にしない。
 
+### 設定 > カテゴリ
+
+- プランナーと活動ログで共有するカテゴリを管理する。プランナー内のモーダルではなく設定画面に置く。
+- 一覧は有効なカテゴリを `sort_order` 順に表示し、アーカイブ済みは別セクションに分ける。
+- 追加・リネーム・色変更・並び替え・アーカイブ・復元を行う。色はカラーピッカーで自由に選ぶ。
+- `is_fallback=1` のカテゴリは「活動ログのフォールバック」と表示し、アーカイブを無効にする。
+- C3で「活動ログの分類に使う」チェックボックスと説明文の入力を追加する。チェックを変えた場合、次回の定期観測から反映されることを注記する。
+- カテゴリ変更後はtimelineを再取得し、記録・予定・テンプレートの表示名と色を更新する。
+
 ## API
 
-既存のBearer認証を使う。エラーは既存のJSON形式に合わせる。
+既存のBearer認証を使う。エラーは既存のJSON形式に合わせる。カテゴリの書き込みは `category_id` を正本とし、旧来の `category` 名による互換入力は提供しない。
+
+### `GET /api/v1/categories`
+
+- すべてのカテゴリを返す。アーカイブ済みも含む。
+- 応答は `{ "categories": [ ... ] }`。各itemは `category_id`、`name`、`color`、`sort_order`、`activity_enabled`、`is_fallback`、`archived`、`created_at`、`updated_at`。
+- `description` はC3で追加する。
+
+### `POST /api/v1/categories`
+
+```json
+{
+  "name": "勉強会",
+  "color": "#0ea5e9"
+}
+```
+
+- `category_id` を `c` + 連番で採番し、`201` で作成したカテゴリを返す。
+- `color` 省略時はパレットから自動割当する。`name` の重複は `409`、検証失敗は `400`。
+- `activity_enabled` はC2では受け付けない（新規は0）。C3で追加する。
+
+### `POST /api/v1/categories/reorder`
+
+```json
+{
+  "category_ids": ["c01", "c02", "c03"]
+}
+```
+
+- 有効なカテゴリ全体を表示順に並べた `category_ids` を受け取り、1トランザクションで `sort_order` を10刻みに更新する。
+- 不足・重複・不存在は `400` / `404`。部分更新はしない。
+
+### `PATCH /api/v1/categories/{category_id}`
+
+- `name`、`color`、`description`、`activity_enabled`、`archived` を更新する。並び順は reorder API だけで変更する。
+- リネームは表示名キャッシュを一括更新する。`category_id` と `stable_key` は変えない。
+- 復元時は `sort_order` を末尾に再割当し、有効カテゴリの並びと衝突しないようにする。
+- 対象なし `404`、重複 `409`、検証失敗 `400`。フォールバックのアーカイブは `409`。
+
+### `DELETE /api/v1/categories/{category_id}`
+
+- `archived=1` にする。物理削除はしない。
+- `204`。対象なし `404`、`is_fallback=1` は `409`。
 
 ### `GET /api/v1/planner/timeline`
 
 - 既存の `apple_events`、`apple_reminders`、`recurring_events`、`inbox_pending`、`ai_proposals` を維持する。
+- `categories` を追加する。アーカイブ済みも含み、記録ブロックの色解決に使う。
 - `apple_events` の各itemに `source_ref`、`status`（`planned` / `recorded`）、`entry_id` を追加する。
 - `recurring_events` の各itemに `source_ref`、`status`（`planned` / `recorded` / `skipped`）、`auto_record`（自動記録対象か）を追加する。
-- `time_entries`（`status='recorded'` のみ）を追加する。日またぎの記録も検索範囲と交差すれば返す。
+- `time_entries`（`status='recorded'` のみ）を追加する。日またぎの記録も検索範囲と交差すれば返す。各itemは `category_id`、`category`（現在の表示名）、`category_color` を持つ。
 - `daily_totals` を追加する: `date`、`recorded_minutes`（重複除去）、`overlap_minutes`。日をまたぐ記録は日ごとに切る。
 - `recurring_events` は全occurrenceを返す。月ビューは `planned`/`recorded` を表示し、`skipped` を隠す。週ビューは `planned` を文脈ブロックとして表示し、`recorded` は `time_entries` 側で描画し、`skipped` を隠す。
-- `time_plans` は全状態を返す。週ビューは `planned` だけを描画する。
+- `time_plans` は全状態を返す。週ビューは `planned` だけを描画する。各itemは `category_id`、`category`、`category_color` を持つ。
+- `time_templates` と `activity_candidates` も `category_id`、`category`、`category_color` を返す。
 
 ### `POST /api/v1/planner/time-entries`
 
@@ -362,7 +513,7 @@
 ```json
 {
   "title": "開発",
-  "category": "開発",
+  "category_id": "c01",
   "start_at": "2026-11-22T09:00:00+09:00",
   "end_at": "2026-11-22T10:30:00+09:00",
   "note": "プランナー週ビュー"
@@ -370,12 +521,12 @@
 ```
 
 - `201` で `{ "entry": ..., "overlaps": [...] }` を返す。
-- 5分未満、24時間超、未来、不正カテゴリは `400`。保存しない。
+- 5分未満、24時間超、未来、不存在の `category_id` は `400`。保存しない。
 - 日をまたぐ記録は許可する。`entry_date` は開始日。
 
 ### `PATCH /api/v1/planner/time-entries/{entry_id}`
 
-- 記録のタイトル・カテゴリ・開始・終了・メモを更新する。
+- 記録のタイトル・`category_id`・開始・終了・メモを更新する。
 - `source` は変更しない。
 - `manual` / `apple` は日付をまたいで移動できる。`recurring` / `activity` / `plan` は元の日付に固定する。
 - 応答は作成と同じ `{ "entry": ..., "overlaps": [...] }`。
@@ -396,7 +547,7 @@
   "title": "睡眠・昼寝",
   "start_at": "2026-11-22T23:00:00+09:00",
   "end_at": "2026-11-23T07:00:00+09:00",
-  "category": "睡眠・昼寝",
+  "category_id": "c09",
   "note": null
 }
 ```
@@ -442,8 +593,8 @@
 - テンプレート: `GET/POST/PATCH/DELETE /api/v1/planner/time-templates`
 - 未来の予定:
   - `POST /api/v1/planner/time-plans` — `planned` 行を作る。
-  - `PATCH /api/v1/planner/time-plans/{plan_id}` — `planned` 行の時刻・タイトル・カテゴリ・メモを編集する。
-  - `POST /api/v1/planner/time-plans/{plan_id}/confirm` — 実際の時刻・タイトル・カテゴリ・メモを受け取り、`source='plan'`、`source_ref=plan_id`、`status='recorded'` の記録を作る。予定は `done`、`record_entry_id` を設定する。二重確定は `409`。
+  - `PATCH /api/v1/planner/time-plans/{plan_id}` — `planned` 行の時刻・タイトル・`category_id`・メモを編集する。
+  - `POST /api/v1/planner/time-plans/{plan_id}/confirm` — 実際の時刻・タイトル・`category_id`・メモを受け取り、`source='plan'`、`source_ref=plan_id`、`status='recorded'` の記録を作る。予定は `done`、`record_entry_id` を設定する。二重確定は `409`。
   - `POST /api/v1/planner/time-plans/{plan_id}/skip` — `skipped` にし、グリッド・合計・サマリーから隠す。
   - `DELETE /api/v1/planner/time-plans/{plan_id}` — `record_entry_id` がNULLのときだけ許可する。リンク済みは `409`。
   - 一覧は timeline の `time_plans` で返す。別一覧APIは作らない。
@@ -469,6 +620,26 @@
 - `planner_time_templates` と `planner_time_plans` を作成する。
 - `PRAGMA user_version = 86`。
 
+### migration v87（C）
+
+- `planner_time_entries.source` のCHECKに `apple` を追加し、`(start_at, end_at)` 索引を追加する。
+- `PRAGMA user_version = 87`。
+
+### migration v88（C2）
+
+- `categories` テーブルを作成し、初期13件を投入する。
+- `planner_time_entries` / `planner_time_plans` / `planner_time_templates` に `category_id TEXT` を追加する。
+- 既存の `category` 名を `stable_key` → `name` の順で解決して `category_id` をバックフィルする。未知の名前は履歴保持用のカテゴリを作り、`archived=1` にする。
+- `(category_id)` の索引を3テーブルに追加する。
+- `PRAGMA user_version = 88`。
+
+### migration v89（C3）
+
+- `activity_logs.category_id TEXT` を追加し、既存ログの `category` を `stable_key` → `name` の順でバックフィルする。リネーム済みの旧名も `stable_key` で解決する。
+- `categories.description TEXT` を追加する。
+- `(category_id)` の索引を `activity_logs` に追加する。
+- `PRAGMA user_version = 89`。
+
 ### 書き込み
 
 - 書き込みは `BEGIN IMMEDIATE` を使い、既存の `planner/store.py` のパターンに合わせる。
@@ -479,7 +650,7 @@
 
 - 日合計は、その日に交差する `status='recorded'` の区間を日ごとにクリップし、開始時刻でソートして重なりをマージした union の分数。
 - `overlap_minutes = 各区間の合計 - union`。
-- カテゴリ別合計は参考値。重なりがある日は「参考値」と表示する。
+- カテゴリ別合計は `category_id` で集計し、表示名は現在の `categories.name` を使う。重なりがある日は「参考値」と表示する。
 - 週合計は日合計の合計。日をまたぐ記録は各日のセグメントに分けて合計する。
 - `skipped`、活動候補、未来の予定は合計に入れない。
 - 日次/週次サマリーは `status='recorded'` の行だけを入力にする。日をまたぐ記録はその日の部分に切り、前日からの継続を注記する。
@@ -488,10 +659,10 @@
 
 | 段階 | 入力と正本 | 機械可読な識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 手動記録の作成 | フォームの title/category/start/end/note、JST正規化 | `entry_id` (`pte_`) | `planner_time_entries` | timeline / 日ログパネル | 5分未満・24時間超・未来・不正カテゴリは400で保存しない | なし |
+| 手動記録の作成 | フォームの title/category_id/start/end/note、JST正規化 | `entry_id` (`pte_`) | `planner_time_entries` | timeline / 日ログパネル | 5分未満・24時間超・未来・不存在のcategory_idは400で保存しない | なし |
 | 手動記録の編集 | `entry_id` + 更新フィールド | `entry_id` | 同行を更新 | timeline / 日ログパネル | 対象なし404、検証失敗400 | なし |
 | 手動記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 日ログパネル | 対象なし404、source≠manual/apple/planは409 | 非表示（restore可） |
-| Apple予定の確定 | `source_ref` + 実際の title/category/start/end/note | `source_ref` = `apple:<id>[:<occurrence start>]` | `source='apple'` の recorded 行を作成 | timeline / 日ログパネル / サマリー | 二重確定409、終日・未来・検証失敗は400 | なし（Apple側は変更しない） |
+| Apple予定の確定 | `source_ref` + 実際の title/category_id/start/end/note | `source_ref` = `apple:<id>[:<occurrence start>]` | `source='apple'` の recorded 行を作成 | timeline / 日ログパネル / サマリー | 二重確定409、終日・未来・検証失敗は400 | なし（Apple側は変更しない） |
 | Apple確定記録の削除 | `entry_id` | `entry_id` | `status='deleted'` | timeline / 予定パネル | 対象なし404、source≠appleは409 | 予定が未確定に戻る（restore可） |
 | 予定リンク記録の削除（B4） | `entry_id` | `entry_id` | 記録を物理削除し、予定をplannedへ戻す | timeline / 予定パネル | 対象なし404、source≠planは409 | 予定に戻る |
 | 定期の自動記録 | 終了済みoccurrence、`source_ref` | `source_ref` = `rule_id:date` | 行を冪等insert。カーソルを日単位で更新 | timeline | runnerの失敗はログし、カーソルを進めず次回再試行。既存行は上書きしない | なし |
@@ -506,8 +677,19 @@
 | 未確認予定の期限切れ（B4） | `end_at` が7日以上前の `planned` | `plan_id` | `status='expired'` | 履歴のみ | 失敗はログし次回再試行 | 非表示（履歴は残る） |
 | 記録リンク付き予定の削除（B4） | `plan_id` | `plan_id` | 削除しない | - | `record_entry_id` が非NULLなら409 | なし |
 | テンプレート削除（B4） | `template_id` | `template_id` | 行削除 | パレット | 対象なし404 | 過去記録に影響なし |
+| カテゴリ追加 | `name` / `color` | `category_id` (`c01`形式) | `categories` | 設定画面 / timeline | 重複409、検証400 | なし |
+| カテゴリのリネーム | `category_id` + 新しい `name` | `category_id` | `categories.name` と各テーブルの `category` キャッシュ | 設定画面 / timeline | 重複409、対象なし404 | 表示名が変わる（復元可） |
+| カテゴリの色変更 | `category_id` + `color` | `category_id` | `categories.color` | timeline | 対象なし404、不正色400 | なし |
+| カテゴリの並び替え | 有効カテゴリ全体の `category_ids` | `category_id` | `categories.sort_order` | 設定画面 / timeline | 不足・重複400、不存在404 | なし |
+| カテゴリのアーカイブ | `category_id` | `category_id` | `archived=1` | timeline（選択肢・分類から除外） | フォールバックは409 | 非表示（restore可） |
+| カテゴリの復元 | `category_id` | `category_id` | `archived=0` | timeline | 対象なし404 | 非表示の解除 |
+| 活動ログ分類の有効化（C3） | `category_id` + `activity_enabled` | `category_id` | `categories.activity_enabled` | 次回の分類実行 | フォールバックの無効化は409 | 次回観測から変わる |
+| 活動ログのカテゴリIDバックフィル（C3） | 既存 `activity_logs.category` | `category_id` | `activity_logs.category_id` | ダッシュボード / 候補 | 未知名はアーカイブカテゴリを作成 | なし（過去ログは保持） |
 
 - 表示名・タイトルは内部IDとして使わない。`source_ref` は `rule_id`（明示IDまたは同一性ハッシュ）と日付から作る。
+- カテゴリは `category_id` を参照の正本にし、`name` は表示名として扱う。`stable_key` はリネームしても変えない。
+- 活動ログ専用カテゴリは作らない。すべてのカテゴリはプランナーで使え、`activity_enabled` で活動ログ分類だけを切り替える。
+- カテゴリの色は `#RRGGBB` の自由設定とし、サーバーで形式を検証する。
 - 入力はAPI境界で一度だけ正規化し、以降は正規化済みの値を使う。
 - 外部書き込みはない。失敗時に部分保存しない。
 - 状態遷移は `recorded → skipped → recorded`、`recorded → deleted → recorded`（手動）、`skipped → 削除（未来の定期/活動）` に限る。
@@ -526,7 +708,7 @@
 ### Phase B1
 
 - 手動記録のCRUDと日合計が動く。
-- 5分未満・24時間超・未来・不正カテゴリが保存されない。
+- 5分未満・24時間超・未来・不存在の `category_id` が保存されない。
 - 日をまたぐ記録が日ごとに集計される。
 - 重複警告と取り消しトーストが動く。
 - backend/API/frontendのテストが通る。
@@ -574,10 +756,33 @@
 - テストとユーザーガイド更新。
 - sandboxでApple確定→編集→削除→予定復帰と、日またぎ記録の日合計を確認する。
 
+### Phase C2
+
+- `categories` テーブルと初期13件が作成され、既存の記録・予定・テンプレートに `category_id` がバックフィルされる。
+- 設定 > カテゴリで追加・リネーム・色変更・並び替え・アーカイブ・復元ができる。
+- 記録・予定・テンプレートの作成・編集が `category_id` で動き、表示名と色が現在のカテゴリに追随する。
+- リネーム後も活動候補IDが変わらず、却下済み候補が復活しない。
+- カテゴリ色が週グリッドの記録ブロックに反映され、文字色のコントラストが保たれる。
+- `その他` のアーカイブが409で拒否される。
+- backend/API/frontendのテストが通る。
+- ユーザーガイドを更新する。
+- sandboxでカテゴリ追加→リネーム→色変更→アーカイブ→復元を確認し、確認データを削除する。
+
+### Phase C3
+
+- 設定 > カテゴリで「活動ログの分類に使う」と説明文を編集できる。
+- 分類プロンプトが `category_id` と表示名を渡し、LLMの返り値をIDで検証する。不一致はフォールバックにする。
+- `activity_logs.category_id` がバックフィルされ、リネーム時に過去ログの表示名も更新される。
+- ダッシュボードのカテゴリ一覧がDBから供給される。
+- 活動ログ専用カテゴリが作れない（すべてプランナーでも使える）。
+- テストとユーザーガイド更新。
+- sandboxでカテゴリ追加→活動ログ分類→リネーム→ダッシュボード反映を確認する。
+
 ## テストと確認
 
 - Backend: `uv run pytest tests/`。pytestの隔離DBを使い、本番DBを触らない。
-- Frontend: `npm --prefix frontend test`。
+- カテゴリのテスト: CRUD、`c01` 形式の採番、リネーム時の表示名キャッシュ更新、アーカイブ/復元、フォールバック保護、既存データのバックフィル、活動候補IDの安定性、色の形式検証。
+- Frontend: `npm --prefix frontend test`。設定 > カテゴリのCRUD、色選択、記録フォームの `category_id` 選択、週グリッドの色とコントラストを確認する。
 - ブラウザE2Eは追加しない。画面は手動確認する。
 - 実DB確認は隔離sandbox（`make opcheck-start`）を優先する。実DBを使う場合は `__opcheck_` 接頭辞を付け、作成IDを控え、終了後に削除して残っていないことを確認する。
 - `make restart` でLaunchAgentを再起動し、`scripts/opcheck_wait_ready.sh <port>` で起動を待つ。
@@ -585,8 +790,9 @@
 
 ## 前提
 
-- プランナーのカテゴリは `PLANNER_CATEGORIES`（仕事9個 + `睡眠・昼寝` / `食事` / `入浴` / `身支度`）。活動ログの自動分類とダッシュボードは `ACTIVITY_CATEGORIES`（仕事9個）のまま。画面から生活カテゴリを判別できないため。
-- 定期予定の同一性は、明示 `id` または同一性ハッシュで固定する。時刻変更は同一ルール、タイトル・曜日/日付パターン・offset・category の変更は新ルールとして扱う。
+- プランナーのカテゴリは `categories` テーブルで管理する。初期値は仕事8個 + `その他` + 生活4個（合計13）。活動ログの自動分類はC3まで `ACTIVITY_CATEGORIES`（仕事8個 + `その他`）のままで、C3以降は `activity_enabled` で選んだカテゴリをDBから渡す。
+- カテゴリはプランナーと活動ログで共有し、活動ログ専用カテゴリは作らない。`category_id` は `c01` 形式の短い不変ID、`stable_key` は内部の不変キーとする。
+- 定期予定の同一性は、明示 `id` または同一性ハッシュで固定する。時刻変更は同一ルール、タイトル・曜日/日付パターン・offset・category（数値のタスク/予定種別）の変更は新ルールとして扱う。
 - 自動記録は `job_runner` の毎分サイクルで実行し、`jobs.local.yml` のジョブ定義には依存しない。カーソルは `planner_record_state` で回収する。
 - 未来のローカル予定は `planner_time_plans` の別テーブルで持つ。v1では作らず、B4で実装する。
 - テンプレートのドラッグとモバイルの日ログパネルはB4。

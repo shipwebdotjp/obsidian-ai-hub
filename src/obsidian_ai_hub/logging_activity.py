@@ -5,8 +5,8 @@ from AppKit import NSScreen
 
 from obsidian_ai_hub.take_screenshot import capture_screen, get_unique_path
 from obsidian_ai_hub.utils import accessibility, config, img2text, llm_client, prompt
-from obsidian_ai_hub.activity.categories import ACTIVITY_CATEGORIES
 from obsidian_ai_hub.activity.store import add_activity, get_latest_activity_by_date
+from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.summary.project_utils import get_active_projects_for_prompt
 from obsidian_ai_hub.activity.clipboard import get_sanitized_clipboard_text
 
@@ -138,7 +138,26 @@ def main():
 
     # 4. LLM要約
     # 「その時点で何をしていたか」を日本語で短く要約、およびカテゴリ分類
-    categories_str = ", ".join(ACTIVITY_CATEGORIES)
+    active_categories = category_store.list_activity_categories()
+    fallback_category = next(
+        (category for category in active_categories if category["is_fallback"]),
+        None,
+    )
+    default_category_id = (
+        fallback_category["category_id"] if fallback_category else None
+    )
+    default_category = (
+        fallback_category["name"] if fallback_category else "その他"
+    )
+    categories_str = "\n".join(
+        f"- {category['category_id']}: {category['name']}"
+        + (
+            f"（{category['description']}）"
+            if category.get("description")
+            else ""
+        )
+        for category in active_categories
+    )
 
     # Fetch active projects
     try:
@@ -153,7 +172,8 @@ def main():
         projects_str = "現在有効なプロジェクトはありません。"
 
     summary = f"{app_name} での作業を検出しました。"
-    category = "その他"
+    category = default_category
+    category_id = default_category_id
     keywords = []
     project_id = None
 
@@ -192,11 +212,37 @@ def main():
             if isinstance(cand_summary, str) and cand_summary.strip():
                 summary = cand_summary.strip()
 
-            cand_category = data.get("category")
-            if cand_category in ACTIVITY_CATEGORIES:
-                category = cand_category
+            cand_category_id = data.get("category_id")
+            cand_category_name = data.get("category")
+            matched_category = None
+            if isinstance(cand_category_id, str):
+                matched_category = next(
+                    (
+                        item
+                        for item in active_categories
+                        if item["category_id"] == cand_category_id.strip()
+                    ),
+                    None,
+                )
+            if matched_category is None and isinstance(cand_category_name, str):
+                matched_category = next(
+                    (
+                        item
+                        for item in active_categories
+                        if item["name"].casefold()
+                        == cand_category_name.strip().casefold()
+                    ),
+                    None,
+                )
+            if matched_category is not None:
+                category_id = matched_category["category_id"]
+                category = matched_category["name"]
             else:
-                logger.warning(f"Invalid category from LLM: {cand_category}")
+                logger.warning(
+                    "Invalid category from LLM: id=%r name=%r",
+                    cand_category_id,
+                    cand_category_name,
+                )
 
             cand_keywords = data.get("keywords")
             if isinstance(cand_keywords, list):
@@ -249,6 +295,7 @@ def main():
             window_title=window_title,
             summary=summary,
             category=category,
+            category_id=category_id,
             keywords=keywords,
             screenshots=screenshot_paths,
             project_id=project_id,

@@ -16,7 +16,7 @@ def _past_plan(**overrides):
         "title": "開発",
         "start_at": "2026-11-20T09:00:00+09:00",
         "end_at": "2026-11-20T10:00:00+09:00",
-        "category": "開発",
+        "category_id": "c01",
         "now": NOW,
     }
     values.update(overrides)

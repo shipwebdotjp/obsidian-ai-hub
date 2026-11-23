@@ -33,6 +33,9 @@ import type {
   PlannerActivityCandidate,
   PlannerActivityCandidateConfirmPayload,
   PlannerAppleEventConfirmPayload,
+  PlannerCategory,
+  PlannerCategoryCreatePayload,
+  PlannerCategoryUpdatePayload,
   PlannerProposal,
   PlannerProposalListResponse,
   PlannerProposalUpdatePayload,
@@ -1033,6 +1036,52 @@ export function listPeople(): Promise<Person[]> {
 export function getPlannerTimeline(start: string, end: string): Promise<PlannerTimelineResponse> {
   return request<PlannerTimelineResponse>(
     withQuery("/api/v1/planner/timeline", { start, end }),
+  );
+}
+
+export function listPlannerCategories(
+  includeArchived = true,
+): Promise<{ categories: PlannerCategory[] }> {
+  return request<{ categories: PlannerCategory[] }>(
+    withQuery("/api/v1/categories", { include_archived: includeArchived }),
+  );
+}
+
+export function createPlannerCategory(
+  payload: PlannerCategoryCreatePayload,
+): Promise<PlannerCategory> {
+  return request<PlannerCategory>("/api/v1/categories", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlannerCategory(
+  categoryId: string,
+  payload: PlannerCategoryUpdatePayload,
+): Promise<PlannerCategory> {
+  return request<PlannerCategory>(
+    `/api/v1/categories/${encodeURIComponent(categoryId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+}
+
+export function reorderPlannerCategories(
+  categoryIds: string[],
+): Promise<{ categories: PlannerCategory[] }> {
+  return request<{ categories: PlannerCategory[] }>(
+    "/api/v1/categories/reorder",
+    {
+      method: "POST",
+      body: JSON.stringify({ category_ids: categoryIds }),
+    },
+  );
+}
+
+export function deletePlannerCategory(categoryId: string): Promise<void> {
+  return request<void>(
+    `/api/v1/categories/${encodeURIComponent(categoryId)}`,
+    { method: "DELETE" },
   );
 }
 

@@ -113,7 +113,7 @@ def test_confirm_and_dismiss_persist_without_touching_logs():
         title="開発（確定）",
         start_at=confirm_target["start_at"],
         end_at=confirm_target["end_at"],
-        category="開発",
+        category_id="c01",
         now=now,
     )
     assert entry["source"] == "activity"
@@ -126,7 +126,7 @@ def test_confirm_and_dismiss_persist_without_touching_logs():
         title=dismiss_target["title"],
         start_at=dismiss_target["start_at"],
         end_at=dismiss_target["end_at"],
-        category=dismiss_target["category"],
+        category_id=dismiss_target["category_id"],
         now=now,
     )
     assert dismissed["status"] == "skipped"

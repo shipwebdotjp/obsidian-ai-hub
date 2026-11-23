@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.utils import config as app_config
 
 logger = logging.getLogger(__name__)
@@ -106,12 +107,15 @@ def migrate_file(
                 continue
 
             try:
+                category_id, category_name = category_store.resolve_activity_category(
+                    record["category"], conn=conn
+                )
                 cursor = conn.execute(
                     """INSERT OR IGNORE INTO activity_logs
                         (schema_version, activity_id, activity_date, occurred_at,
-                         app_name, window_title, summary, category,
+                         app_name, window_title, summary, category_id, category,
                          keywords, screenshots, source_path, source_line)
-                    VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         record["activity_id"],
                         record["activity_date"],
@@ -119,7 +123,8 @@ def migrate_file(
                         record["app_name"],
                         record["window_title"],
                         record["summary"],
-                        record["category"],
+                        category_id,
+                        category_name,
                         record["keywords"],
                         record["screenshots"],
                         record["source_path"],

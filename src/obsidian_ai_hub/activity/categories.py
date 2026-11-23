@@ -1,4 +1,7 @@
-# Keep in sync with frontend/src/constants/activityCategories.ts.
+# Legacy fixed taxonomy. Runtime planner and activity categories are
+# user-managed in the ``categories`` table; the seed values live in
+# ``planner/category_defaults.py``. This module remains only for historical
+# imports and is not used by the classifier.
 #
 # ``ACTIVITY_CATEGORIES`` is the taxonomy used by screen-activity observation
 # and its dashboard. Life categories are added only to the planner taxonomy:

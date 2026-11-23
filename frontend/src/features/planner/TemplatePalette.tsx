@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type {
+  PlannerCategory,
   PlannerTimeTemplate,
   PlannerTimeTemplateCreatePayload,
   PlannerTimeTemplateUpdatePayload,
 } from "../../api/types";
-import { PLANNER_CATEGORIES } from "../../constants/activityCategories";
+import { getSelectableCategories } from "./categorySelection";
 
 const COLORS: Array<{ value: string; label: string; className: string }> = [
   { value: "slate", label: "グレー", className: "bg-slate-500" },
@@ -22,20 +23,21 @@ const COLOR_CLASS: Record<string, string> = Object.fromEntries(
 
 interface FormState {
   title: string;
-  category: string;
+  categoryId: string;
   duration: number;
   color: string;
 }
 
 const EMPTY_FORM: FormState = {
   title: "",
-  category: "",
+  categoryId: "",
   duration: 30,
   color: "slate",
 };
 
 export default function TemplatePalette({
   templates,
+  categories,
   busy,
   onAdd,
   onCreate,
@@ -43,6 +45,7 @@ export default function TemplatePalette({
   onDelete,
 }: {
   templates: PlannerTimeTemplate[];
+  categories: PlannerCategory[];
   busy: boolean;
   onAdd: (template: PlannerTimeTemplate) => void;
   onCreate: (payload: PlannerTimeTemplateCreatePayload) => Promise<void>;
@@ -57,6 +60,11 @@ export default function TemplatePalette({
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [error, setError] = useState<string | null>(null);
 
+  const selectableCategories = useMemo(
+    () => getSelectableCategories(categories, form.categoryId),
+    [categories, form.categoryId],
+  );
+
   const openCreate = () => {
     setEditingId(null);
     setForm(EMPTY_FORM);
@@ -68,7 +76,7 @@ export default function TemplatePalette({
     setEditingId(template.template_id);
     setForm({
       title: template.title,
-      category: template.category ?? "",
+      categoryId: template.category_id ?? "",
       duration: template.default_duration_min,
       color: template.color ?? "slate",
     });
@@ -100,14 +108,14 @@ export default function TemplatePalette({
       if (editingId) {
         await onUpdate(editingId, {
           title: form.title.trim(),
-          category: form.category || null,
+          category_id: form.categoryId || null,
           default_duration_min: form.duration,
           color: form.color,
         });
       } else {
         await onCreate({
           title: form.title.trim(),
-          category: form.category || null,
+          category_id: form.categoryId || null,
           default_duration_min: form.duration,
           color: form.color,
         });
@@ -221,17 +229,24 @@ export default function TemplatePalette({
           <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
             カテゴリ
             <select
-              value={form.category}
+              value={form.categoryId}
               onChange={(event) =>
-                setForm((prev) => ({ ...prev, category: event.target.value }))
+                setForm((prev) => ({
+                  ...prev,
+                  categoryId: event.target.value,
+                }))
               }
               aria-label="テンプレートのカテゴリ"
               className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
             >
               <option value="">未設定</option>
-              {PLANNER_CATEGORIES.map((category) => (
-                <option key={category} value={category}>
-                  {category}
+              {selectableCategories.map((category) => (
+                <option
+                  key={category.category_id}
+                  value={category.category_id}
+                >
+                  {category.name}
+                  {category.archived ? "（非表示）" : ""}
                 </option>
               ))}
             </select>

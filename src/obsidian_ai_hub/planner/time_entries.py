@@ -15,8 +15,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from obsidian_ai_hub.activity.categories import PLANNER_CATEGORIES
 from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.planner import recurring
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,9 @@ logger = logging.getLogger(__name__)
 JST = timezone(timedelta(hours=9))
 ALLOWED_SOURCES = frozenset({"manual", "recurring", "activity", "plan", "apple"})
 ALLOWED_STATUSES = frozenset({"recorded", "skipped", "deleted"})
-ALLOWED_UPDATE_FIELDS = frozenset({"title", "category", "note", "start_at", "end_at"})
+ALLOWED_UPDATE_FIELDS = frozenset(
+    {"title", "category_id", "note", "start_at", "end_at"}
+)
 MIN_DURATION_MINUTES = 5
 MAX_DURATION_HOURS = 24
 MAX_TITLE_LENGTH = 200
@@ -123,17 +125,20 @@ def _normalize_note(note: Optional[str]) -> Optional[str]:
     return text
 
 
-def _normalize_category(category: Optional[str]) -> Optional[str]:
-    if category is None:
-        return None
-    if not isinstance(category, str):
+def _resolve_category(
+    category_id: Optional[str], *, conn: Optional[sqlite3.Connection] = None
+) -> tuple[Optional[str], Optional[str]]:
+    if category_id is None:
+        return None, None
+    if not isinstance(category_id, str):
         raise ValueError("Category must be a string")
-    text = category.strip()
+    text = category_id.strip()
     if not text:
-        return None
-    if text not in PLANNER_CATEGORIES:
-        raise ValueError(f"Unknown category: {category}")
-    return text
+        return None, None
+    row = category_store.get_category(text, conn=conn)
+    if row is None:
+        raise ValueError(f"Unknown category_id: {category_id}")
+    return row["category_id"], row["name"]
 
 
 def _validate_range(
@@ -250,7 +255,7 @@ def insert_recorded_entry(
     start_at: str,
     end_at: str,
     source: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     note: Optional[str] = None,
     source_ref: Optional[str] = None,
     required_date: Optional[str] = None,
@@ -268,7 +273,7 @@ def insert_recorded_entry(
         raise ValueError(f"source_ref is required for {source} entries")
 
     title_text = _normalize_title(title)
-    category_text = _normalize_category(category)
+    category_id_text, category_text = _resolve_category(category_id, conn=conn)
     note_text = _normalize_note(note)
     start_dt, end_dt = _validate_range(
         start_at, end_at, now=now, enforce_not_future=enforce_not_future
@@ -295,9 +300,10 @@ def insert_recorded_entry(
             active_conn.execute(
                 """
                 INSERT INTO planner_time_entries (
-                    entry_id, entry_date, start_at, end_at, title, category, note,
-                    source, source_ref, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?)
+                    entry_id, entry_date, start_at, end_at, title, category_id,
+                    category, note, source, source_ref, status, created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?)
                 """,
                 (
                     entry_id,
@@ -305,6 +311,7 @@ def insert_recorded_entry(
                     start_iso,
                     end_iso,
                     title_text,
+                    category_id_text,
                     category_text,
                     note_text,
                     source,
@@ -337,7 +344,7 @@ def create_manual_entry(
     title: str,
     start_at: str,
     end_at: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     note: Optional[str] = None,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
@@ -347,7 +354,7 @@ def create_manual_entry(
         start_at=start_at,
         end_at=end_at,
         source="manual",
-        category=category,
+        category_id=category_id,
         note=note,
         now=now,
         conn=conn,
@@ -361,7 +368,7 @@ def create_activity_entry(
     title: str,
     start_at: str,
     end_at: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     note: Optional[str] = None,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
@@ -375,7 +382,7 @@ def create_activity_entry(
         source="activity",
         source_ref=candidate_id,
         required_date=candidate_date,
-        category=category,
+        category_id=category_id,
         note=note,
         now=now,
         conn=conn,
@@ -388,7 +395,7 @@ def confirm_apple_entry(
     title: str,
     start_at: str,
     end_at: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     note: Optional[str] = None,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
@@ -401,7 +408,7 @@ def confirm_apple_entry(
     if not source_ref or not source_ref.startswith("apple:"):
         raise ValueError("source_ref must be an Apple event reference")
     title_text = _normalize_title(title)
-    category_text = _normalize_category(category)
+    category_id_text, category_text = _resolve_category(category_id, conn=conn)
     note_text = _normalize_note(note)
     start_dt, end_dt = _validate_range(start_at, end_at, now=now)
     entry_date = _entry_date_for(start_dt)
@@ -432,9 +439,10 @@ def confirm_apple_entry(
                 active_conn.execute(
                     """
                     INSERT INTO planner_time_entries (
-                        entry_id, entry_date, start_at, end_at, title, category,
-                        note, source, source_ref, status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'apple', ?, 'recorded', ?, ?)
+                        entry_id, entry_date, start_at, end_at, title,
+                        category_id, category, note, source, source_ref, status,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'apple', ?, 'recorded', ?, ?)
                     """,
                     (
                         entry_id,
@@ -442,6 +450,7 @@ def confirm_apple_entry(
                         start_iso,
                         end_iso,
                         title_text,
+                        category_id_text,
                         category_text,
                         note_text,
                         source_ref,
@@ -455,7 +464,8 @@ def confirm_apple_entry(
                     """
                     UPDATE planner_time_entries
                     SET entry_date = ?, start_at = ?, end_at = ?, title = ?,
-                        category = ?, note = ?, status = 'recorded', updated_at = ?
+                        category_id = ?, category = ?, note = ?,
+                        status = 'recorded', updated_at = ?
                     WHERE entry_id = ?
                     """,
                     (
@@ -463,6 +473,7 @@ def confirm_apple_entry(
                         start_iso,
                         end_iso,
                         title_text,
+                        category_id_text,
                         category_text,
                         note_text,
                         timestamp,
@@ -525,10 +536,10 @@ def update_entry(
                 if "title" in updates
                 else current["title"]
             )
-            category = (
-                _normalize_category(updates["category"])
-                if "category" in updates
-                else current["category"]
+            category_id_value, category = (
+                _resolve_category(updates["category_id"], conn=active_conn)
+                if "category_id" in updates
+                else (current.get("category_id"), current["category"])
             )
             note = (
                 _normalize_note(updates["note"])
@@ -560,7 +571,7 @@ def update_entry(
                 """
                 UPDATE planner_time_entries
                 SET entry_date = ?, start_at = ?, end_at = ?, title = ?,
-                    category = ?, note = ?, updated_at = ?
+                    category_id = ?, category = ?, note = ?, updated_at = ?
                 WHERE entry_id = ?
                 """,
                 (
@@ -568,6 +579,7 @@ def update_entry(
                     start_iso,
                     end_iso,
                     title,
+                    category_id_value,
                     category,
                     note,
                     timestamp,
@@ -670,7 +682,7 @@ def _upsert_skipped_entry(
     title: str,
     start_at: str,
     end_at: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict:
@@ -679,7 +691,7 @@ def _upsert_skipped_entry(
     if not source_ref or not source_ref.strip():
         raise ValueError("source_ref is required")
     title_text = _normalize_title(title)
-    category_text = _normalize_category(category)
+    category_id_text, category_text = _resolve_category(category_id, conn=conn)
     start_dt = normalize_datetime(start_at)
     raw_end_dt = normalize_datetime(end_at)
     clipped_end = _clip_to_day_end(start_dt, raw_end_dt)
@@ -710,9 +722,10 @@ def _upsert_skipped_entry(
                 active_conn.execute(
                     """
                     INSERT INTO planner_time_entries (
-                        entry_id, entry_date, start_at, end_at, title, category,
-                        note, source, source_ref, status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'skipped', ?, ?)
+                        entry_id, entry_date, start_at, end_at, title,
+                        category_id, category, note, source, source_ref, status,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'skipped', ?, ?)
                     """,
                     (
                         entry_id,
@@ -720,6 +733,7 @@ def _upsert_skipped_entry(
                         start_iso,
                         end_iso,
                         title_text,
+                        category_id_text,
                         category_text,
                         source,
                         source_ref,
@@ -733,7 +747,8 @@ def _upsert_skipped_entry(
                     """
                     UPDATE planner_time_entries
                     SET entry_date = ?, start_at = ?, end_at = ?, title = ?,
-                        category = ?, status = 'skipped', updated_at = ?
+                        category_id = ?, category = ?, status = 'skipped',
+                        updated_at = ?
                     WHERE entry_id = ?
                     """,
                     (
@@ -741,6 +756,7 @@ def _upsert_skipped_entry(
                         start_iso,
                         end_iso,
                         title_text,
+                        category_id_text,
                         category_text,
                         timestamp,
                         row["entry_id"],
@@ -764,7 +780,7 @@ def upsert_skipped_recurring(
     title: str,
     start_at: str,
     end_at: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict:
@@ -774,7 +790,7 @@ def upsert_skipped_recurring(
         title=title,
         start_at=start_at,
         end_at=end_at,
-        category=category,
+        category_id=category_id,
         now=now,
         conn=conn,
     )
@@ -786,7 +802,7 @@ def upsert_skipped_activity(
     title: str,
     start_at: str,
     end_at: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict:
@@ -796,7 +812,7 @@ def upsert_skipped_activity(
         title=title,
         start_at=start_at,
         end_at=end_at,
-        category=category,
+        category_id=category_id,
         now=now,
         conn=conn,
     )
@@ -1041,9 +1057,10 @@ def materialize_recurring(
                     cursor_row = active_conn.execute(
                         """
                         INSERT OR IGNORE INTO planner_time_entries (
-                            entry_id, entry_date, start_at, end_at, title, category,
-                            note, source, source_ref, status, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'recurring', ?, 'recorded', ?, ?)
+                            entry_id, entry_date, start_at, end_at, title,
+                            category_id, category, note, source, source_ref,
+                            status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, 'recurring', ?, 'recorded', ?, ?)
                         """,
                         (
                             generate_entry_id(),

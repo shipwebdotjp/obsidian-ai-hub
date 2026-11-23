@@ -12,10 +12,12 @@ NOW = datetime(2026, 11, 22, 12, 0, tzinfo=JST)
 
 def test_template_crud_and_ordering():
     first = time_templates.create_template(
-        title=" 開発 ", category="開発", default_duration_min=90, color="blue", now=NOW
+        title=" 開発 ", category_id="c01", default_duration_min=90, color="blue", now=NOW
     )
     assert first["template_id"].startswith("ptm_")
     assert first["title"] == "開発"
+    assert first["category_id"] == "c01"
+    assert first["category"] == "開発"
     assert first["default_duration_min"] == 90
     assert first["sort_order"] == 0
     assert first["archived"] is False
@@ -67,17 +69,17 @@ def test_template_validation():
         )
     with pytest.raises(ValueError):
         time_templates.create_template(
-            title="カテゴリ", category="不明", now=NOW
+            title="カテゴリ", category_id="c99", now=NOW
         )
 
 
 def test_template_delete_does_not_touch_records():
     template = time_templates.create_template(
-        title="開発", category="開発", default_duration_min=30, now=NOW
+        title="開発", category_id="c01", default_duration_min=30, now=NOW
     )
     entry, _ = time_entries.create_manual_entry(
         title=template["title"],
-        category=template["category"],
+        category_id=template["category_id"],
         start_at="2026-11-22T09:00:00+09:00",
         end_at="2026-11-22T09:30:00+09:00",
         now=NOW,

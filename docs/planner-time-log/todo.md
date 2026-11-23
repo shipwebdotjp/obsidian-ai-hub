@@ -110,6 +110,40 @@
 - [x] `user-guide/docs/features/planner.md` を更新する。
 - [x] 本番UI/APIでApple確定→削除→予定復帰と、日またぎ記録の日合計・日次サマリーのクリップを確認し、`__opcheck_` 行を物理削除した（0件）。
 
+## Phase C2: カテゴリ管理（プランナー）
+
+- [x] `docs/planner-time-log/specification.md` にカテゴリ管理（`categories`、`category_id`、`stable_key`、色、リネーム、アーカイブ、C2/C3境界）を反映する。
+- [x] `ai_wiki/10-Decisions-Integrations.md` にカテゴリ管理のADRを追加し、`ai_wiki/00-Index.md` からリンクする。
+- [x] migration v88: `categories` を作成し、初期13件（`c01`–`c13`）を投入する。`activity_enabled` と `is_fallback` を含める。
+- [x] migration v88: `planner_time_entries` / `planner_time_plans` / `planner_time_templates` に `category_id` を追加し、既存の `category` 名からバックフィルする。未知の名前はアーカイブ済みカテゴリとして保持する。
+- [x] `src/obsidian_ai_hub/planner/categories.py` を追加する: 一覧・取得・作成（`c01` 形式の採番）・リネーム・色変更・並び替え・アーカイブ・復元。
+- [x] リネーム時に `categories.name` とプランナー3テーブルの `category` キャッシュを1トランザクションで更新する。`category_id` と `stable_key` は変えない。
+- [x] `time_entries` / `time_plans` / `time_templates` を `category_id` 参照に変える。検証は `categories` を引き、`BEGIN IMMEDIATE` 内では同じコネクションを使う。
+- [x] timeline に `categories` を追加し、`time_entries` / `time_plans` / `time_templates` / `activity_candidates` に `category_id`、`category`、`category_color` を追加する。
+- [x] `GET/POST/PATCH/DELETE /api/v1/categories` を追加する。旧 `category` 名の互換入力は提供しない。
+- [x] 活動候補IDを `sha1(stable_key)[:8]` に変える。C2では `activity_logs.category` を `stable_key` → `name` で解決し、リネーム後も同じIDを保つ。
+- [x] 設定 > カテゴリ画面を追加する: 一覧、追加、リネーム、色（カラーピッカー）、並び替え、アーカイブ、復元。`その他` のアーカイブは無効化する。
+- [x] フロントの `PLANNER_CATEGORIES` 定数を削除し、`DayLogPanel` / `TemplatePalette` にカテゴリ一覧をpropsで渡す。選択値は `category_id` にする。
+- [x] 週グリッドの `CATEGORY_STYLES` を廃止し、カテゴリ色をインラインstyleで描画する。文字色は背景輝度から選ぶ。
+- [x] tests: カテゴリCRUD、採番、重複、リネームのキャッシュ更新、アーカイブ/復元、フォールバック保護、バックフィル、色検証、活動候補IDの安定性。
+- [x] frontend tests: カテゴリ設定画面、`category_id` の選択、色とコントラスト。
+- [x] `user-guide/docs/features/planner.md` と設定ガイドを更新する。
+- [x] sandboxでカテゴリ追加→リネーム→色変更→アーカイブ→復元を確認し、確認データを削除する。
+
+## Phase C3: 活動ログ分類カテゴリ
+
+- [x] migration v89: `activity_logs.category_id` と `categories.description` を追加し、既存ログを `stable_key` → `name` でバックフィルする。
+- [x] `logging_activity.py` の分類プロンプトをDBの `activity_enabled=1 AND archived=0` から生成する。`category_id: 名前（説明）` を渡し、LLMには `category_id` を返させる。
+- [x] LLMの返り値を `category_id` で検証し、不一致は `is_fallback=1` のカテゴリにする。名前で返ってきた場合のフォールバックも許容する。
+- [x] `activity/store.py` と `activity/migration.py` に `category_id` を追加し、インポート時も名前からIDを解決する。
+- [x] `activity_candidates.py` は `activity_logs.category_id` を優先し、C2の `stable_key` 解決は旧データ用に残す。
+- [x] `dashboard.py` の `activity_categories` をDBから供給し、アーカイブ済みでもログに存在するカテゴリは表示に含める。
+- [x] 設定 > カテゴリに「活動ログの分類に使う」と説明文を追加する。フォールバックの無効化は409。
+- [x] リネーム時に `activity_logs.category` の表示名キャッシュも更新する。
+- [x] tests: プロンプト生成、ID検証、フォールバック、バックフィル、リネーム後のダッシュボード、候補IDの安定性、活動ログ専用カテゴリが作れないこと。
+- [x] `user-guide/docs/features/planner.md` と活動ログのガイドを更新する。
+- [x] sandboxでカテゴリ追加→活動ログ分類→リネーム→ダッシュボード反映を確認する。
+
 ## 品質ゲート
 
 - [x] `uv run pytest tests/` を通す。

@@ -22,7 +22,7 @@ def test_create_manual_entry_and_overlaps(monkeypatch):
         title=" 開発 ",
         start_at="2026-11-22T09:00:00+09:00",
         end_at="2026-11-22T10:30:00+09:00",
-        category="開発",
+        category_id="c01",
         now=NOW,
     )
     assert first["entry_id"].startswith("pte_")
@@ -34,7 +34,7 @@ def test_create_manual_entry_and_overlaps(monkeypatch):
         title="調査",
         start_at="2026-11-22T10:00:00+09:00",
         end_at="2026-11-22T11:00:00+09:00",
-        category="調査・リサーチ",
+        category_id="c02",
         now=NOW,
     )
     assert [entry["entry_id"] for entry in overlaps] == [first["entry_id"]]
@@ -56,7 +56,7 @@ def test_cross_midnight_entry_lists_and_totals_split(monkeypatch):
         title="睡眠・昼寝",
         start_at="2026-11-22T23:00:00+09:00",
         end_at="2026-11-23T07:00:00+09:00",
-        category="睡眠・昼寝",
+        category_id="c09",
         now=datetime(2026, 11, 23, 8, 0, tzinfo=JST),
     )
     assert overlaps == []
@@ -77,7 +77,7 @@ def test_cross_midnight_entry_lists_and_totals_split(monkeypatch):
         title="食事",
         start_at="2026-11-23T06:00:00+09:00",
         end_at="2026-11-23T08:00:00+09:00",
-        category="食事",
+        category_id="c10",
         now=datetime(2026, 11, 23, 8, 0, tzinfo=JST),
     )
     assert [row["entry_id"] for row in overlaps] == [entry["entry_id"]]
@@ -118,7 +118,7 @@ def test_apple_entry_delete_and_restore():
         title="Apple確定",
         start_at="2026-11-22T09:00:00+09:00",
         end_at="2026-11-22T10:00:00+09:00",
-        category="食事",
+        category_id="c10",
         now=datetime(2026, 11, 22, 12, 0, tzinfo=JST),
     )
     assert overlaps == []
@@ -136,17 +136,23 @@ def test_apple_entry_delete_and_restore():
 
 
 def test_planner_categories_include_life_categories():
-    from obsidian_ai_hub.activity.categories import (
-        ACTIVITY_CATEGORIES,
-        PLANNER_CATEGORIES,
-    )
+    from obsidian_ai_hub.planner import categories as category_store
 
-    assert "睡眠・昼寝" in PLANNER_CATEGORIES
-    assert "食事" in PLANNER_CATEGORIES
-    assert "入浴" in PLANNER_CATEGORIES
-    assert "身支度" in PLANNER_CATEGORIES
-    assert "睡眠・昼寝" not in ACTIVITY_CATEGORIES
-    assert "入浴" not in ACTIVITY_CATEGORIES
+    names = {
+        category["name"]
+        for category in category_store.list_categories(include_archived=True)
+    }
+    assert "睡眠・昼寝" in names
+    assert "食事" in names
+    assert "入浴" in names
+    assert "身支度" in names
+    activity_names = {
+        category["name"]
+        for category in category_store.list_activity_categories()
+    }
+    assert "開発" in activity_names
+    assert "睡眠・昼寝" not in activity_names
+    assert "入浴" not in activity_names
 
 
 def test_manual_entry_validation(monkeypatch):
@@ -165,12 +171,12 @@ def test_manual_entry_validation(monkeypatch):
             end_at="2026-11-22T14:00:00+09:00",
             now=NOW,
         )
-    with pytest.raises(ValueError, match="Unknown category"):
+    with pytest.raises(ValueError, match="Unknown category_id"):
         time_entries.create_manual_entry(
             title="カテゴリ",
             start_at="2026-11-22T09:00:00+09:00",
             end_at="2026-11-22T10:00:00+09:00",
-            category="存在しない",
+            category_id="c99",
             now=NOW,
         )
     # Cross-midnight records are allowed within 24 hours.
@@ -202,7 +208,7 @@ def test_update_and_delete_manual_entry(monkeypatch):
         entry["entry_id"],
         {
             "title": "開発2",
-            "category": "開発",
+            "category_id": "c01",
             "start_at": "2026-11-22T08:00:00+09:00",
             "end_at": "2026-11-22T09:30:00+09:00",
         },

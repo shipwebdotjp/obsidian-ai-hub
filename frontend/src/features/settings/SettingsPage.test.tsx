@@ -8,6 +8,11 @@ vi.mock("../../api/client", () => ({
   setToken: vi.fn(),
   clearToken: vi.fn(),
   listMemories: vi.fn(),
+  listPlannerCategories: vi.fn().mockResolvedValue({ categories: [] }),
+  createPlannerCategory: vi.fn(),
+  updatePlannerCategory: vi.fn(),
+  reorderPlannerCategories: vi.fn(),
+  deletePlannerCategory: vi.fn(),
   AUTH_EXPIRED_EVENT: "auth:expired",
   ApiError: class ApiError extends Error {
     status: number;

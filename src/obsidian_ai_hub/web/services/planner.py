@@ -19,6 +19,7 @@ from obsidian_ai_hub.hitl import store as hitl_store
 from obsidian_ai_hub.planner import (
     activity_candidates,
     apple,
+    categories as category_store,
     promote as promote_service,
     recurring,
     store,
@@ -33,6 +34,34 @@ logger = logging.getLogger(__name__)
 
 CALENDAR_HANDLER = "calendar.add_approved_event"
 REMINDER_HANDLER = "reminders.add_approved_reminder"
+
+
+def _category_map() -> dict[str, dict]:
+    return {
+        row["category_id"]: row
+        for row in category_store.list_categories(include_archived=True)
+    }
+
+
+def _attach_category(
+    record: Optional[dict], by_id: Optional[dict[str, dict]] = None
+) -> Optional[dict]:
+    if record is None:
+        return None
+    category_id = record.get("category_id")
+    category = None
+    if category_id:
+        category = (by_id or {}).get(category_id)
+        if category is None:
+            category = category_store.get_category(category_id)
+    enriched = dict(record)
+    if category is not None:
+        enriched["category_id"] = category["category_id"]
+        enriched["category"] = category["name"]
+        enriched["category_color"] = category["color"]
+    else:
+        enriched["category_color"] = None
+    return enriched
 
 
 def _normalize_dt(value: Optional[str]) -> Optional[str]:
@@ -127,6 +156,7 @@ def _list_pending_inbox() -> list[dict]:
 
 def get_planner_timeline(start_date: date, end_date: date) -> dict:
     external = apple.get_external_data(start_date, end_date)
+    category_by_id = _category_map()
 
     recurring_items = recurring.expand_recurring(start_date, end_date)
     entries = time_entries.list_entries(
@@ -215,21 +245,33 @@ def get_planner_timeline(start_date: date, end_date: date) -> dict:
         )
 
     return {
+        "categories": list(category_by_id.values()),
         "apple_events": apple_events,
         "apple_reminders": apple_reminders,
         "apple_error": external.get("error"),
         "recurring_events": recurring_events,
         "inbox_pending": inbox_pending,
         "ai_proposals": proposals,
-        "activity_candidates": activity_candidates.list_activity_candidates(
-            start_date, end_date
-        ),
-        "time_entries": recorded_entries,
+        "activity_candidates": [
+            _attach_category(candidate, category_by_id)
+            for candidate in activity_candidates.list_activity_candidates(
+                start_date, end_date
+            )
+        ],
+        "time_entries": [
+            _attach_category(entry, category_by_id) for entry in recorded_entries
+        ],
         "daily_totals": time_entries.compute_daily_totals(
             recorded_entries, start_date=start_date, end_date=end_date
         ),
-        "time_templates": time_templates.list_templates(),
-        "time_plans": time_plans.list_plans(start_date, end_date),
+        "time_templates": [
+            _attach_category(template, category_by_id)
+            for template in time_templates.list_templates()
+        ],
+        "time_plans": [
+            _attach_category(plan, category_by_id)
+            for plan in time_plans.list_plans(start_date, end_date)
+        ],
     }
 
 
@@ -238,10 +280,10 @@ def create_planner_time_entry(payload: dict) -> dict:
         title=payload["title"],
         start_at=payload["start_at"],
         end_at=payload["end_at"],
-        category=payload.get("category"),
+        category_id=payload.get("category_id"),
         note=payload.get("note"),
     )
-    return {"entry": entry, "overlaps": overlaps}
+    return {"entry": _attach_category(entry), "overlaps": overlaps}
 
 
 def confirm_planner_apple_event(payload: dict) -> dict:
@@ -251,15 +293,15 @@ def confirm_planner_apple_event(payload: dict) -> dict:
         title=payload["title"],
         start_at=payload["start_at"],
         end_at=payload["end_at"],
-        category=payload.get("category"),
+        category_id=payload.get("category_id"),
         note=payload.get("note"),
     )
-    return {"entry": entry, "overlaps": overlaps}
+    return {"entry": _attach_category(entry), "overlaps": overlaps}
 
 
 def update_planner_time_entry(entry_id: str, payload: dict) -> dict:
     entry, overlaps = time_entries.update_entry(entry_id, payload)
-    return {"entry": entry, "overlaps": overlaps}
+    return {"entry": _attach_category(entry), "overlaps": overlaps}
 
 
 def delete_planner_time_entry(entry_id: str) -> None:
@@ -282,7 +324,7 @@ def skip_planner_time_entry(payload: dict) -> dict:
         entry = time_entries.find_entry_by_source_ref("activity", source_ref)
         if entry is None:
             raise LookupError(f"Activity entry not found: {source_ref}")
-        return time_entries.skip_entry(entry["entry_id"])
+        return _attach_category(time_entries.skip_entry(entry["entry_id"]))
 
     if source != "recurring":
         raise ValueError(f"Unsupported skip source: {source}")
@@ -302,12 +344,14 @@ def skip_planner_time_entry(payload: dict) -> dict:
     if item.get("all_day") or not item.get("start_time") or not item.get("end_time"):
         raise ValueError("Recurring occurrence has no time range")
 
-    return time_entries.upsert_skipped_recurring(
-        source_ref=source_ref,
-        title=item["title"],
-        start_at=item["start_time"],
-        end_at=item["end_time"],
-        category=None,
+    return _attach_category(
+        time_entries.upsert_skipped_recurring(
+            source_ref=source_ref,
+            title=item["title"],
+            start_at=item["start_time"],
+            end_at=item["end_time"],
+            category_id=None,
+        )
     )
 
 
@@ -326,10 +370,10 @@ def confirm_planner_activity_candidate(candidate_id: str, payload: dict) -> dict
         title=payload.get("title") or candidate["title"],
         start_at=payload.get("start_at") or candidate["start_at"],
         end_at=payload.get("end_at") or candidate["end_at"],
-        category=payload.get("category", candidate["category"]),
+        category_id=payload.get("category_id", candidate.get("category_id")),
         note=payload.get("note"),
     )
-    return {"entry": entry, "overlaps": overlaps}
+    return {"entry": _attach_category(entry), "overlaps": overlaps}
 
 
 def dismiss_planner_activity_candidate(candidate_id: str) -> dict:
@@ -342,36 +386,47 @@ def dismiss_planner_activity_candidate(candidate_id: str) -> dict:
             )
         raise LookupError(f"Activity candidate not found: {candidate_id}")
 
-    return time_entries.upsert_skipped_activity(
-        candidate_id=candidate_id,
-        title=candidate["title"],
-        start_at=candidate["start_at"],
-        end_at=candidate["end_at"],
-        category=candidate["category"],
+    return _attach_category(
+        time_entries.upsert_skipped_activity(
+            candidate_id=candidate_id,
+            title=candidate["title"],
+            start_at=candidate["start_at"],
+            end_at=candidate["end_at"],
+            category_id=candidate.get("category_id"),
+        )
     )
 
 
 def restore_planner_time_entry(entry_id: str) -> dict:
     entry, deleted = time_entries.restore_entry(entry_id)
-    return {"entry": entry, "deleted": deleted}
+    return {"entry": _attach_category(entry), "deleted": deleted}
 
 
 def list_planner_time_templates(include_archived: bool = False) -> dict:
-    return {"templates": time_templates.list_templates(include_archived=include_archived)}
+    category_by_id = _category_map()
+    return {
+        "templates": [
+            _attach_category(template, category_by_id)
+            for template in time_templates.list_templates(
+                include_archived=include_archived
+            )
+        ]
+    }
 
 
 def create_planner_time_template(payload: dict) -> dict:
-    return time_templates.create_template(
+    created = time_templates.create_template(
         title=payload["title"],
-        category=payload.get("category"),
+        category_id=payload.get("category_id"),
         default_duration_min=payload.get("default_duration_min", 30),
         color=payload.get("color"),
         sort_order=payload.get("sort_order"),
     )
+    return _attach_category(created)
 
 
 def update_planner_time_template(template_id: str, payload: dict) -> dict:
-    return time_templates.update_template(template_id, payload)
+    return _attach_category(time_templates.update_template(template_id, payload))
 
 
 def delete_planner_time_template(template_id: str) -> None:
@@ -379,30 +434,63 @@ def delete_planner_time_template(template_id: str) -> None:
 
 
 def create_planner_time_plan(payload: dict) -> dict:
-    return time_plans.create_plan(
+    created = time_plans.create_plan(
         title=payload["title"],
         start_at=payload["start_at"],
         end_at=payload["end_at"],
-        category=payload.get("category"),
+        category_id=payload.get("category_id"),
         note=payload.get("note"),
     )
+    return _attach_category(created)
 
 
 def update_planner_time_plan(plan_id: str, payload: dict) -> dict:
-    return time_plans.update_plan(plan_id, payload)
+    return _attach_category(time_plans.update_plan(plan_id, payload))
 
 
 def confirm_planner_time_plan(plan_id: str, payload: dict) -> dict:
     plan, entry, overlaps = time_plans.confirm_plan(plan_id, payload)
-    return {"plan": plan, "entry": entry, "overlaps": overlaps}
+    return {
+        "plan": _attach_category(plan),
+        "entry": _attach_category(entry),
+        "overlaps": overlaps,
+    }
 
 
 def skip_planner_time_plan(plan_id: str) -> dict:
-    return time_plans.skip_plan(plan_id)
+    return _attach_category(time_plans.skip_plan(plan_id))
 
 
 def delete_planner_time_plan(plan_id: str) -> None:
     time_plans.delete_plan(plan_id)
+
+
+def list_planner_categories(*, include_archived: bool = True) -> dict:
+    return {
+        "categories": category_store.list_categories(
+            include_archived=include_archived
+        )
+    }
+
+
+def create_planner_category(payload: dict) -> dict:
+    return category_store.create_category(
+        name=payload["name"], color=payload.get("color")
+    )
+
+
+def update_planner_category(category_id: str, payload: dict) -> dict:
+    return category_store.update_category(category_id, payload)
+
+
+def reorder_planner_categories(payload: dict) -> dict:
+    return {
+        "categories": category_store.reorder_categories(payload["category_ids"])
+    }
+
+
+def delete_planner_category(category_id: str) -> None:
+    category_store.archive_category(category_id)
 
 
 def list_planner_proposals(

@@ -2,8 +2,47 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
-import type { PlannerTimeEntry } from "../../api/types";
+import type { PlannerCategory, PlannerTimeEntry } from "../../api/types";
 import DayLogPanel from "./DayLogPanel";
+
+const CATEGORIES: PlannerCategory[] = [
+  {
+    category_id: "c01",
+    name: "開発",
+    color: "#2563eb",
+    description: null,
+    sort_order: 10,
+    activity_enabled: true,
+    is_fallback: false,
+    archived: false,
+    created_at: "2020-01-01T00:00:00+09:00",
+    updated_at: "2020-01-01T00:00:00+09:00",
+  },
+  {
+    category_id: "c02",
+    name: "調査・リサーチ",
+    color: "#0891b2",
+    description: null,
+    sort_order: 20,
+    activity_enabled: true,
+    is_fallback: false,
+    archived: false,
+    created_at: "2020-01-01T00:00:00+09:00",
+    updated_at: "2020-01-01T00:00:00+09:00",
+  },
+  {
+    category_id: "c09",
+    name: "睡眠・昼寝",
+    color: "#0369a1",
+    description: null,
+    sort_order: 90,
+    activity_enabled: false,
+    is_fallback: false,
+    archived: false,
+    created_at: "2020-01-01T00:00:00+09:00",
+    updated_at: "2020-01-01T00:00:00+09:00",
+  },
+];
 
 function makeEntry(overrides: Partial<PlannerTimeEntry> = {}): PlannerTimeEntry {
   return {
@@ -12,7 +51,9 @@ function makeEntry(overrides: Partial<PlannerTimeEntry> = {}): PlannerTimeEntry 
     start_at: "2020-01-01T09:00:00+09:00",
     end_at: "2020-01-01T10:00:00+09:00",
     title: "開発",
+    category_id: "c01",
     category: "開発",
+    category_color: "#2563eb",
     note: null,
     source: "manual",
     source_ref: null,
@@ -31,6 +72,7 @@ function renderPanel(
     entries: [],
     candidates: [],
     plans: [],
+    categories: CATEGORIES,
     total: null,
     busy: false,
     initialCreateMinutes: null,
@@ -86,7 +128,7 @@ describe("DayLogPanel", () => {
     });
     expect(props.onCreate).toHaveBeenCalledWith({
       title: "調査",
-      category: "調査・リサーチ",
+      category_id: "c02",
       start_at: "2020-01-01T09:00:00+09:00",
       end_at: "2020-01-01T09:30:00+09:00",
       note: null,
@@ -305,7 +347,9 @@ describe("DayLogPanel activity candidates", () => {
     candidate_id: "act_2020-01-01_0900_abcd1234",
     date: "2020-01-01",
     title: "開発",
+    category_id: "c01",
     category: "開発",
+    category_color: "#2563eb",
     start_at: "2020-01-01T09:00:00+09:00",
     end_at: "2020-01-01T10:00:00+09:00",
     duration_minutes: 60,
@@ -338,7 +382,7 @@ describe("DayLogPanel activity candidates", () => {
       candidate.candidate_id,
       expect.objectContaining({
         title: "開発（確定）",
-        category: "開発",
+        category_id: "c01",
         start_at: "2020-01-01T09:00:00+09:00",
         end_at: "2020-01-01T10:00:00+09:00",
       }),
@@ -353,7 +397,9 @@ describe("DayLogPanel future plans", () => {
     start_at: "2020-01-01T09:00:00+09:00",
     end_at: "2020-01-01T10:00:00+09:00",
     title: "開発予定",
+    category_id: "c01",
     category: "開発",
+    category_color: "#2563eb",
     note: null,
     status: "planned" as const,
     record_entry_id: null,

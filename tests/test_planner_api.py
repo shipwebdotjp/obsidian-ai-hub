@@ -135,13 +135,14 @@ def test_planner_apple_event_confirm_and_daily_totals(
         "title": "夜の睡眠",
         "start_at": "2026-11-20T23:00:00+09:00",
         "end_at": "2026-11-21T07:00:00+09:00",
-        "category": "睡眠・昼寝",
+        "category_id": "c09",
     }
     response = client.post("/api/v1/planner/apple-events/confirm", json=payload)
     assert response.status_code == 201, response.text
     entry = response.json()["entry"]
     assert entry["source"] == "apple"
     assert entry["source_ref"] == event["source_ref"]
+    assert entry["category_id"] == "c09"
     assert entry["category"] == "睡眠・昼寝"
 
     with patch(
@@ -396,7 +397,7 @@ def test_planner_time_entry_crud_and_timeline(test_memory_db_path, client, monke
     _patch_now(monkeypatch)
     payload = {
         "title": "開発",
-        "category": "開発",
+        "category_id": "c01",
         "start_at": "2026-11-22T09:00:00+09:00",
         "end_at": "2026-11-22T10:30:00+09:00",
         "note": "週ビュー",
@@ -412,7 +413,7 @@ def test_planner_time_entry_crud_and_timeline(test_memory_db_path, client, monke
 
     overlap_payload = {
         "title": "調査",
-        "category": "調査・リサーチ",
+        "category_id": "c02",
         "start_at": "2026-11-22T10:00:00+09:00",
         "end_at": "2026-11-22T11:00:00+09:00",
     }
@@ -683,7 +684,7 @@ def test_planner_time_template_crud(test_memory_db_path, client):
         "/api/v1/planner/time-templates",
         json={
             "title": "開発",
-            "category": "開発",
+            "category_id": "c01",
             "default_duration_min": 90,
             "color": "blue",
         },
@@ -737,7 +738,7 @@ def test_planner_time_plan_confirm_and_unlink(test_memory_db_path, client, monke
         "/api/v1/planner/time-plans",
         json={
             "title": "開発",
-            "category": "開発",
+            "category_id": "c01",
             "start_at": "2026-11-20T09:00:00+09:00",
             "end_at": "2026-11-20T10:00:00+09:00",
         },
@@ -820,3 +821,82 @@ def test_planner_time_plan_skip(test_memory_db_path, client):
         },
     )
     assert response.status_code == 400
+
+
+def test_planner_category_crud_and_timeline_colors(
+    test_memory_db_path, client, monkeypatch
+):
+    _patch_now(monkeypatch)
+
+    response = client.get("/api/v1/categories")
+    assert response.status_code == 200
+    defaults = response.json()["categories"]
+    assert len(defaults) == 13
+    assert defaults[0]["category_id"] == "c01"
+    assert defaults[-1]["is_fallback"] is True
+
+    ids = [category["category_id"] for category in defaults]
+    response = client.post(
+        "/api/v1/categories/reorder",
+        json={"category_ids": [ids[-1], *ids[:-1]]},
+    )
+    assert response.status_code == 200
+    reordered = response.json()["categories"]
+    assert reordered[0]["category_id"] == ids[-1]
+
+    response = client.post(
+        "/api/v1/categories/reorder",
+        json={"category_ids": ids[:2]},
+    )
+    assert response.status_code == 400
+
+    response = client.post(
+        "/api/v1/categories",
+        json={"name": "勉強会", "color": "#0EA5E9"},
+    )
+    assert response.status_code == 201
+    created = response.json()
+    assert created["category_id"] == "c14"
+    assert created["color"] == "#0ea5e9"
+
+    response = client.patch(
+        "/api/v1/categories/c14", json={"name": "勉強会2"}
+    )
+    assert response.status_code == 200
+    assert response.json()["name"] == "勉強会2"
+
+    response = client.post(
+        "/api/v1/planner/time-entries",
+        json={
+            "title": "勉強会",
+            "category_id": "c14",
+            "start_at": "2026-11-22T09:00:00+09:00",
+            "end_at": "2026-11-22T10:00:00+09:00",
+        },
+    )
+    assert response.status_code == 201, response.text
+    entry = response.json()["entry"]
+    assert entry["category_id"] == "c14"
+    assert entry["category"] == "勉強会2"
+    assert entry["category_color"] == "#0ea5e9"
+
+    response = client.get(
+        "/api/v1/planner/timeline?start=2026-11-22&end=2026-11-22"
+    )
+    assert response.status_code == 200
+    timeline = response.json()
+    assert any(
+        category["category_id"] == "c14" for category in timeline["categories"]
+    )
+    assert timeline["time_entries"][0]["category_color"] == "#0ea5e9"
+
+    response = client.delete("/api/v1/categories/c14")
+    assert response.status_code == 204
+    response = client.get("/api/v1/categories")
+    assert any(
+        category["category_id"] == "c14" and category["archived"]
+        for category in response.json()["categories"]
+    )
+
+    response = client.delete("/api/v1/categories/c13")
+    assert response.status_code == 409

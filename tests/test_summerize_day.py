@@ -499,7 +499,7 @@ def test_load_time_records_clips_cross_midnight_entry():
         title="睡眠・昼寝",
         start_at="2026-11-20T23:00:00+09:00",
         end_at="2026-11-21T07:00:00+09:00",
-        category="睡眠・昼寝",
+        category_id="c09",
         now=now,
     )
     from obsidian_ai_hub.summerize_day import load_time_records
@@ -547,7 +547,7 @@ def test_load_time_records_only_returns_confirmed():
         title="調査",
         start_at="2026-11-20T14:00:00+09:00",
         end_at="2026-11-20T14:30:00+09:00",
-        category="調査・リサーチ",
+        category_id="c02",
         now=now,
     )
     from obsidian_ai_hub.summerize_day import load_time_records

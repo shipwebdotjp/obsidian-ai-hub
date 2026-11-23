@@ -5,6 +5,7 @@ import WeekTimeGrid from "./WeekTimeGrid";
 
 function emptyTimeline(): PlannerTimelineResponse {
   return {
+    categories: [],
     apple_events: [],
     apple_reminders: [],
     apple_error: null,
@@ -43,6 +44,8 @@ describe("WeekTimeGrid", () => {
         end_at: "2026-11-22T10:00:00+09:00",
         title: "開発",
         category: "開発",
+        category_id: "c01",
+        category_color: "#2563eb",
         note: null,
         source: "manual",
         source_ref: null,
@@ -203,6 +206,8 @@ describe("WeekTimeGrid plans and dragging", () => {
         end_at: "2026-11-21T15:00:00+09:00",
         title: "開発予定",
         category: "開発",
+        category_id: "c01",
+        category_color: "#2563eb",
         note: null,
         status: "planned",
         record_entry_id: null,
@@ -236,6 +241,8 @@ describe("WeekTimeGrid plans and dragging", () => {
         end_at: "2026-11-21T10:00:00+09:00",
         title: "開発",
         category: "開発",
+        category_id: "c01",
+        category_color: "#2563eb",
         note: null,
         source: "manual",
         source_ref: null,

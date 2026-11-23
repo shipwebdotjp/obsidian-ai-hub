@@ -861,6 +861,32 @@ export interface PlannerRecurringItem {
   all_day: boolean;
 }
 
+export interface PlannerCategory {
+  category_id: string;
+  name: string;
+  color: string;
+  description: string | null;
+  sort_order: number;
+  activity_enabled: boolean;
+  is_fallback: boolean;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlannerCategoryCreatePayload {
+  name: string;
+  color?: string | null;
+}
+
+export interface PlannerCategoryUpdatePayload {
+  name?: string;
+  color?: string | null;
+  description?: string | null;
+  activity_enabled?: boolean;
+  archived?: boolean;
+}
+
 export type PlannerTimeEntrySource =
   | "manual"
   | "recurring"
@@ -873,7 +899,9 @@ export interface PlannerActivityCandidate {
   candidate_id: string;
   date: string;
   title: string;
+  category_id: string | null;
   category: string;
+  category_color: string | null;
   start_at: string;
   end_at: string;
   duration_minutes: number;
@@ -884,7 +912,7 @@ export interface PlannerActivityCandidate {
 
 export interface PlannerActivityCandidateConfirmPayload {
   title?: string;
-  category?: string | null;
+  category_id?: string | null;
   start_at?: string;
   end_at?: string;
   note?: string | null;
@@ -895,14 +923,16 @@ export interface PlannerAppleEventConfirmPayload {
   title: string;
   start_at: string;
   end_at: string;
-  category?: string | null;
+  category_id?: string | null;
   note?: string | null;
 }
 
 export interface PlannerTimeTemplate {
   template_id: string;
   title: string;
+  category_id: string | null;
   category: string | null;
+  category_color: string | null;
   default_duration_min: number;
   color: string | null;
   sort_order: number;
@@ -913,7 +943,7 @@ export interface PlannerTimeTemplate {
 
 export interface PlannerTimeTemplateCreatePayload {
   title: string;
-  category?: string | null;
+  category_id?: string | null;
   default_duration_min?: number;
   color?: string | null;
   sort_order?: number;
@@ -921,7 +951,7 @@ export interface PlannerTimeTemplateCreatePayload {
 
 export interface PlannerTimeTemplateUpdatePayload {
   title?: string;
-  category?: string | null;
+  category_id?: string | null;
   default_duration_min?: number;
   color?: string | null;
   sort_order?: number;
@@ -936,7 +966,9 @@ export interface PlannerTimePlan {
   start_at: string;
   end_at: string;
   title: string;
+  category_id: string | null;
   category: string | null;
+  category_color: string | null;
   note: string | null;
   status: PlannerTimePlanStatus;
   record_entry_id: string | null;
@@ -948,7 +980,7 @@ export interface PlannerTimePlanCreatePayload {
   title: string;
   start_at: string;
   end_at: string;
-  category?: string | null;
+  category_id?: string | null;
   note?: string | null;
 }
 
@@ -956,7 +988,7 @@ export interface PlannerTimePlanUpdatePayload {
   title?: string;
   start_at?: string;
   end_at?: string;
-  category?: string | null;
+  category_id?: string | null;
   note?: string | null;
 }
 
@@ -964,7 +996,7 @@ export interface PlannerTimePlanConfirmPayload {
   title?: string;
   start_at?: string;
   end_at?: string;
-  category?: string | null;
+  category_id?: string | null;
   note?: string | null;
 }
 
@@ -980,7 +1012,9 @@ export interface PlannerTimeEntry {
   start_at: string;
   end_at: string;
   title: string;
+  category_id: string | null;
   category: string | null;
+  category_color: string | null;
   note: string | null;
   source: PlannerTimeEntrySource;
   source_ref: string | null;
@@ -1005,7 +1039,7 @@ export interface PlannerTimeEntryMutationResponse {
 
 export interface PlannerTimeEntryCreatePayload {
   title: string;
-  category?: string | null;
+  category_id?: string | null;
   start_at: string;
   end_at: string;
   note?: string | null;
@@ -1013,7 +1047,7 @@ export interface PlannerTimeEntryCreatePayload {
 
 export interface PlannerTimeEntryUpdatePayload {
   title?: string;
-  category?: string | null;
+  category_id?: string | null;
   start_at?: string;
   end_at?: string;
   note?: string | null;
@@ -1071,6 +1105,7 @@ export interface PlannerProposal {
 }
 
 export interface PlannerTimelineResponse {
+  categories: PlannerCategory[];
   apple_events: PlannerAppleEvent[];
   apple_reminders: PlannerAppleReminder[];
   apple_error: string | null;

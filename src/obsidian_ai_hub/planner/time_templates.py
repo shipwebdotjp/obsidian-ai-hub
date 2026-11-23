@@ -24,7 +24,7 @@ MAX_TITLE_LENGTH = 200
 ALLOWED_UPDATE_FIELDS = frozenset(
     {
         "title",
-        "category",
+        "category_id",
         "default_duration_min",
         "color",
         "sort_order",
@@ -114,7 +114,7 @@ def get_template(
 def create_template(
     *,
     title: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     default_duration_min: int = 30,
     color: Optional[str] = None,
     sort_order: Optional[int] = None,
@@ -122,7 +122,9 @@ def create_template(
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict:
     title_text = time_entries._normalize_title(title)
-    category_text = time_entries._normalize_category(category)
+    category_id_text, category_text = time_entries._resolve_category(
+        category_id, conn=conn
+    )
     duration = _normalize_duration(default_duration_min)
     color_text = _normalize_color(color)
     timestamp = time_entries.get_current_timestamp(now)
@@ -142,13 +144,15 @@ def create_template(
             active_conn.execute(
                 """
                 INSERT INTO planner_time_templates (
-                    template_id, title, category, default_duration_min, color,
-                    sort_order, archived, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    template_id, title, category_id, category,
+                    default_duration_min, color, sort_order, archived,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     template_id,
                     title_text,
+                    category_id_text,
                     category_text,
                     duration,
                     color_text,
@@ -194,10 +198,10 @@ def update_template(
                 if "title" in updates
                 else current["title"]
             )
-            category = (
-                time_entries._normalize_category(updates["category"])
-                if "category" in updates
-                else current["category"]
+            category_id_value, category = (
+                time_entries._resolve_category(updates["category_id"], conn=active_conn)
+                if "category_id" in updates
+                else (current.get("category_id"), current["category"])
             )
             duration = (
                 _normalize_duration(updates["default_duration_min"])
@@ -221,12 +225,14 @@ def update_template(
             active_conn.execute(
                 """
                 UPDATE planner_time_templates
-                SET title = ?, category = ?, default_duration_min = ?, color = ?,
-                    sort_order = ?, archived = ?, updated_at = ?
+                SET title = ?, category_id = ?, category = ?,
+                    default_duration_min = ?, color = ?, sort_order = ?,
+                    archived = ?, updated_at = ?
                 WHERE template_id = ?
                 """,
                 (
                     title,
+                    category_id_value,
                     category,
                     duration,
                     color,

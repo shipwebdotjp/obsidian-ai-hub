@@ -212,3 +212,23 @@ def test_main_project_id_validation_cases(mock_dependencies):
         kwargs6 = deps["add"].call_args[1]
         assert kwargs6["project_id"] is None
         deps["add"].reset_mock()
+
+
+def test_main_uses_category_ids_in_prompt_and_persists_id(mock_dependencies):
+    deps = mock_dependencies
+    deps["llm"].generate_llm_response.return_value = json.dumps(
+        {
+            "summary": "開発をしていました",
+            "category_id": "c01",
+            "keywords": ["python"],
+        }
+    )
+
+    with patch("pathlib.Path.mkdir"):
+        main()
+
+    prompt = deps["llm"].generate_llm_response.call_args.kwargs["prompt"]
+    assert "c01: 開発" in prompt
+    kwargs = deps["add"].call_args[1]
+    assert kwargs["category_id"] == "c01"
+    assert kwargs["category"] == "開発"

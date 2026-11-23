@@ -1454,6 +1454,43 @@ class SubmitAnswerRequest(BaseModel):
     comment: Optional[str] = None
 
 
+class PlannerCategory(BaseModel):
+    category_id: str
+    name: str
+    color: str
+    description: Optional[str] = None
+    sort_order: int
+    activity_enabled: bool = False
+    is_fallback: bool = False
+    archived: bool = False
+    created_at: str
+    updated_at: str
+
+
+class PlannerCategoryCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    name: str
+    color: Optional[str] = None
+
+
+class PlannerCategoryUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    name: Optional[str] = None
+    color: Optional[str] = None
+    description: Optional[str] = None
+    activity_enabled: Optional[bool] = None
+    archived: Optional[bool] = None
+
+
+class PlannerCategoryListResponse(BaseModel):
+    categories: list[PlannerCategory]
+
+
+class PlannerCategoryReorderRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    category_ids: list[str]
+
+
 class PlannerAppleEvent(BaseModel):
     title: str
     start_time: Optional[str] = None
@@ -1490,7 +1527,9 @@ class PlannerActivityCandidate(BaseModel):
     candidate_id: str
     date: str
     title: str
+    category_id: Optional[str] = None
     category: str
+    category_color: Optional[str] = None
     start_at: str
     end_at: str
     duration_minutes: int
@@ -1500,19 +1539,21 @@ class PlannerActivityCandidate(BaseModel):
 
 
 class PlannerActivityCandidateConfirmRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: Optional[str] = None
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     start_at: Optional[str] = None
     end_at: Optional[str] = None
     note: Optional[str] = None
 
 
 class PlannerAppleEventConfirmRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     source_ref: str
     title: str
     start_at: str
     end_at: str
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     note: Optional[str] = None
 
 
@@ -1522,7 +1563,9 @@ class PlannerTimeEntry(BaseModel):
     start_at: str
     end_at: str
     title: str
+    category_id: Optional[str] = None
     category: Optional[str] = None
+    category_color: Optional[str] = None
     note: Optional[str] = None
     source: str
     source_ref: Optional[str] = None
@@ -1532,16 +1575,18 @@ class PlannerTimeEntry(BaseModel):
 
 
 class PlannerTimeEntryCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: str
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     start_at: str
     end_at: str
     note: Optional[str] = None
 
 
 class PlannerTimeEntryUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: Optional[str] = None
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     start_at: Optional[str] = None
     end_at: Optional[str] = None
     note: Optional[str] = None
@@ -1568,6 +1613,7 @@ class PlannerDailyTotal(BaseModel):
 
 
 class PlannerTimeEntrySkipRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     source: Literal["recurring", "activity"]
     source_ref: str
 
@@ -1580,7 +1626,9 @@ class PlannerTimeEntryRestoreResponse(BaseModel):
 class PlannerTimeTemplate(BaseModel):
     template_id: str
     title: str
+    category_id: Optional[str] = None
     category: Optional[str] = None
+    category_color: Optional[str] = None
     default_duration_min: int
     color: Optional[str] = None
     sort_order: int
@@ -1590,16 +1638,18 @@ class PlannerTimeTemplate(BaseModel):
 
 
 class PlannerTimeTemplateCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: str
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     default_duration_min: int = 30
     color: Optional[str] = None
     sort_order: Optional[int] = None
 
 
 class PlannerTimeTemplateUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: Optional[str] = None
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     default_duration_min: Optional[int] = None
     color: Optional[str] = None
     sort_order: Optional[int] = None
@@ -1616,7 +1666,9 @@ class PlannerTimePlan(BaseModel):
     start_at: str
     end_at: str
     title: str
+    category_id: Optional[str] = None
     category: Optional[str] = None
+    category_color: Optional[str] = None
     note: Optional[str] = None
     status: str
     record_entry_id: Optional[str] = None
@@ -1625,24 +1677,27 @@ class PlannerTimePlan(BaseModel):
 
 
 class PlannerTimePlanCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: str
     start_at: str
     end_at: str
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     note: Optional[str] = None
 
 
 class PlannerTimePlanUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: Optional[str] = None
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     start_at: Optional[str] = None
     end_at: Optional[str] = None
     note: Optional[str] = None
 
 
 class PlannerTimePlanConfirmRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     title: Optional[str] = None
-    category: Optional[str] = None
+    category_id: Optional[str] = None
     start_at: Optional[str] = None
     end_at: Optional[str] = None
     note: Optional[str] = None
@@ -1692,6 +1747,7 @@ class PlannerProposal(BaseModel):
 
 
 class PlannerTimelineResponse(BaseModel):
+    categories: list[PlannerCategory] = []
     apple_events: list[PlannerAppleEvent]
     apple_reminders: list[PlannerAppleReminder]
     apple_error: Optional[str] = None

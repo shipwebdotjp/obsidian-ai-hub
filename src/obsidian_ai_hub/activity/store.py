@@ -17,6 +17,7 @@ ACTIVITY_LOGS_COLUMNS = [
     "app_name",
     "window_title",
     "summary",
+    "category_id",
     "category",
     "keywords",
     "screenshots",
@@ -70,6 +71,7 @@ def add_activity(
     window_title: Optional[str] = None,
     summary: Optional[str] = None,
     category: Optional[str] = None,
+    category_id: Optional[str] = None,
     keywords: Optional[List[str]] = None,
     screenshots: Optional[List[str]] = None,
     source_path: Optional[str] = None,
@@ -90,35 +92,54 @@ def add_activity(
     if occurred_at is None:
         occurred_at = now.isoformat()
 
-    record = {
-        "schema_version": 1,
-        "activity_id": activity_id,
-        "activity_date": activity_date,
-        "occurred_at": occurred_at,
-        "app_name": app_name,
-        "window_title": window_title,
-        "summary": summary,
-        "category": category,
-        "keywords": keywords or [],
-        "screenshots": screenshots or [],
-        "source_path": source_path,
-        "source_line": source_line,
-        "project_id": project_id,
-    }
-
-    db_row = serialize_activity(record)
-
-    columns = ", ".join(ACTIVITY_LOGS_COLUMNS)
-    placeholders = ", ".join("?" for _ in ACTIVITY_LOGS_COLUMNS)
-    sql = f"INSERT INTO activity_logs ({columns}) VALUES ({placeholders})"
-    values = tuple(db_row.get(c) for c in ACTIVITY_LOGS_COLUMNS)
-
     close_conn = False
     if conn is None:
         conn = get_db_connection()
         close_conn = True
 
     try:
+        if category_id or category:
+            from obsidian_ai_hub.planner import categories as category_store
+
+            found = None
+            if category_id:
+                found = category_store.get_category(category_id, conn=conn)
+            if found is None and category:
+                found = category_store.find_by_stable_key_or_name(
+                    category, conn=conn
+                )
+            if found is not None:
+                category_id = found["category_id"]
+                category = found["name"]
+            else:
+                fallback = category_store.get_fallback(conn=conn)
+                if fallback is not None:
+                    category_id = fallback["category_id"]
+                    category = fallback["name"]
+
+        record = {
+            "schema_version": 1,
+            "activity_id": activity_id,
+            "activity_date": activity_date,
+            "occurred_at": occurred_at,
+            "app_name": app_name,
+            "window_title": window_title,
+            "summary": summary,
+            "category_id": category_id,
+            "category": category,
+            "keywords": keywords or [],
+            "screenshots": screenshots or [],
+            "source_path": source_path,
+            "source_line": source_line,
+            "project_id": project_id,
+        }
+
+        db_row = serialize_activity(record)
+        columns = ", ".join(ACTIVITY_LOGS_COLUMNS)
+        placeholders = ", ".join("?" for _ in ACTIVITY_LOGS_COLUMNS)
+        sql = f"INSERT INTO activity_logs ({columns}) VALUES ({placeholders})"
+        values = tuple(db_row.get(c) for c in ACTIVITY_LOGS_COLUMNS)
+
         if close_conn:
             with conn:
                 conn.execute(sql, values)

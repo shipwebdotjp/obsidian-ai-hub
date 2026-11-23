@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_STATUSES = frozenset({"planned", "done", "skipped", "expired"})
 ALLOWED_UPDATE_FIELDS = frozenset(
-    {"title", "category", "note", "start_at", "end_at"}
+    {"title", "category_id", "note", "start_at", "end_at"}
 )
 EXPIRY_DAYS = 7
 
@@ -112,13 +112,15 @@ def create_plan(
     title: str,
     start_at: str,
     end_at: str,
-    category: Optional[str] = None,
+    category_id: Optional[str] = None,
     note: Optional[str] = None,
     now: Optional[datetime] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict:
     title_text = time_entries._normalize_title(title)
-    category_text = time_entries._normalize_category(category)
+    category_id_text, category_text = time_entries._resolve_category(
+        category_id, conn=conn
+    )
     note_text = time_entries._normalize_note(note)
     start_dt, end_dt, plan_date = _validate_plan_range(start_at, end_at, now=now)
     timestamp = time_entries.get_current_timestamp(now)
@@ -130,9 +132,10 @@ def create_plan(
             active_conn.execute(
                 """
                 INSERT INTO planner_time_plans (
-                    plan_id, plan_date, start_at, end_at, title, category, note,
-                    status, record_entry_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'planned', NULL, ?, ?)
+                    plan_id, plan_date, start_at, end_at, title, category_id,
+                    category, note, status, record_entry_id, created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planned', NULL, ?, ?)
                 """,
                 (
                     plan_id,
@@ -140,6 +143,7 @@ def create_plan(
                     start_dt.isoformat(timespec="seconds"),
                     end_dt.isoformat(timespec="seconds"),
                     title_text,
+                    category_id_text,
                     category_text,
                     note_text,
                     timestamp,
@@ -185,10 +189,10 @@ def update_plan(
                 if "title" in updates
                 else current["title"]
             )
-            category = (
-                time_entries._normalize_category(updates["category"])
-                if "category" in updates
-                else current["category"]
+            category_id_value, category = (
+                time_entries._resolve_category(updates["category_id"], conn=active_conn)
+                if "category_id" in updates
+                else (current.get("category_id"), current["category"])
             )
             note = (
                 time_entries._normalize_note(updates["note"])
@@ -204,7 +208,7 @@ def update_plan(
                 """
                 UPDATE planner_time_plans
                 SET plan_date = ?, start_at = ?, end_at = ?, title = ?,
-                    category = ?, note = ?, updated_at = ?
+                    category_id = ?, category = ?, note = ?, updated_at = ?
                 WHERE plan_id = ?
                 """,
                 (
@@ -212,6 +216,7 @@ def update_plan(
                     start_dt.isoformat(timespec="seconds"),
                     end_dt.isoformat(timespec="seconds"),
                     title,
+                    category_id_value,
                     category,
                     note,
                     time_entries.get_current_timestamp(now),
@@ -260,7 +265,11 @@ def confirm_plan(
                 raise PlannerPlanConflict("The plan is already linked to a record")
 
             title = payload.get("title", current["title"])
-            category = payload["category"] if "category" in payload else current["category"]
+            category_id = (
+                payload["category_id"]
+                if "category_id" in payload
+                else current["category_id"]
+            )
             note = payload["note"] if "note" in payload else current["note"]
             entry, overlaps = time_entries.insert_recorded_entry(
                 title=title,
@@ -269,7 +278,7 @@ def confirm_plan(
                 source="plan",
                 source_ref=plan_id,
                 required_date=current["plan_date"],
-                category=category,
+                category_id=category_id,
                 note=note,
                 enforce_not_future=True,
                 now=now_dt,

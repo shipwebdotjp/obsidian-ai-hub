@@ -3,8 +3,8 @@ from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from obsidian_ai_hub.activity import store as activity_store
-from obsidian_ai_hub.activity.categories import ACTIVITY_CATEGORIES
 from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.summary import store as summary_store
 from obsidian_ai_hub.utils import config, reader
 
@@ -587,7 +587,10 @@ def get_dashboard_stats(
             bucket["category_counts"].get(category, 0) + 1
         )
 
-    activity_categories = list(ACTIVITY_CATEGORIES)
+    activity_categories = [
+        category["name"]
+        for category in category_store.list_activity_categories()
+    ]
     for bucket in hourly_category_buckets:
         for cat in bucket["category_counts"]:
             if cat not in activity_categories:

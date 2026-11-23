@@ -9,9 +9,11 @@ import {
   combineDateAndTime,
   computeOverlapLayout,
   computeVisibleRange,
+  contrastText,
   formatDuration,
   formatMinutes,
   getJstNow,
+  hasValidCategoryColor,
   itemsForDate,
   snapMinutes,
   toGridItems,
@@ -19,22 +21,6 @@ import {
 
 const WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"];
 const AXIS_WIDTH = 56;
-
-const CATEGORY_STYLES: Record<string, string> = {
-  開発: "bg-blue-600 text-white",
-  "調査・リサーチ": "bg-cyan-600 text-white",
-  "事務・記録": "bg-slate-600 text-white",
-  コミュニケーション: "bg-emerald-600 text-white",
-  "インプット・読書": "bg-amber-600 text-white",
-  "創作・執筆": "bg-violet-600 text-white",
-  学習: "bg-indigo-600 text-white",
-  "趣味・休憩": "bg-rose-500 text-white",
-  "睡眠・昼寝": "bg-sky-700 text-white",
-  食事: "bg-orange-500 text-white",
-  入浴: "bg-cyan-500 text-white",
-  身支度: "bg-teal-500 text-white",
-  その他: "bg-gray-500 text-white",
-};
 
 function isoDate(date: Date): string {
   const year = date.getFullYear();
@@ -51,7 +37,10 @@ function blockClass(item: GridItem): string {
     if (item.source === "recurring") {
       return "bg-slate-600 text-white";
     }
-    return CATEGORY_STYLES[item.category ?? ""] ?? "bg-slate-500 text-white";
+    if (hasValidCategoryColor(item)) {
+      return "border border-black/10";
+    }
+    return "bg-slate-500 text-white";
   }
   if (item.layer === "plan") {
     return "border-2 border-dashed border-indigo-400 bg-indigo-50 text-indigo-900";
@@ -69,6 +58,29 @@ function blockClass(item: GridItem): string {
     return "border border-dashed border-slate-400 bg-slate-50 text-slate-700";
   }
   return "border border-blue-300 bg-blue-50 text-blue-900";
+}
+
+function categoryStyle(item: GridItem): {
+  backgroundColor?: string;
+  color?: string;
+  borderColor?: string;
+} {
+  // Category colours belong to timed records. Plans, candidates, proposals,
+  // and all-day chips keep their own layer styles.
+  if (
+    item.layer !== "record" ||
+    item.source === "plan" ||
+    item.source === "recurring" ||
+    !hasValidCategoryColor(item)
+  ) {
+    return {};
+  }
+  const color = item.categoryColor as string;
+  return {
+    backgroundColor: color,
+    color: contrastText(color),
+    borderColor: color,
+  };
 }
 
 function chipClass(item: GridItem): string {
@@ -289,6 +301,7 @@ function TimeBlock({
         height: blockHeight,
         left: `calc(${left}% + 2px)`,
         width: `calc(${width}% - 4px)`,
+        ...categoryStyle(item),
       }}
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}

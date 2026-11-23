@@ -4,6 +4,7 @@ import {
   addDays,
   combineDateAndTime,
   computeOverlapLayout,
+  contrastText,
   computeVisibleRange,
   formatDuration,
   formatMinutes,
@@ -15,6 +16,7 @@ import {
 
 function emptyTimeline(): PlannerTimelineResponse {
   return {
+    categories: [],
     apple_events: [],
     apple_reminders: [],
     apple_error: null,
@@ -57,6 +59,12 @@ describe("timeGrid", () => {
     });
   });
 
+  it("selects readable text colour for category backgrounds", () => {
+    expect(contrastText("#ffffff")).toBe("#111827");
+    expect(contrastText("#000000")).toBe("#ffffff");
+    expect(contrastText("#2563eb")).toBe("#ffffff");
+  });
+
   it("adds days without local timezone drift", () => {
     expect(addDays("2026-03-08", 1)).toBe("2026-03-09");
     expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
@@ -72,6 +80,8 @@ describe("timeGrid", () => {
         end_at: "2026-11-23T00:30:00+09:00",
         title: "夜間作業",
         category: "開発",
+        category_id: "c01",
+        category_color: "#2563eb",
         note: null,
         source: "manual",
         source_ref: null,
@@ -167,6 +177,8 @@ describe("timeGrid", () => {
       entry_date: "2026-11-22",
       title: "作業",
       category: "開発",
+      category_id: "c01",
+      category_color: "#2563eb",
       note: null,
       source: "manual" as const,
       source_ref: null,
@@ -294,6 +306,8 @@ describe("recurring grid items", () => {
         end_at: "2026-11-22T15:00:00+09:00",
         title: "礼拝",
         category: null,
+        category_id: null,
+        category_color: null,
         note: null,
         source: "recurring",
         source_ref: "worship:2026-11-22",
@@ -335,6 +349,8 @@ describe("activity candidate grid items", () => {
         date: "2026-11-22",
         title: "開発",
         category: "開発",
+        category_id: "c01",
+        category_color: "#2563eb",
         start_at: "2026-11-22T09:00:00+09:00",
         end_at: "2026-11-22T10:00:00+09:00",
         duration_minutes: 60,

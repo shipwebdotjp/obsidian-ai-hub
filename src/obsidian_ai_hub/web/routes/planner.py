@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
+from obsidian_ai_hub.planner.categories import CategoryConflict
 from obsidian_ai_hub.planner.time_entries import PlannerTimeEntryConflict
 from obsidian_ai_hub.planner.time_plans import PlannerPlanConflict
 from obsidian_ai_hub.web import schemas, service
@@ -30,6 +31,88 @@ def get_planner_timeline(
             detail=f"range must be <= {MAX_TIMELINE_RANGE_DAYS} days",
         )
     return service.get_planner_timeline(start, end)
+
+
+@router.get(
+    "/categories",
+    response_model=schemas.PlannerCategoryListResponse,
+)
+def list_planner_categories(
+    include_archived: bool = Query(True),
+    _=Depends(require_bearer_token),
+):
+    return service.list_planner_categories(include_archived=include_archived)
+
+
+@router.post(
+    "/categories",
+    response_model=schemas.PlannerCategory,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_planner_category(
+    body: schemas.PlannerCategoryCreateRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.create_planner_category(body.model_dump())
+    except CategoryConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post(
+    "/categories/reorder",
+    response_model=schemas.PlannerCategoryListResponse,
+)
+def reorder_planner_categories(
+    body: schemas.PlannerCategoryReorderRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.reorder_planner_categories(body.model_dump())
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.patch(
+    "/categories/{category_id}",
+    response_model=schemas.PlannerCategory,
+)
+def update_planner_category(
+    category_id: str,
+    body: schemas.PlannerCategoryUpdateRequest,
+    _=Depends(require_bearer_token),
+):
+    try:
+        return service.update_planner_category(
+            category_id, body.model_dump(exclude_unset=True)
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except CategoryConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete(
+    "/categories/{category_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_planner_category(
+    category_id: str,
+    _=Depends(require_bearer_token),
+):
+    try:
+        service.delete_planner_category(category_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except CategoryConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

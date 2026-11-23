@@ -4,6 +4,7 @@ import type {
   PlannerActivityCandidateConfirmPayload,
   PlannerAppleEvent,
   PlannerAppleEventConfirmPayload,
+  PlannerCategory,
   PlannerDailyTotal,
   PlannerTimeEntry,
   PlannerTimeEntryCreatePayload,
@@ -13,8 +14,8 @@ import type {
   PlannerTimePlanCreatePayload,
   PlannerTimePlanUpdatePayload,
 } from "../../api/types";
-import { PLANNER_CATEGORIES } from "../../constants/activityCategories";
 import { formatYmdWithDow } from "../../utils/date";
+import { getSelectableCategories } from "./categorySelection";
 import {
   addDays,
   combineDateAndTime,
@@ -39,7 +40,7 @@ type Mode =
 
 interface FormState {
   title: string;
-  category: string;
+  categoryId: string;
   startTime: string;
   endTime: string;
   note: string;
@@ -59,7 +60,7 @@ const FORM_TITLES: Record<Mode, string> = {
 
 const EMPTY_FORM: FormState = {
   title: "",
-  category: "",
+  categoryId: "",
   startTime: "09:00",
   endTime: "09:30",
   note: "",
@@ -123,7 +124,7 @@ function formForEntry(entry: PlannerTimeEntry): FormState {
         : "09:30";
   return {
     title: entry.title,
-    category: entry.category ?? "",
+    categoryId: entry.category_id ?? "",
     startTime,
     endTime,
     note: entry.note ?? "",
@@ -136,7 +137,7 @@ function formForCandidate(candidate: PlannerActivityCandidate): FormState {
   const end = parseJstDateTime(candidate.end_at);
   return {
     title: candidate.title,
-    category: candidate.category,
+    categoryId: candidate.category_id ?? "",
     startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
     endTime: end ? minutesToTimeInput(Math.min(end.minutes, 23 * 60 + 55)) : "09:30",
     note: "",
@@ -149,7 +150,7 @@ function formForPlan(plan: PlannerTimePlan): FormState {
   const end = parseJstDateTime(plan.end_at);
   return {
     title: plan.title,
-    category: plan.category ?? "",
+    categoryId: plan.category_id ?? "",
     startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
     endTime: end ? minutesToTimeInput(Math.min(end.minutes, 23 * 60 + 55)) : "09:30",
     note: plan.note ?? "",
@@ -162,7 +163,7 @@ function formForAppleEvent(event: PlannerAppleEvent): FormState {
   const end = parseJstDateTime(event.end_time);
   return {
     title: event.title,
-    category: "",
+    categoryId: "",
     startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
     endTime: end ? minutesToTimeInput(end.minutes) : "09:30",
     note: "",
@@ -177,6 +178,7 @@ export default function DayLogPanel({
   entries,
   candidates,
   plans,
+  categories,
   total,
   busy,
   initialCreateMinutes,
@@ -205,6 +207,7 @@ export default function DayLogPanel({
   entries: PlannerTimeEntry[];
   candidates: PlannerActivityCandidate[];
   plans: PlannerTimePlan[];
+  categories: PlannerCategory[];
   total: PlannerDailyTotal | null;
   busy: boolean;
   initialCreateMinutes: number | null;
@@ -276,6 +279,11 @@ export default function DayLogPanel({
           return aInterval[0] - bInterval[0];
         }),
     [entries, date],
+  );
+
+  const selectableCategories = useMemo(
+    () => getSelectableCategories(categories, form.categoryId),
+    [categories, form.categoryId],
   );
 
   const openCreate = (minutes?: number | null) => {
@@ -549,7 +557,7 @@ export default function DayLogPanel({
     }
     return {
       title: form.title.trim(),
-      category: form.category || null,
+      category_id: form.categoryId || null,
       start_at: startIso,
       end_at: endIso,
       note: form.note.trim() || null,
@@ -599,7 +607,7 @@ export default function DayLogPanel({
     }
     return {
       title: form.title.trim(),
-      category: form.category || null,
+      category_id: form.categoryId || null,
       start_at: startIso,
       end_at: endIso,
       note: form.note.trim() || null,
@@ -631,7 +639,7 @@ export default function DayLogPanel({
       if (mode === "plan-confirm" && confirmingPlan) {
         await onConfirmPlan(confirmingPlan.plan_id, {
           title: payload.title,
-          category: payload.category,
+          category_id: payload.category_id,
           start_at: payload.start_at,
           end_at: payload.end_at,
           note: payload.note,
@@ -639,7 +647,7 @@ export default function DayLogPanel({
       } else if (mode === "confirm" && confirming) {
         await onConfirmCandidate(confirming.candidate_id, {
           title: payload.title,
-          category: payload.category,
+          category_id: payload.category_id,
           start_at: payload.start_at,
           end_at: payload.end_at,
           note: payload.note,
@@ -648,7 +656,7 @@ export default function DayLogPanel({
         await onConfirmApple(confirmingApple.source_ref, {
           source_ref: confirmingApple.source_ref,
           title: payload.title,
-          category: payload.category,
+          category_id: payload.category_id,
           start_at: payload.start_at,
           end_at: payload.end_at,
           note: payload.note,
@@ -656,7 +664,7 @@ export default function DayLogPanel({
       } else if (mode === "edit" && editing) {
         const update: PlannerTimeEntryUpdatePayload = {
           title: payload.title,
-          category: payload.category,
+          category_id: payload.category_id,
           start_at: payload.start_at,
           end_at: payload.end_at,
           note: payload.note,
@@ -1058,17 +1066,24 @@ export default function DayLogPanel({
             <label className="flex flex-col gap-0.5 text-xs text-slate-600">
               カテゴリ
               <select
-                value={form.category}
+                value={form.categoryId}
                 onChange={(event) =>
-                  setForm((prev) => ({ ...prev, category: event.target.value }))
+                  setForm((prev) => ({
+                    ...prev,
+                    categoryId: event.target.value,
+                  }))
                 }
                 className="rounded border border-slate-300 px-2 py-1 text-sm text-slate-900"
                 aria-label="カテゴリ"
               >
                 <option value="">未設定</option>
-                {PLANNER_CATEGORIES.map((category) => (
-                  <option key={category} value={category}>
-                    {category}
+                {selectableCategories.map((category) => (
+                  <option
+                    key={category.category_id}
+                    value={category.category_id}
+                  >
+                    {category.name}
+                    {category.archived ? "（非表示）" : ""}
                   </option>
                 ))}
               </select>

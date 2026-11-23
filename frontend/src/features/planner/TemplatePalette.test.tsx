@@ -2,13 +2,42 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
-import type { PlannerTimeTemplate } from "../../api/types";
+import type { PlannerCategory, PlannerTimeTemplate } from "../../api/types";
 import TemplatePalette from "./TemplatePalette";
+
+const CATEGORIES: PlannerCategory[] = [
+  {
+    category_id: "c01",
+    name: "開発",
+    color: "#2563eb",
+    description: null,
+    sort_order: 10,
+    activity_enabled: true,
+    is_fallback: false,
+    archived: false,
+    created_at: "2026-11-22T09:00:00+09:00",
+    updated_at: "2026-11-22T09:00:00+09:00",
+  },
+  {
+    category_id: "c02",
+    name: "調査・リサーチ",
+    color: "#0891b2",
+    description: null,
+    sort_order: 20,
+    activity_enabled: true,
+    is_fallback: false,
+    archived: false,
+    created_at: "2026-11-22T09:00:00+09:00",
+    updated_at: "2026-11-22T09:00:00+09:00",
+  },
+];
 
 const template: PlannerTimeTemplate = {
   template_id: "ptm_1",
   title: "開発",
+  category_id: "c01",
   category: "開発",
+  category_color: "#2563eb",
   default_duration_min: 30,
   color: "blue",
   sort_order: 0,
@@ -20,6 +49,7 @@ const template: PlannerTimeTemplate = {
 function renderPalette(overrides: Partial<ComponentProps<typeof TemplatePalette>> = {}) {
   const props = {
     templates: [template],
+    categories: CATEGORIES,
     busy: false,
     onAdd: vi.fn(),
     onCreate: vi.fn().mockResolvedValue(undefined),
@@ -51,7 +81,7 @@ describe("TemplatePalette", () => {
     await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(props.onCreate).toHaveBeenCalledTimes(1));
     expect(props.onCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "調査", category: "調査・リサーチ" }),
+      expect.objectContaining({ title: "調査", category_id: "c02" }),
     );
 
     await user.click(screen.getByLabelText("開発を編集"));
