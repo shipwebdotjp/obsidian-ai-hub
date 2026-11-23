@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import PlannerPage from "./PlannerPage";
+import { setPlannerViewMode } from "./viewMode";
 
 vi.mock("../../api/client", () => ({
   getPlannerTimeline: vi.fn(),
@@ -102,6 +103,7 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date("2026-08-20T00:00:00"));
   vi.clearAllMocks();
+  localStorage.clear();
   mockGetTimeline.mockResolvedValue(sampleTimeline as any);
 });
 
@@ -279,6 +281,45 @@ describe("PlannerPage", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("remembers the last viewed mode across mounts", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<PlannerPage />);
+
+    await waitFor(() => {
+      expect(mockGetTimeline).toHaveBeenCalledTimes(1);
+    });
+
+    await user.click(screen.getByRole("button", { name: "週" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "週" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    unmount();
+    render(<PlannerPage />);
+
+    const { weekLabel } = getDates();
+    expect(screen.getByRole("button", { name: "週" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByText(weekLabel)).toBeInTheDocument();
+  });
+
+  it("opens the last viewed week on first mount", async () => {
+    setPlannerViewMode("week");
+    render(<PlannerPage />);
+
+    const { weekLabel } = getDates();
+    expect(screen.getByRole("button", { name: "週" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByText(weekLabel)).toBeInTheDocument();
   });
 
   it("opens the detail panel for a selected AI proposal and rejects it only after confirming", async () => {

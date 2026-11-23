@@ -56,8 +56,13 @@ import {
   minutesToTimeInput,
   parseJstDateTime,
 } from "./timeGrid";
+import {
+  getPlannerViewMode,
+  setPlannerViewMode,
+  type PlannerViewMode,
+} from "./viewMode";
 
-type ViewMode = "month" | "week";
+type ViewMode = PlannerViewMode;
 
 const WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"];
 
@@ -305,8 +310,10 @@ function UnscheduledProposals({
 }
 
 export default function PlannerPage() {
-  const [view, setView] = useState<ViewMode>("month");
-  const [anchor, setAnchor] = useState(() => startOfMonth(new Date()));
+  const [view, setView] = useState<ViewMode>(getPlannerViewMode);
+  const [anchor, setAnchor] = useState(() =>
+    view === "month" ? startOfMonth(new Date()) : startOfWeek(new Date()),
+  );
   const [timeline, setTimeline] = useState<PlannerTimelineResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -384,6 +391,7 @@ export default function PlannerPage() {
     if (next === view) return;
     closePanels();
     setView(next);
+    setPlannerViewMode(next);
     setAnchor(
       next === "month" ? startOfMonth(new Date()) : startOfWeek(new Date()),
     );
@@ -1151,9 +1159,6 @@ export default function PlannerPage() {
               ).replace(/-/g, "/")}`}
         </span>
         <div className="ml-auto flex gap-2">
-          <span className="hidden items-center text-xs text-slate-500 sm:flex">
-            提案は明示的な用件のみ（0件が通常）
-          </span>
           <button
             type="button"
             onClick={() => setRefreshKey((v) => v + 1)}
