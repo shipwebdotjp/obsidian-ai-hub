@@ -469,6 +469,14 @@ def test_planner_time_entry_validation_errors(test_memory_db_path, client, monke
         client.post("/api/v1/planner/time-entries", json=future).status_code == 400
     )
 
+    near_future = {
+        "title": "直後",
+        "start_at": "2026-11-22T11:55:00+09:00",
+        "end_at": "2026-11-22T12:04:00+09:00",
+    }
+    response = client.post("/api/v1/planner/time-entries", json=near_future)
+    assert response.status_code == 201, response.json()
+
     cross_day = {
         "title": "日またぎ",
         "start_at": "2026-11-22T23:00:00+09:00",

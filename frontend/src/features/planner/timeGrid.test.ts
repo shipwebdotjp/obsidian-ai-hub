@@ -9,8 +9,10 @@ import {
   formatDuration,
   formatMinutes,
   getJstNow,
+  isRecordEndTooFarInFuture,
   parseJstDateTime,
   snapMinutes,
+  snapMinutesDown,
   toGridItems,
 } from "./timeGrid";
 
@@ -245,10 +247,32 @@ describe("timeGrid", () => {
   it("formats and snaps durations", () => {
     expect(snapMinutes(9 * 60 + 2)).toBe(9 * 60);
     expect(snapMinutes(9 * 60 + 3)).toBe(9 * 60 + 5);
+    expect(snapMinutesDown(9 * 60 + 2)).toBe(9 * 60);
+    expect(snapMinutesDown(9 * 60 + 3)).toBe(9 * 60);
+    expect(snapMinutesDown(9 * 60 + 5)).toBe(9 * 60 + 5);
     expect(formatMinutes(9 * 60 + 5)).toBe("09:05");
     expect(formatMinutes(24 * 60)).toBe("24:00");
     expect(formatDuration(90)).toBe("1h30m");
     expect(formatDuration(45)).toBe("45m");
+  });
+
+  it("allows record ends inside the five-minute future tolerance", () => {
+    const now = Date.parse("2026-11-24T12:00:00+09:00");
+    expect(isRecordEndTooFarInFuture("2026-11-24T11:59:00+09:00", now)).toBe(
+      false,
+    );
+    expect(isRecordEndTooFarInFuture("2026-11-24T12:04:59+09:00", now)).toBe(
+      false,
+    );
+    expect(isRecordEndTooFarInFuture("2026-11-24T12:05:00+09:00", now)).toBe(
+      false,
+    );
+    expect(isRecordEndTooFarInFuture("2026-11-24T12:05:01+09:00", now)).toBe(
+      true,
+    );
+    expect(isRecordEndTooFarInFuture("2026-11-25T09:00:00+09:00", now)).toBe(
+      true,
+    );
   });
 
   it("uses the JST clock for the current time", () => {

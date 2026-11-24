@@ -17,14 +17,18 @@ import type {
 import { formatYmdWithDow } from "../../utils/date";
 import { getSelectableCategories } from "./categorySelection";
 import {
+  SNAP_MINUTES,
   addDays,
   combineDateAndTime,
   formatDuration,
   formatMinutes,
+  futureToleranceMessage,
   getJstNow,
+  isRecordEndTooFarInFuture,
   minutesToTimeInput,
   parseJstDateTime,
   snapMinutes,
+  snapMinutesDown,
   timeInputToMinutes,
 } from "./timeGrid";
 
@@ -262,11 +266,19 @@ export default function DayLogPanel({
   const [formDate, setFormDate] = useState(date);
   const [error, setError] = useState<string | null>(null);
   const previousDateRef = useRef(date);
+  const lastCreateRequestKeyRef = useRef<number | null>(null);
+  const lastPlanRequestKeyRef = useRef<number | null>(null);
 
   const now = getJstNow();
   const isFutureDate = date > now.date;
+  const isPlanForm = mode === "plan" || mode === "plan-edit";
   const showNextDay =
     mode === "create" || mode === "edit" || mode === "apple-confirm";
+  const canChangeDate =
+    isPlanForm ||
+    mode === "create" ||
+    (mode === "edit" &&
+      (editing?.source === "manual" || editing?.source === "apple"));
 
   const sortedEntries = useMemo(
     () =>
@@ -292,11 +304,23 @@ export default function DayLogPanel({
       setError("未来の日付には記録を作成できません");
       return;
     }
+    const clickedStart =
+      minutes === null || minutes === undefined ? null : snapMinutes(minutes);
     let startMinutes: number;
     let endMinutes: number;
     if (date === current.date) {
-      endMinutes = current.minutes;
-      startMinutes = minutes ?? Math.max(0, endMinutes - 30);
+      // Round down so the default end never overshoots the allowed grace, and
+      // keep at least one 5-minute bucket when the current bucket was clicked.
+      // The upper bound also keeps an unexpected future click inside the grace.
+      const nowEnd = Math.max(SNAP_MINUTES, snapMinutesDown(current.minutes));
+      endMinutes =
+        clickedStart === null
+          ? nowEnd
+          : Math.min(
+              nowEnd + SNAP_MINUTES,
+              Math.max(nowEnd, clickedStart + SNAP_MINUTES),
+            );
+      startMinutes = clickedStart ?? Math.max(0, endMinutes - 30);
       if (startMinutes >= endMinutes) {
         startMinutes = Math.max(0, endMinutes - 30);
       }
@@ -399,15 +423,20 @@ export default function DayLogPanel({
 
   useEffect(() => {
     if (initialCreateMinutes === null) return;
+    if (lastCreateRequestKeyRef.current === createRequestKey) return;
+    lastCreateRequestKeyRef.current = createRequestKey;
     openCreate(initialCreateMinutes);
     // The parent increments createRequestKey for every click so the same
-    // minute can reopen the form.
+    // minute can reopen the form. A date change alone must not reopen it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date, initialCreateMinutes, createRequestKey]);
 
   useEffect(() => {
     if (initialPlanMinutes === null) return;
+    if (lastPlanRequestKeyRef.current === planRequestKey) return;
+    lastPlanRequestKeyRef.current = planRequestKey;
     openPlanCreate(initialPlanMinutes);
+    // A date change alone must not reopen a previously consumed request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date, initialPlanMinutes, planRequestKey]);
 
@@ -500,7 +529,6 @@ export default function DayLogPanel({
   }, [startIso, endIso, entries, editing]);
 
   const validateAndBuild = (): PlannerTimeEntryCreatePayload | null => {
-    const current = getJstNow();
     if (!form.title.trim()) {
       setError("タイトルを入力してください");
       return null;
@@ -548,11 +576,8 @@ export default function DayLogPanel({
       setError("記録は24時間以内にしてください");
       return null;
     }
-    if (
-      endMoment.date > current.date ||
-      (endMoment.date === current.date && endMoment.minutes > current.minutes)
-    ) {
-      setError("未来の記録は作成できません");
+    if (isRecordEndTooFarInFuture(endIso)) {
+      setError(futureToleranceMessage());
       return null;
     }
     return {
@@ -718,7 +743,10 @@ export default function DayLogPanel({
   const setNowEnd = () => {
     const current = getJstNow();
     if (formDate !== current.date || form.endNextDay) return;
-    const end = Math.min(24 * 60, snapMinutes(current.minutes));
+    const end = Math.min(
+      24 * 60,
+      Math.max(SNAP_MINUTES, snapMinutesDown(current.minutes)),
+    );
     const start = Math.max(0, end - 30);
     setForm((prev) => ({
       ...prev,
@@ -829,7 +857,7 @@ export default function DayLogPanel({
                             {plan.note}
                           </div>
                         ) : null}
-                        <div className="mt-1 flex justify-end gap-1">
+                        <div className="mt-1 flex flex-wrap justify-end gap-1">
                           {ended ? (
                             <button
                               type="button"
@@ -839,16 +867,15 @@ export default function DayLogPanel({
                             >
                               記録にする
                             </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => openPlanEdit(plan)}
-                              className="cursor-pointer rounded bg-slate-900 px-2 py-0.5 text-xs text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              編集
-                            </button>
-                          )}
+                          ) : null}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => openPlanEdit(plan)}
+                            className="cursor-pointer rounded bg-slate-900 px-2 py-0.5 text-xs text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            編集
+                          </button>
                           <button
                             type="button"
                             disabled={busy}
@@ -1045,7 +1072,7 @@ export default function DayLogPanel({
           <div className="mb-2 text-sm font-semibold text-slate-800">
             {formTitle}
           </div>
-          {formDate !== date ? (
+          {formDate !== date && !canChangeDate ? (
             <div className="mb-2 text-[10px] text-slate-500">
               開始日: {formatYmdWithDow(formDate)}
             </div>
@@ -1063,6 +1090,24 @@ export default function DayLogPanel({
                 aria-label="タイトル"
               />
             </label>
+            {canChangeDate ? (
+              <label className="flex flex-col gap-0.5 text-xs text-slate-600">
+                日付
+                <input
+                  type="date"
+                  value={formDate}
+                  max={isPlanForm ? undefined : now.date}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    if (!next) return;
+                    setFormDate(next);
+                    setError(null);
+                  }}
+                  className="rounded border border-slate-300 px-2 py-1 text-sm text-slate-900"
+                  aria-label="日付"
+                />
+              </label>
+            ) : null}
             <label className="flex flex-col gap-0.5 text-xs text-slate-600">
               カテゴリ
               <select

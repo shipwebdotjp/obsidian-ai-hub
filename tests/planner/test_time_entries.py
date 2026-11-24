@@ -196,6 +196,32 @@ def test_manual_entry_validation(monkeypatch):
         )
 
 
+def test_manual_entry_allows_five_minute_future_grace(monkeypatch):
+    _empty_rules(monkeypatch)
+    entry, _ = time_entries.create_manual_entry(
+        title="直後の記録",
+        start_at="2026-11-22T11:55:00+09:00",
+        end_at="2026-11-22T12:05:00+09:00",
+        now=NOW,
+    )
+    assert entry["end_at"] == "2026-11-22T12:05:00+09:00"
+
+    with pytest.raises(ValueError, match="Future entries"):
+        time_entries.create_manual_entry(
+            title="5分を超える記録",
+            start_at="2026-11-22T12:00:00+09:00",
+            end_at="2026-11-22T12:05:01+09:00",
+            now=NOW,
+        )
+
+    updated, _ = time_entries.update_entry(
+        entry["entry_id"],
+        {"end_at": "2026-11-22T12:04:00+09:00"},
+        now=NOW,
+    )
+    assert updated["end_at"] == "2026-11-22T12:04:00+09:00"
+
+
 def test_update_and_delete_manual_entry(monkeypatch):
     _empty_rules(monkeypatch)
     entry, _ = time_entries.create_manual_entry(

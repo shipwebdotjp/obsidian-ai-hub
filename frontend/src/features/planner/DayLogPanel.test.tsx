@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -157,6 +157,33 @@ describe("DayLogPanel", () => {
         end_at: entry.end_at,
       }),
     );
+  });
+
+  it("saves a record ending a few minutes in the future", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2099-01-01T09:00:00+09:00"));
+    try {
+      const user = userEvent.setup();
+      const { props } = renderPanel({ date: "2099-01-01" });
+      await user.click(screen.getByTestId("planner-add-entry"));
+      await user.type(screen.getByLabelText("タイトル"), "直後の記録");
+      const end = screen.getByLabelText("終了時刻");
+      await user.clear(end);
+      await user.type(end, "09:04");
+      await user.click(screen.getByTestId("planner-save-entry"));
+
+      await waitFor(() => {
+        expect(props.onCreate).toHaveBeenCalledTimes(1);
+      });
+      expect(props.onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "直後の記録",
+          end_at: "2099-01-01T09:04:00+09:00",
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("deletes a manual entry and skips a recurring entry", async () => {
@@ -472,5 +499,67 @@ describe("DayLogPanel future plans", () => {
         start_at: expect.stringContaining("2099-01-01T"),
       }),
     );
+  });
+
+  it("creates a plan on the date entered in the form", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ date: "2099-01-01" });
+    await user.click(screen.getByTestId("planner-add-plan"));
+    await user.type(screen.getByLabelText("タイトル"), "日にち変更");
+    fireEvent.change(screen.getByLabelText("日付"), {
+      target: { value: "2099-01-02" },
+    });
+    await user.click(screen.getByTestId("planner-save-entry"));
+    await waitFor(() => {
+      expect(props.onCreatePlan).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onCreatePlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        start_at: "2099-01-02T09:00:00+09:00",
+        end_at: "2099-01-02T09:30:00+09:00",
+      }),
+    );
+  });
+
+  it("moves an ended plan to another day from the edit form", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ plans: [plan] });
+    await user.click(screen.getByRole("button", { name: "編集" }));
+    fireEvent.change(screen.getByLabelText("日付"), {
+      target: { value: "2020-01-03" },
+    });
+    await user.click(screen.getByTestId("planner-save-entry"));
+    await waitFor(() => {
+      expect(props.onUpdatePlan).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onUpdatePlan).toHaveBeenCalledWith(
+      "ptp_1",
+      expect.objectContaining({
+        start_at: "2020-01-03T09:00:00+09:00",
+        end_at: "2020-01-03T10:00:00+09:00",
+      }),
+    );
+  });
+
+  it("does not reopen a consumed plan request when the date changes", async () => {
+    const user = userEvent.setup();
+    const { rerender, props } = renderPanel({
+      date: "2099-01-01",
+      initialPlanMinutes: 600,
+      planRequestKey: 1,
+    });
+    expect(screen.getByLabelText("日付")).toHaveValue("2099-01-01");
+
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+    rerender(
+      <DayLogPanel
+        {...props}
+        date="2099-01-02"
+        initialPlanMinutes={600}
+        planRequestKey={1}
+      />,
+    );
+
+    expect(screen.queryByLabelText("日付")).not.toBeInTheDocument();
   });
 });

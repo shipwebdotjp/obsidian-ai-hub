@@ -29,6 +29,9 @@ ALLOWED_UPDATE_FIELDS = frozenset(
 )
 MIN_DURATION_MINUTES = 5
 MAX_DURATION_HOURS = 24
+# Allow records to end slightly in the future so the 5-minute grid bucket
+# around "now" can be saved without waiting for the next boundary.
+FUTURE_GRACE_MINUTES = 5
 MAX_TITLE_LENGTH = 200
 MAX_NOTE_LENGTH = 2000
 MAX_LOOKBACK_DAYS = 365
@@ -171,8 +174,12 @@ def _validate_range(
             if end_dt != next_midnight:
                 raise ValueError("An entry must stay within one JST day")
 
-    if enforce_not_future and end_dt > normalize_now(now):
-        raise ValueError("Future entries are not allowed")
+    if enforce_not_future and end_dt > normalize_now(now) + timedelta(
+        minutes=FUTURE_GRACE_MINUTES
+    ):
+        raise ValueError(
+            f"Future entries are not allowed (more than {FUTURE_GRACE_MINUTES} minutes ahead)"
+        )
     return start_dt, end_dt
 
 

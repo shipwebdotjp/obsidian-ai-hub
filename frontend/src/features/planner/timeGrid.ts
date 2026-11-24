@@ -5,6 +5,7 @@ export const DEFAULT_START_MINUTES = 8 * 60;
 export const DEFAULT_END_MINUTES = 24 * 60;
 export const HOUR_HEIGHT = 64;
 export const SNAP_MINUTES = 5;
+export const FUTURE_RECORD_TOLERANCE_MINUTES = 5;
 
 export type GridLayer =
   | "context"
@@ -178,6 +179,31 @@ export function contrastText(hex: string): string {
 
 export function snapMinutes(minutes: number): number {
   return Math.round(minutes / SNAP_MINUTES) * SNAP_MINUTES;
+}
+
+/**
+ * 現在時刻の初期値用に、5分単位の手前側へ切り捨てる。
+ * 丸め上げすると未来の終了時刻になり、記録の保存が弾かれるため。
+ */
+export function snapMinutesDown(minutes: number): number {
+  return Math.floor(minutes / SNAP_MINUTES) * SNAP_MINUTES;
+}
+
+/**
+ * 記録の終了が「現在時刻 + 許容幅」を超えて未来か。
+ * 5分単位のグリッドに合わせて、現在のバケット内の終了は許容する。
+ */
+export function isRecordEndTooFarInFuture(
+  endIso: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const endMs = Date.parse(endIso);
+  if (Number.isNaN(endMs)) return false;
+  return endMs > nowMs + FUTURE_RECORD_TOLERANCE_MINUTES * 60_000;
+}
+
+export function futureToleranceMessage(): string {
+  return `記録の終了は現在時刻の${FUTURE_RECORD_TOLERANCE_MINUTES}分先までにしてください`;
 }
 
 export function minutesToTimeInput(minutes: number): string {

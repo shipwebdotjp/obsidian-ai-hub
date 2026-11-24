@@ -52,7 +52,9 @@ import { usePaneResize } from "../../hooks/usePaneResize";
 import {
   addDays as addIsoDays,
   combineDateAndTime,
+  futureToleranceMessage,
   getJstNow,
+  isRecordEndTooFarInFuture,
   minutesToTimeInput,
   parseJstDateTime,
 } from "./timeGrid";
@@ -71,6 +73,11 @@ function toISODate(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function fromISODate(value: string): Date {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day);
 }
 
 function startOfWeek(d: Date): Date {
@@ -351,6 +358,16 @@ export default function PlannerPage() {
   const rangeStart = gridDays[0];
   const rangeEnd = gridDays[gridDays.length - 1];
 
+  // Select a day and, when it falls outside the current grid, move the anchor
+  // so an edited plan stays visible after its date changes.
+  const focusDate = (ymd: string) => {
+    setSelectedDay(ymd);
+    if (ymd < toISODate(rangeStart) || ymd > toISODate(rangeEnd)) {
+      const target = fromISODate(ymd);
+      setAnchor(isMonthView ? startOfMonth(target) : startOfWeek(target));
+    }
+  };
+
   const monthRows = useMemo(() => {
     const rows: Date[][] = [];
     for (let i = 0; i < gridDays.length; i += 7) {
@@ -618,6 +635,7 @@ export default function PlannerPage() {
       } else {
         notify("記録しました");
       }
+      focusDate(response.entry.entry_date);
       setSelectedEntryId(response.entry.entry_id);
       setRefreshKey((value) => value + 1);
     } catch (e) {
@@ -688,7 +706,7 @@ export default function PlannerPage() {
     try {
       const plan = await createPlannerTimePlan(payload);
       notify("予定を追加しました");
-      setSelectedDay(plan.plan_date);
+      focusDate(plan.plan_date);
       setRefreshKey((value) => value + 1);
     } catch (e) {
       notify(errorMessage(e), "error");
@@ -704,8 +722,9 @@ export default function PlannerPage() {
   ) => {
     setBusy(true);
     try {
-      await updatePlannerTimePlan(planId, payload);
+      const plan = await updatePlannerTimePlan(planId, payload);
       notify("予定を保存しました");
+      focusDate(plan.plan_date);
       setRefreshKey((value) => value + 1);
     } catch (e) {
       notify(errorMessage(e), "error");
@@ -932,21 +951,22 @@ export default function PlannerPage() {
     endMinutes: number,
   ) => {
     if (busy) return;
-    const current = getJstNow();
-    if (
-      date > current.date ||
-      (date === current.date && endMinutes > current.minutes)
-    ) {
-      return;
-    }
     const startAt = combineDateAndTime(date, minutesToTimeInput(startMinutes));
     const endAt =
       endMinutes >= 24 * 60
         ? `${addIsoDays(date, 1)}T00:00:00+09:00`
         : combineDateAndTime(date, minutesToTimeInput(endMinutes));
     if (!startAt || !endAt) return;
+    if (isRecordEndTooFarInFuture(endAt)) {
+      notify(futureToleranceMessage(), "error");
+      return;
+    }
     try {
-      await handleUpdateEntry(entryId, { start_at: startAt, end_at: endAt });
+      await handleUpdateEntry(
+        entryId,
+        { start_at: startAt, end_at: endAt },
+        { focusDate: false },
+      );
     } catch {
       // handleUpdateEntry already surfaced the error.
     }
@@ -955,6 +975,7 @@ export default function PlannerPage() {
   const handleUpdateEntry = async (
     entryId: string,
     payload: PlannerTimeEntryUpdatePayload,
+    options: { focusDate?: boolean } = {},
   ) => {
     setBusy(true);
     try {
@@ -967,6 +988,11 @@ export default function PlannerPage() {
         );
       } else {
         notify("保存しました");
+      }
+      // Drag/resize keeps the current day selected; form edits follow the
+      // saved date so the record does not disappear from the open panel.
+      if (options.focusDate !== false) {
+        focusDate(response.entry.entry_date);
       }
       setSelectedEntryId(entryId);
       setRefreshKey((value) => value + 1);
