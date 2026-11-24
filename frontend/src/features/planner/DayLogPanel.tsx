@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import type {
   PlannerActivityCandidate,
   PlannerActivityCandidateConfirmPayload,
@@ -704,6 +710,17 @@ export default function DayLogPanel({
     }
   };
 
+  const handleFormKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter") return;
+    if (!(event.metaKey || event.ctrlKey)) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      return;
+    }
+    event.preventDefault();
+    if (busy) return;
+    void handleSave();
+  };
+
   const handleQuickDuration = (minutes: number) => {
     const start = timeInputToMinutes(form.startTime);
     if (start === null) return;
@@ -1068,7 +1085,10 @@ export default function DayLogPanel({
           </div>
         </>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div
+          className="min-h-0 flex-1 overflow-y-auto p-3"
+          onKeyDown={handleFormKeyDown}
+        >
           <div className="mb-2 text-sm font-semibold text-slate-800">
             {formTitle}
           </div>

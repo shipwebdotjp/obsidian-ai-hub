@@ -186,6 +186,31 @@ describe("DayLogPanel", () => {
     }
   });
 
+  it("saves with Cmd+Enter from the memo field and ignores plain Enter or IME", async () => {
+    const user = userEvent.setup();
+    const entry = makeEntry();
+    const { props } = renderPanel({ entries: [entry] });
+
+    await user.click(screen.getByRole("button", { name: "編集" }));
+    const title = screen.getByLabelText("タイトル");
+    await user.clear(title);
+    await user.type(title, "ショートカット");
+
+    const memo = screen.getByLabelText("メモ");
+    fireEvent.keyDown(memo, { key: "Enter" });
+    fireEvent.keyDown(memo, { key: "Enter", metaKey: true, keyCode: 229 });
+    expect(props.onUpdate).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(memo, { key: "Enter", metaKey: true });
+    await waitFor(() => {
+      expect(props.onUpdate).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onUpdate).toHaveBeenCalledWith(
+      entry.entry_id,
+      expect.objectContaining({ title: "ショートカット" }),
+    );
+  });
+
   it("deletes a manual entry and skips a recurring entry", async () => {
     const user = userEvent.setup();
     const manual = makeEntry();

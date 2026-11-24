@@ -49,6 +49,7 @@ from obsidian_ai_hub.planner.apple import (
     fetch_calendar_events,
     fetch_incomplete_reminders,
 )
+from obsidian_ai_hub.planner import time_entries as planner_time_entries
 from obsidian_ai_hub.reminders.hitl import register_reminder_approval
 from obsidian_ai_hub.utils import execution_logger
 from obsidian_ai_hub.web.services.vault import get_vault_file, write_vault_file
@@ -402,6 +403,28 @@ class MemoryProposeInput(BaseModel):
     rationale: Optional[str] = Field(
         default=None,
         description="なぜ記憶すべきかの簡潔な理由。レビュー画面の provenance に保存される。",
+    )
+
+
+class PlannerAddTimeEntryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(
+        description="記録のタイトル（1-200文字）。例: '開発'。"
+    )
+    start_at: str = Field(
+        description="開始日時（ISO 8601、JSTの+09:00付き）。例: '2026-11-24T09:00:00+09:00'。"
+    )
+    end_at: str = Field(
+        description="終了日時（ISO 8601、JSTの+09:00付き）。開始より後、5分以上24時間以内。終了は現在時刻+5分以内まで。"
+    )
+    category_id: Optional[str] = Field(
+        default=None,
+        description="プランナーのカテゴリID（例: 'c01'）。不明なら省略する。",
+    )
+    note: Optional[str] = Field(
+        default=None,
+        description="任意のメモ（最大2000文字）。",
     )
 
 
@@ -942,6 +965,54 @@ def _make_memory_propose_tool(
 
     memory_propose.name = "memory_propose"  # type: ignore[attr-defined]
     return memory_propose
+
+
+def _make_planner_add_time_entry_tool() -> BaseTool:
+    """Build the ``planner_add_time_entry`` tool.
+
+    Records are local and reversible, so this intentionally creates the record
+    directly (source='manual') instead of going through HITL. The shared
+    planner validation still enforces duration and future-time limits.
+    """
+
+    @tool("planner_add_time_entry", args_schema=PlannerAddTimeEntryInput)
+    def planner_add_time_entry(
+        title: str,
+        start_at: str,
+        end_at: str,
+        category_id: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> str:
+        """プランナーの時間ログに実績を1件追加します。
+
+        ユーザーが記録の追加を依頼したときだけ呼び出してください。5分以上24時間以内の
+        時間帯で、終了は現在時刻+5分以内に限ります。未来の予定は記録できないため、
+        そのような依頼にはこのツールを使わず、その旨をユーザーに伝えてください。
+        呼び出しごとに1件作成します。同じ時間帯に既存記録がある場合は overlaps に返る
+        ので、必要ならユーザーに確認してください。
+        """
+        try:
+            entry, overlaps = planner_time_entries.create_manual_entry(
+                title=title,
+                start_at=start_at,
+                end_at=end_at,
+                category_id=category_id,
+                note=note,
+            )
+            return json.dumps(
+                {"status": "created", "entry": entry, "overlaps": overlaps},
+                ensure_ascii=False,
+            )
+        except ValueError as exc:
+            logger.warning("planner_add_time_entry validation failed: %s", exc)
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+        except Exception as exc:
+            logger.exception("planner_add_time_entry failed")
+            return json.dumps(
+                {"error": _sanitize_unexpected_error(exc)}, ensure_ascii=False
+            )
+
+    return planner_add_time_entry
 
 
 # --- People vault-note helper ---
@@ -2765,6 +2836,12 @@ _BUILTIN_TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "name": "アクティビティ検索",
         "description": "アクティビティログを期間・キーワード・カテゴリ・プロジェクトで検索します（要約・キーワード・時刻のみ）。",
         "get_tool": lambda: activity_search,
+    },
+    "planner_add_time_entry": {
+        "tool_id": "planner_add_time_entry",
+        "name": "プランナー記録追加",
+        "description": "プランナーの時間ログに実績を1件追加します。5分以上24時間以内で、終了は現在時刻+5分以内に限ります。未来の予定は追加できません。呼び出しごとに1件作成し、重複は overlaps で返します。",
+        "get_tool": lambda: _make_planner_add_time_entry_tool(),
     },
     "periodic_note_read": {
         "tool_id": "periodic_note_read",

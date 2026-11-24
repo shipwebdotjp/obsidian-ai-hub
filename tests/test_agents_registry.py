@@ -37,6 +37,7 @@ def test_list_available_tools():
         "research_context_snapshot",
         "research_theme_history_search",
         "activity_search",
+        "planner_add_time_entry",
         "periodic_note_read",
         "agent_conversation_search",
         "coding_history_search",
@@ -118,6 +119,70 @@ def test_reminder_create_proposal():
     assert run is not None
     assert run["handler"] == "reminders.add_approved_reminder"
     assert run["status"] == "pending_user"
+
+
+def test_planner_add_time_entry_creates_record_and_reports_overlaps():
+    tools = registry.resolve_tools(["planner_add_time_entry"])
+    assert [tool.name for tool in tools] == ["planner_add_time_entry"]
+    tool = tools[0]
+
+    first = json.loads(
+        tool.invoke(
+            {
+                "title": "エージェント記録",
+                "start_at": "2020-01-01T09:00:00+09:00",
+                "end_at": "2020-01-01T10:00:00+09:00",
+                "category_id": "c01",
+                "note": "エージェントからの記録",
+            }
+        )
+    )
+    assert first["status"] == "created"
+    assert first["entry"]["title"] == "エージェント記録"
+    assert first["entry"]["source"] == "manual"
+    assert first["entry"]["category"] == "開発"
+    assert first["entry"]["note"] == "エージェントからの記録"
+    assert first["overlaps"] == []
+
+    second = json.loads(
+        tool.invoke(
+            {
+                "title": "重複記録",
+                "start_at": "2020-01-01T09:30:00+09:00",
+                "end_at": "2020-01-01T10:30:00+09:00",
+            }
+        )
+    )
+    assert [overlap["entry_id"] for overlap in second["overlaps"]] == [
+        first["entry"]["entry_id"]
+    ]
+
+
+def test_planner_add_time_entry_rejects_future_and_unknown_category():
+    tool = registry.resolve_tools(["planner_add_time_entry"])[0]
+
+    future = json.loads(
+        tool.invoke(
+            {
+                "title": "未来",
+                "start_at": "2099-01-01T09:00:00+09:00",
+                "end_at": "2099-01-01T10:00:00+09:00",
+            }
+        )
+    )
+    assert "error" in future
+
+    unknown = json.loads(
+        tool.invoke(
+            {
+                "title": "カテゴリ不正",
+                "start_at": "2020-01-01T09:00:00+09:00",
+                "end_at": "2020-01-01T10:00:00+09:00",
+                "category_id": "c99",
+            }
+        )
+    )
+    assert "error" in unknown
 
 
 def test_vault_read_file_error():
