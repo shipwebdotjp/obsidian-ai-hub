@@ -163,6 +163,12 @@ research:
       smart_token_limit: 16000
       browse_chunk_max_length: 8192
       language: japanese
+      # GPT Researcher に渡す MCP サーバーの有効・無効。
+      # retriever に mcp が含まれる場合だけ使われ、両方 false なら
+      # retriever から mcp が自動的に外れる。
+      mcp:
+        my_knowledge_search: true
+        last30days: true
       # last30days MCP サーバーのバイナリ（deep モードのみ有効）。
       # 空なら無効。バイナリは last30days-skill 側でビルドし、実行には
       # Python 3.12+ が必要。

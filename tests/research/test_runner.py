@@ -868,6 +868,12 @@ def test_build_gpt_researcher_mcp_configs_without_last30days(monkeypatch):
         runner.config, "RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN", ""
     )
     monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_KNOWLEDGE_SEARCH_ENABLED", True
+    )
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_LAST30DAYS_ENABLED", True
+    )
+    monkeypatch.setattr(
         runner.config, "RESEARCH_VECTORSEARCH_MCP_SCRIPT", "mcp_search.py"
     )
     monkeypatch.setattr(
@@ -891,6 +897,12 @@ def test_build_gpt_researcher_mcp_configs_adds_last30days(monkeypatch):
         runner.config, "RESEARCH_VECTORSEARCH_MCP_SCRIPT", "/abs/mcp_search.py"
     )
     monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_KNOWLEDGE_SEARCH_ENABLED", True
+    )
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_LAST30DAYS_ENABLED", True
+    )
+    monkeypatch.setattr(
         runner.config,
         "RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN",
         "/opt/last30days/last30days-pp-mcp",
@@ -908,6 +920,53 @@ def test_build_gpt_researcher_mcp_configs_adds_last30days(monkeypatch):
         "args": [],
         "env": {"LAST30DAYS_MCP_ALLOW_BROWSER_COOKIES": "true"},
     }
+
+
+def test_build_gpt_researcher_mcp_configs_respects_toggles(monkeypatch):
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_VECTORSEARCH_MCP_SCRIPT", "/abs/mcp_search.py"
+    )
+    monkeypatch.setattr(
+        runner.config,
+        "RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN",
+        "/opt/last30days/last30days-pp-mcp",
+    )
+
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_KNOWLEDGE_SEARCH_ENABLED", False
+    )
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_LAST30DAYS_ENABLED", True
+    )
+    assert [
+        c["name"] for c in runner._build_gpt_researcher_mcp_configs()
+    ] == ["last30days"]
+
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_KNOWLEDGE_SEARCH_ENABLED", True
+    )
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_LAST30DAYS_ENABLED", False
+    )
+    assert [
+        c["name"] for c in runner._build_gpt_researcher_mcp_configs()
+    ] == ["my_knowledge_search"]
+
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_MCP_KNOWLEDGE_SEARCH_ENABLED", False
+    )
+    assert runner._build_gpt_researcher_mcp_configs() == []
+
+
+def test_effective_retriever_drops_mcp_without_enabled_servers(monkeypatch):
+    assert runner._effective_retriever("tavily,mcp", []) == "tavily"
+    assert runner._effective_retriever("tavily,mcp", [{"name": "x"}]) == "tavily,mcp"
+
+    monkeypatch.setattr(
+        runner.config, "RESEARCH_GPT_RESEARCHER_RETRIEVER", "tavily,mcp"
+    )
+    with runner._gpt_researcher_environment(mcp_configs=[]):
+        assert os.environ["RETRIEVER"] == "tavily"
 
 
 def test_deep_route_collects_context_without_activity(monkeypatch):

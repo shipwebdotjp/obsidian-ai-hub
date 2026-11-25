@@ -123,6 +123,10 @@ research:
       fast_llm: openai:gpt-5.6-terra
       smart_llm: openai:gpt-5.6-sol
       strategic_llm: openai:gpt-5.4
+      # GPT Researcher に渡す MCP サーバーの有効・無効。
+      mcp:
+        my_knowledge_search: true
+        last30days: true
       # last30days MCP サーバーのバイナリ。空なら無効。
       last30days_mcp_bin: ""
 ```
@@ -141,6 +145,8 @@ llm:
 `retriever` に `mcp` を含めると、Web 検索に加えて `vectorsearch_dir` 配下の MCP サーバー
 （`vectorsearch_mcp_script`、既定 `mcp_jw_publication_search.py`）によるローカル知識ベース検索を
 併用します。相対パスは `vectorsearch_dir` を基準に解決されます。
+
+`mcp.my_knowledge_search` / `mcp.last30days` で、GPT Researcher に渡す MCP サーバーを個別に無効化できます（既定はどちらも `true`）。`retriever` に `mcp` が含まれる場合だけ使われ、両方を `false` にすると `retriever` から `mcp` が自動的に外れます。`last30days` は `last30days_mcp_bin` が空のときは有効にしても登録されません。
 
 `last30days_mcp_bin` に last30days の MCP サーバーバイナリ
 （`last30days-pp-mcp`）の絶対パスを指定すると、ディープリサーチの MCP ソースとして

@@ -583,10 +583,26 @@ def _gpt_researcher_llm_kwargs_json() -> Optional[str]:
         ) from exc
 
 
+def _effective_retriever(retriever: str, mcp_configs: Sequence[dict]) -> str:
+    """Drop the ``mcp`` retriever when no MCP server is enabled.
+
+    GPT Researcher would otherwise build an MCP retriever with an empty server
+    list and log an error on every research query.
+    """
+    if mcp_configs:
+        return retriever
+    parts = [part.strip() for part in retriever.split(",") if part.strip()]
+    return ",".join(part for part in parts if part.lower() != "mcp")
+
+
 @contextmanager
-def _gpt_researcher_environment():
+def _gpt_researcher_environment(mcp_configs: Optional[list[dict]] = None):
+    if mcp_configs is None:
+        mcp_configs = _build_gpt_researcher_mcp_configs()
     values = {
-        "RETRIEVER": config.RESEARCH_GPT_RESEARCHER_RETRIEVER,
+        "RETRIEVER": _effective_retriever(
+            config.RESEARCH_GPT_RESEARCHER_RETRIEVER, mcp_configs
+        ),
         "FAST_LLM": config.RESEARCH_GPT_RESEARCHER_FAST_LLM,
         "SMART_LLM": config.RESEARCH_GPT_RESEARCHER_SMART_LLM,
         "STRATEGIC_LLM": config.RESEARCH_GPT_RESEARCHER_STRATEGIC_LLM,
@@ -702,12 +718,12 @@ def _build_gpt_researcher_role(output_style: Optional[str] = None) -> str:
 async def _run_gpt_researcher(
     query: str, *, output_style: Optional[str] = None
 ) -> str:
-    last30days_mcp_enabled = bool(config.RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN)
+    mcp_configs = _build_gpt_researcher_mcp_configs()
     logger.info(
         "GPT Researcher started source=gpt-researcher query_len=%d "
-        "last30days_mcp=%s models=%s",
+        "mcp_servers=%s models=%s",
         len(query or ""),
-        "on" if last30days_mcp_enabled else "off",
+        ",".join(server["name"] for server in mcp_configs) or "off",
         _model_names_for_mode(RESEARCH_MODE_DEEP),
     )
     try:
@@ -717,13 +733,13 @@ async def _run_gpt_researcher(
             "gpt_researcher package is required for research agent"
         ) from exc
 
-    with _gpt_researcher_environment():
+    with _gpt_researcher_environment(mcp_configs=mcp_configs):
         researcher = GPTResearcher(
             query=query,
             report_type="research_report",
             agent="Research Editor",
             role=_build_gpt_researcher_role(output_style),
-            mcp_configs=_build_gpt_researcher_mcp_configs(),
+            mcp_configs=mcp_configs,
             verbose=False,
         )
         await researcher.conduct_research()
@@ -734,31 +750,33 @@ async def _run_gpt_researcher(
 def _build_gpt_researcher_mcp_configs() -> list[dict]:
     """Build the MCP server configs passed to GPT Researcher.
 
-    ``my_knowledge_search`` is always present. The optional ``last30days``
-    server is appended only when ``research.deep.gpt_researcher``
-    ``last30days_mcp_bin`` is set, so an empty value keeps prior behavior.
-    ``args`` must be a list: GPT Researcher forwards it as-is to the stdio
-    client.
+    Each server can be disabled under
+    ``research.deep.gpt_researcher.mcp`` (``my_knowledge_search`` /
+    ``last30days``). ``last30days`` is registered only when it is enabled and
+    ``last30days_mcp_bin`` is set. ``args`` must be a list: GPT Researcher
+    forwards it as-is to the stdio client.
     """
-    mcp_script = config.RESEARCH_VECTORSEARCH_MCP_SCRIPT
-    if mcp_script and not os.path.isabs(mcp_script):
-        mcp_script = os.path.join(config.RESEARCH_VECTORSEARCH_DIR, mcp_script)
+    mcp_configs: list[dict] = []
 
-    mcp_configs: list[dict] = [
-        {
-            "name": "my_knowledge_search",
-            "command": "uv",
-            "args": [
-                "--directory",
-                config.RESEARCH_VECTORSEARCH_DIR,
-                "run",
-                mcp_script,
-            ],
-        }
-    ]
+    if config.RESEARCH_GPT_RESEARCHER_MCP_KNOWLEDGE_SEARCH_ENABLED:
+        mcp_script = config.RESEARCH_VECTORSEARCH_MCP_SCRIPT
+        if mcp_script and not os.path.isabs(mcp_script):
+            mcp_script = os.path.join(config.RESEARCH_VECTORSEARCH_DIR, mcp_script)
+        mcp_configs.append(
+            {
+                "name": "my_knowledge_search",
+                "command": "uv",
+                "args": [
+                    "--directory",
+                    config.RESEARCH_VECTORSEARCH_DIR,
+                    "run",
+                    mcp_script,
+                ],
+            }
+        )
 
     last30days_bin = config.RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN
-    if last30days_bin:
+    if config.RESEARCH_GPT_RESEARCHER_MCP_LAST30DAYS_ENABLED and last30days_bin:
         mcp_configs.append(
             {
                 "name": "last30days",

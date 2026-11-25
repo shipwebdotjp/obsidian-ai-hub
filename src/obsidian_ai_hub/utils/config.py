@@ -211,6 +211,19 @@ def _env_or_config(env_name: str, *config_keys, default=None):
     return _config_value(*config_keys, default=default)
 
 
+def _bool_value(value, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 def _required_path(env_name: str, *config_keys) -> Path:
     value = _env_or_config(env_name, *config_keys)
     if value in (None, ""):
@@ -752,6 +765,18 @@ RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN = str(
     _config_value(
         "research", "deep", "gpt_researcher", "last30days_mcp_bin", default=""
     )
+)
+RESEARCH_GPT_RESEARCHER_MCP_KNOWLEDGE_SEARCH_ENABLED = _bool_value(
+    _config_value(
+        "research", "deep", "gpt_researcher", "mcp", "my_knowledge_search", default=True
+    ),
+    True,
+)
+RESEARCH_GPT_RESEARCHER_MCP_LAST30DAYS_ENABLED = _bool_value(
+    _config_value(
+        "research", "deep", "gpt_researcher", "mcp", "last30days", default=True
+    ),
+    True,
 )
 
 
@@ -1700,19 +1725,6 @@ def _positive_int(value, default: int) -> int:
     except (TypeError, ValueError):
         return default
     return parsed if parsed > 0 else default
-
-
-def _bool_value(value, default: bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    text = str(value).strip().lower()
-    if text in ("1", "true", "yes", "on"):
-        return True
-    if text in ("0", "false", "no", "off"):
-        return False
-    return default
 
 
 IMAGE_GENERATION_MAX_COUNT = _positive_int(
