@@ -5,7 +5,7 @@ title: Node リファレンス
 
 # Node リファレンス
 
-Node は `config_json` に種別ごとの設定を持ちます。エディタでは、Capability 入力・
+Node は `config_json` に種別ごとの設定を持ちます。エディタでは Capability 入力・
 Loop の入出力マッピング・Agent 入力・スキーマ定義（`inputs_schema` / `output_schema` /
 `state_schema`）をガイド付きフォームで編集できます（[エディタの使い方](editor.md) を参照）。
 
@@ -31,7 +31,7 @@ Loop の入出力マッピング・Agent 入力・スキーマ定義（`inputs_s
   エディタでは target 欄が表示され、`specialist_agent` は委譲先 Agent、`coding_cli` は対象 Project を選びます。
   値に型付き参照は使えません。
 - `inputs` は Capability の入力 schema に対応する値、または [型付き参照](data-flow.md) です。
-- `retry` は任意。`max_attempts` は非負整数です。
+- `retry` は任意。`max_attempts` は非負整数で、既定は 0 です。
 - `fail_on_output_mismatch`（既定オフ）をオンにすると、Capability が次の出力を返したとき Node を
   失敗させ、後続 Node へ渡しません（エディタの「エラー出力・schema不一致で失敗」）。
   指定できるのは structured の読み取り系（`vault_read_file`、`calendar_read`、
@@ -51,10 +51,16 @@ Loop の入出力マッピング・Agent 入力・スキーマ定義（`inputs_s
 ### ワークフロー専用 Capability
 
 `hitl_wait` はワークフロー専用の疑似 Capability で、常に有効・承認ポリシー `auto` です。
-HITL へ質問を登録し、人間が回答するまで Node を `waiting_hitl` で待機させます。
-回答後は `{"answer": "<文字列>"}` として自動的に再開します
-（[Run・承認・復旧](runs.md#hitl-待ち) を参照）。`answer` は文字列へ正規化され、
-`nodes.<node_id>.output.answer` で参照できます（strict が必要です）。
+次の入力を取ります。
+
+- `question`（必須）: HITL に登録する質問文。
+- `question_type`（任意）: 回答 UI の種別。`text` / `select` / `boolean` で、既定は `text`。
+- `choices`（任意）: `question_type` が `select` のときの選択肢（文字列の配列）。
+
+HITL へ質問を登録し、人間が回答するまで Node を `waiting_hitl` で待機させます
+（[Run・承認・復旧](runs.md#hitl-待ち) を参照）。回答後は `{"answer": "<文字列>"}` として
+自動的に再開します。`answer` は文字列へ正規化され（真偽値は `"true"` / `"false"`、`null` は
+空文字）、`nodes.<node_id>.output.answer` で参照できます（strict が必要です）。
 
 ## agent Node
 
@@ -110,17 +116,21 @@ schema に沿った JSON を型付きで後続 Node へ渡します。Agent Node
 }
 ```
 
-- `provider` — `openai` / `gemini` / `ollama` / `local` / `opencode_go` のいずれか。
-- `model` — 必須。`max_tokens` — 必須の正整数。
-- `system_prompt` — Revision に固定する文字列。動的な差し込みはできません。整形は前段の
+- `provider`: `openai` / `gemini` / `ollama` / `local` / `opencode_go` のいずれか。
+- `model`: 必須。`max_tokens`: 必須の正整数。
+- `system_prompt`: Revision に固定する文字列（UTF-8 で 16 KiB まで）。動的な差し込みはできません。整形は前段の
   [テキスト組立](nodes.md#text_template-nodeテキスト組立) Node で行います。
-- `reasoning_effort` — 任意。`openai` / `ollama` / `opencode_go` でのみ指定できます。`ollama`では`"none"`を指定するとThinking無効(`think=false`)になります。
-- `inputs` — 値または [型付き参照](data-flow.md) / 日時式のマッピングです。
-- `output_schema` — 必須。Agent Node と同じ JSON Schema サブセットです。出力は
+- `reasoning_effort`: 任意。`openai` / `ollama` / `opencode_go` でのみ指定できます。`ollama`では`"none"`を指定するとThinking無効(`think=false`)になります。
+- `inputs`: 値・[型付き参照](data-flow.md)・日時式のマッピングです。
+- `input_flow_contracts`: 任意。入力変数ごとに、narrative（自由文）を受理するかを
+  `{"<変数名>": {"accepted_value_kinds": ["structured", "narrative"]}}` で宣言します。
+  宣言しなかった変数は structured だけを受け取ります。ここで narrative を受理した Node の出力は、
+  `output_schema` に一致した時点で structured として後続 Node へ渡せます。
+- `output_schema`: 必須。Agent Node と同じ JSON Schema サブセットです。出力は
   `nodes.<node_id>.output.<field>` として参照できます。
 - `temperature` は 0.7 固定です。`retry` など未知のキーは指定できません。
 - エディタでは provider 選択、model、system prompt、max tokens、reasoning effort、inputs、
-  output schema のフォームで編集できます。
+  input flow contracts、output schema のフォームで編集できます。
 - 出力が JSON object として解釈できない、または schema に一致しない場合、Node は失敗します。
   自動再送はしません（1 Activation につき外部送信は高々 1 回）。
 - 副作用を持たず、Agent のような承認待ちにはなりません。request / response / token usage は
@@ -157,11 +167,11 @@ schema に沿った JSON を型付きで後続 Node へ渡します。Agent Node
 }
 ```
 
-- `state_schema` — 反復状態の型。必須。
-- `input_mapping` — 初回の `loop.state` 初期値。親スコープの参照を使えます。
-- `continuation_condition` — 真の間、反復を続けます。必須（未指定は検証エラー）。
-- `max_iterations` — 1〜50。上限到達時は `exit_reason=max_iterations_reached` で終了し、Run は `incomplete` になります。
-- `entry_node_id` — 子グラフの開始 Node。子グラフ内の Node を指す必要があります。
+- `state_schema`: 反復状態の型。必須。
+- `input_mapping`: 初回の `loop.state` 初期値。`state_schema` の型に一致し、親スコープの参照を使えます。
+- `continuation_condition`: 真の間、反復を続けます。必須（未指定は検証エラー）。
+- `max_iterations`: 1〜50。上限到達時は `exit_reason=max_iterations_reached` で終了し、Run は `incomplete` になります。
+- `entry_node_id`: 子グラフの開始 Node。子グラフ内の Node を指す必要があります。
 - Loop 終了時、親グラフへ `final_state` / `iterations` / `exit_reason` を出力します。
 
 ## loop_result Node
@@ -199,9 +209,11 @@ Loop 子グラフの終端です。次の `loop.state` を返します。
 
 - `inputs` は変数名 → 値・[型付き参照](data-flow.md)・日時式のマッピングです。参照には
   [パイプ](data-flow.md#パイプpipe)を付けられます。
-- `template` は Jinja2。`{% if %}` / `{% for %}` と標準フィルターが使えます。未定義変数は
-  失敗します（`StrictUndefined`）。
+- `template` は Jinja2。`{% if %}` / `{% for %}` と標準フィルターが使えます。`include` /
+  `extends` / `import` は使えません（loader なし）。未定義変数は失敗します（`StrictUndefined`）。
 - テンプレート本文は 16 KiB、描画結果は 64 KiB までです。超過は Node 失敗になります。
+- narrative を入力に含めると、出力 `text` も narrative として扱われ、条件やパスなどの用途へは
+  渡せません（[データの受け渡し](data-flow.md#narrative自由文の扱い)）。
 - 副作用が無いため、単体では承認を必要としません。
 - 外部 I/O の前処理はここで完結させ、Capability / Agent には整形済みの文字列を渡すのが
   基本です。
@@ -233,9 +245,9 @@ outgoing Edge は持てません。
 
 Loop の子グラフ内では、親と同じ型付き参照に加えて次が使えます。
 
-- `loop.state.<field>` — 現在の反復状態。
-- `loop.input.<field>` — `input_mapping` で与えた初期入力。
-- `loop.iteration` — 現在の反復番号（integer）。
+- `loop.state.<field>`: 現在の反復状態。
+- `loop.input.<field>`: `input_mapping` で与えた初期入力。
+- `loop.iteration`: 現在の反復番号（integer）。
 
 `loop.*` は Loop 子グラフの外では使えません。
 

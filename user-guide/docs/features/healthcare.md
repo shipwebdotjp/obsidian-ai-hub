@@ -8,6 +8,8 @@ title: ヘルスケア
 **ヘルスケア** 画面（`/healthcare`）では、Apple Health の生体指標の推移を概観できます。
 Quantity 型（歩数・心拍・エネルギーなど）と Category 型（睡眠・スタンド）を日次で集計します。
 
+取り込んだデータは HealthKit の全 Record type を共通の形式で保存し、指標ごとの専用スキーマには変換しません。画面向けの日次集計は別に行います。ECG はメタ情報だけを DB に保存し、波形は DB に格納しません。画面に波形を表示する機能はありません。
+
 ## データを取り込む
 
 Apple Health のデータはメインのメモリ DB とは別の SQLite に保存されます。
@@ -27,7 +29,7 @@ zip を展開する必要はありません。
 3. **インポート** を押します。取り込み中は「取り込み中です…（完了まで数分かかることがあります）」と表示されます。
 4. 完了すると新規件数・重複として除外した件数・ECG ファイル件数が表示されます。
 
-巨大な zip でブラウザからのアップロードが重い場合は、**サーバー上のパスを指定** に切り替え、Mac 上の zip パス（例: `~/Downloads/export.zip`）を入力して取り込めます。
+アップロードできる zip は 4GiB までです。取り込みは同時に1つだけ実行され、実行中に開始するとエラーになります。巨大な zip でブラウザからのアップロードが重い場合は、**サーバー上のパスを指定** に切り替え、Mac 上の zip パス（例: `~/Downloads/export.zip`）を入力して取り込めます。
 
 ### CLI から取り込む（展開済みディレクトリ）
 
@@ -38,7 +40,7 @@ zip を展開する必要はありません。
 uv run -m obsidian_ai_hub --import-apple-health
 ```
 
-オプション:
+オプションは次のとおりです。
 
 ```bash
 uv run -m obsidian_ai_hub --import-apple-health \
@@ -46,7 +48,9 @@ uv run -m obsidian_ai_hub --import-apple-health \
   --healthcare-batch-size 10000
 ```
 
-データを書き込まずに件数だけ確認する場合:
+`--healthcare-batch-size` の既定値は 5000 です。
+
+データを書き込まずに件数だけ確認する場合は、次のコマンドを実行します。
 
 ```bash
 uv run -m obsidian_ai_hub --import-apple-health --healthcare-dry-run
@@ -56,11 +60,11 @@ uv run -m obsidian_ai_hub --import-apple-health --healthcare-dry-run
 
 ## 画面で見る
 
-- **集計期間:** **7日間** / **30日間** / **90日間** / **今年** / **期間指定**（開始日・終了日）。
-- **推移** タブ — メトリクスカードと推移。粒度バッジ（日別 / 週別 / 月別）。
-- **相関** タブ — **X軸メトリック** と **Y軸メトリック** を選ぶと相関散布図（Pearson + 回帰）を表示します。
+- **集計期間:** **7日間** / **30日間** / **90日間** / **今年** / **期間指定**（開始日・終了日）。期間指定は10年（3660日）までです。
+- **推移** タブではメトリクスカードと推移を表示します。粒度バッジは日別 / 週別 / 月別です。
+- **相関** タブでは **X軸メトリック** と **Y軸メトリック** を選ぶと相関散布図（Pearson + 回帰）を表示します。常に日次で、両方の値がそろった日だけをプロットします。
 
-データが無い場合は「ヘルスケアデータがまだありません」と表示され、インポートを促されます。
+データが無い場合は「ヘルスケアデータがまだありません」と表示され、インポートを促されます。期間内だけデータが無い場合は「この期間のデータがありません」と表示されます。
 
 ## 設定
 
@@ -68,9 +72,12 @@ uv run -m obsidian_ai_hub --import-apple-health --healthcare-dry-run
 healthcare:
   sqlite_path: /Users/you/.config/obsidian-ai-hub/healthcare.sqlite3
   export_dir: /Users/you/.config/obsidian-ai-hub/healthcare/apple_health_export
+  import_staging_dir: /Users/you/.config/obsidian-ai-hub/healthcare/staging
 ```
 
-環境変数 `HEALTHCARE_SQLITE_PATH` / `HEALTHCARE_EXPORT_DIR` でも上書きできます。
+環境変数 `HEALTHCARE_SQLITE_PATH` / `HEALTHCARE_EXPORT_DIR` / `HEALTHCARE_IMPORT_STAGING_DIR` でも上書きできます。`import_staging_dir` は zip の展開に使う一時領域です。
+
+ヘルスケアのデータはメインのメモリ DB と別のファイルに保存されるため、バックアップには `healthcare.sqlite3` も含めます。
 
 ## 次に読む
 

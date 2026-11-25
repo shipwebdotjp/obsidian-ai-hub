@@ -10,7 +10,7 @@ title: エディタの使い方
 **ワークフロー** 一覧（`/workflows`）で名前と説明を入力し、**新規作成** を押すと、
 空の `draft` Revision のエディタ（`/workflows/revisions/:revisionId/edit`）へ移動します。
 
-または **テンプレートから作成** のボタンから、定義済みのグラフで開始できます
+または **テンプレートから作成** の各ボタンから、定義済みのグラフで開始できます
 （[テンプレート](templates.md) を参照）。
 
 または **AIで下書きを作成**（Workflow Designer）を使って、自然言語の要望から自動でグラフ構造を下書き生成することもできます。
@@ -18,15 +18,15 @@ title: エディタの使い方
 ## AIで下書きを作成 (Workflow Designer)
 
 ワークフロー一覧画面の **AIで下書きを作成** ボタンを押すと、専用の生成モーダルが開きます。
+`config.yml` の `llm.workflow_designer` に provider と model が設定されていない場合は、
+設定不足のエラーが表示され、生成は始まりません。
 
-1. **要望の入力** — 作成したいワークフローの処理内容（例: 「Vault 内の daily ノートを読み込んで要約し、Agent でタスクを整理する」など）を入力します。
-2. **AI による下書き生成** — AI が専用ツール（GraphBuilder）を操作し、Node/Edge グラフ、Loop、型付き参照、条件などの構造を段階的に下書き生成します。
-3. **プレビューと確認** — 生成完了後、グラフの概要・前提事項・構成ノードごとの想定副作用と承認要否・静的検証警告（静的検証 issue）がプレビュー表示されます。
-4. **下書きを作成** — 内容を確認し **下書きを作成** を押すと、Definition Package がインポートされ、`draft` Revision として保存されたエディタ画面へ移動します。
+1. **要望の入力**。作成したいワークフローの処理内容（例: 「Vault 内の daily ノートを読み込んで要約し、Agent でタスクを整理する」など）を入力します。
+2. **AI による下書き生成**。AI が専用ツール（GraphBuilder）を操作し、Node/Edge グラフ、Loop、型付き参照、条件などの構造を段階的に下書き生成します。
+3. **プレビューと確認**。生成完了後、グラフの概要・前提事項・構成ノードごとの想定副作用と承認要否・静的検証警告（静的検証 issue）がプレビュー表示されます。
+4. **下書きを作成**。内容を確認し **下書きを作成** を押すと、Definition Package がインポートされ、`draft` Revision として保存されたエディタ画面へ移動します。
 
-:::note[生成後の手動編集・補完について]
-複雑なグラフや未解決の参照を含む生成結果は、インポート後にエディタでノード設定や参照パスの手動調整が必要になる場合があります。静的検証警告が存在する場合でも、構造的に有効なグラフであれば「編集が必要な draft」として保存・編集が可能です。
-:::
+構造エラーがある生成結果は下書きを作成できません。静的検証警告だけの場合は、構造的に有効なグラフとして保存・編集できます。複雑なグラフや未解決の参照を含む場合は、インポート後にノード設定や参照パスをエディタで調整してください。
 
 :::warning[外部送信・ログ保存・処理中止に関する前提]
 - **外部送信情報**: 外部 LLM プロバイダへ送信されるのは「要件テキスト」「Capability メタデータ/スキーマ」「Agent 名/ID/許可ツール」「Project 名/ID」「Person 名/ID」「Vault 相対パス」および「ツール実行結果」です。Vault の本文・Agent システムプロンプト・Project 作業パス・人物属性は送信されません。
@@ -36,7 +36,10 @@ title: エディタの使い方
 
 ## エディタの画面構成
 
-上部ヘッダーに `workflow_id / v<version> (<status>)` が表示され、未保存の変更があると **未保存** が付きます。
+上部のヘッダーバーに Workflow 名と説明、**承認なしで実行する** が表示されます。この設定は
+以降の Run（Scheduler を含む）に適用され、既存の Run には影響しません。
+
+その下のヘッダーに `workflow_id / v<version> (<status>)` が表示され、未保存の変更があると **未保存** が付きます。
 公開済み / 旧版の Revision では読み取り専用になり、**表示のみ** と表示されます。
 
 | ボタン | 動作 |
@@ -53,19 +56,24 @@ title: エディタの使い方
 
 :::warning[実行には公開が必要です]
 Run は `published` Revision からしか作成できません。通常は Workflow 詳細の
-**公開中の Revision** で **実行** を使います。
+**公開中の Revision** で **開く** を押し、エディタで **実行** を使います。
 :::
 
-キャンバス上で Node をドラッグして位置を調整できます。
+キャンバス上で Node をドラッグして位置を調整できます。公開済み / 旧版の Revision では
+キャンバスも読み取り専用になります。
+
+Workflow 詳細（`/workflows/:workflowId`）は Revision 履歴と Run の一覧を表示します。
+公開中の Revision カードは **開く** とメニュー（テンプレート保存・内容更新・JSON / YAML ダウンロード）
+だけを持ち、定義の確認と実行はエディタで行います。
 
 ## Node を追加する
 
 右パネルの **Node 追加** で種別を選び、**追加** を押します。
 
-1. **種別** — `capability` / `agent` / `llm` / `loop` / `text_template` / `terminal` / `loop_result`。
-2. `capability` のときは **capability を選択** — 有効な Capability のみ表示され、`plan_required` のものには `(要承認)` が付きます。
-3. `agent` のときは **Agent を選択** — 既存の Agent 一覧から選びます。
-4. **親** — トップレベルに置くか、既存の Loop Node の子グラフに置くかを選びます（`loop_result` は子グラフ内でのみ有効）。
+1. **種別**。`capability` / `agent` / `llm` / `loop` / `text_template` / `terminal` / `loop_result`。
+2. `capability` のときは **capability を選択**。有効な Capability のみ表示され、`plan_required` のものには `(要承認)`、書込・外部操作を含むものには `(書込・外部)` が付きます。
+3. `agent` のときは **Agent を選択**。既存の Agent 一覧から選びます。
+4. **親**。トップレベルに置くか、既存の Loop Node の子グラフに置くかを選びます（`loop_result` は子グラフ内でのみ有効）。
 
 追加した Node は選択状態になり、右パネルで設定を編集できます。Node の **表示名（任意）** を
 入れておくと、キャンバス・Edge の source/target・参照候補でその名前が表示され、同じ種別の
@@ -90,15 +98,15 @@ Node を選択すると、右パネルに対応する設定欄が表示されま
 
 | 種別 | 設定項目 |
 | --- | --- |
-| `capability` | `capability_key`（選択）、`target`（target を持つ Capability のみ。委譲先 Agent / 対象 Project を選択）、`inputs`（Capability の入力スキーマから生成。要承認は選択肢に表示）、`retry.max_attempts` |
+| `capability` | `capability_key`（選択）、`target`（target を持つ Capability のみ。委譲先 Agent / 対象 Project を選択）、`inputs`（Capability の入力スキーマから生成。要承認は選択肢に表示）、`retry.max_attempts`、`fail_on_output_mismatch`（strict。指定できる Capability のみ） |
 | `agent` | `agent_id`（選択）、`inputs`（構造化エディタ。キーを追加し、各値は値か参照）、`output_schema`（スキーマ作成フォーム） |
-| `llm` | `provider`（選択）、`model`、`system_prompt`、`max_tokens`、`reasoning_effort`（対応 provider のみ）、`inputs`（構造化エディタ。各値は値か参照）、`output_schema`（スキーマ作成フォーム） |
+| `llm` | `provider`（選択）、`model`、`system_prompt`、`max_tokens`、`reasoning_effort`（対応 provider のみ）、`inputs`（構造化エディタ。各値は値か参照）、`input_flow_contracts`（narrative を受理する入力変数）、`output_schema`（スキーマ作成フォーム） |
 | `loop` | `state_schema`（スキーマ作成フォーム）、`input_mapping`（`state_schema` から生成。各値は値か参照）、`max_iterations`、`entry_node_id`、`continuation_condition`（条件エディタ） |
 | `loop_result` | `output_mapping`（親 Loop の `state_schema` から生成。各値は値か参照） |
 | `text_template` | `inputs`（構造化エディタ。各値は値か参照）、`template`（補完・プレビュー付きエディタ） |
 | `terminal` | `outcome`（`success` / `failure`） |
 
-- `capability` の `inputs` は、選択した Capability の入力スキーマから生成されます。`enum` は選択肢、
+- `capability` の `inputs` は選択した Capability の入力スキーマから生成されます。`enum` は選択肢、
   `boolean` はチェックボックス、`integer` / `number` は数値入力になります。既知の項目は専用ピッカーに
   なります（`relative_path` は Vault ファイルピッカー、`project_id` は Project 検索、`person_id` は
   人物ピッカー、`agent_id` は Agent 選択、日付系は date / datetime 入力）。自由形式の項目は JSON 欄になります。
@@ -109,6 +117,11 @@ Node を選択すると、右パネルに対応する設定欄が表示されま
 - `llm` の `inputs` も自由形式です。`reasoning_effort` は provider が `openai` / `ollama` /
   `opencode_go` のときだけ表示され、それ以外へ切り替えると消えます。`output_schema` は必須で、
   この schema が後続 Node の出力参照候補になります。
+- `llm` の **入力フロー契約 (input_flow_contracts)** は、narrative（自由文）をどの入力変数で
+  受理するかを変数ごとに決めます。チェックした変数は Structured と Narrative の両方を受け取り、
+  チェックしなければ Structured だけを受け取ります。受理した narrative は、LLM の出力が
+  `output_schema` に一致した時点で Structured として後続へ渡せます。チェックできるのは
+  `inputs` に追加した変数だけです。
 - `agent` の `output_schema`、`llm` の `output_schema`、`loop` の `state_schema`、右パネルの
   `inputs_schema` は **スキーマ作成フォーム** で編集します（後述）。
 
@@ -118,7 +131,7 @@ Node を選択すると、右パネルに対応する設定欄が表示されま
 
 `inputs_schema` / `output_schema` / `state_schema` は **スキーマ作成フォーム** で編集します。
 
-- **プロパティを追加** — 名前を入れて **追加**。各行で型（`string` / `integer` / `number` / `boolean` /
+- **プロパティを追加**: 名前を入れて **追加**。各行で型（`string` / `integer` / `number` / `boolean` /
   `object` / `array`）、**必須**、説明、`enum`（カンマ区切り、省略可）を設定します。
 - `object` 型は入れ子のプロパティ、`array` 型は `items` の型と（`object` のとき）そのプロパティを
   編集できます。`minItems` / `maxItems`（省略可）も編集でき、値は **実行入力** フォームの
@@ -140,20 +153,22 @@ Capability の選択肢には、書込・外部操作を含むものに **書込
 
 ## 参照ピッカー（型付き参照）
 
-`{"$ref": "..."}` の型付き参照は、**参照** ボタンからピッカーで選べます。ピッカーは
+`{"$ref": "..."}` の型付き参照は **参照** ボタンからピッカーで選べます。ピッカーは
 そのスコープで使える候補を型付きで一覧します。
 
-- `run.inputs.<field>` — `inputs_schema` の各項目（ネストも展開、配列は `[0]` の例つき）。
-- `nodes.<node_id>.output.<field>` — 先行 Node の出力。Agent と単発 LLM は `output_schema`、
+- `run.inputs.<field>`: `inputs_schema` の各項目（ネストも展開、配列は `[0]` の例つき）。
+- `nodes.<node_id>.output.<field>`: 先行 Node の出力。Agent と単発 LLM は `output_schema`、
   Loop は `final_state.*` / `iterations` / `exit_reason`、Loop Result は `state_schema` の項目。
   Capability は structured かつ strict がオンの Node の宣言済み必須フィールドのみ表示します。
   出力全体・opaque / receipt・非 strict・未宣言・必須でない経路は表示されません。
   `coding_cli` / `specialist_agent` / `research_agent`（`mixed`）は例外で、
-  `narrative.text`（自由文）と条件用の `receipt` フィールド（`status` など）だけを表示します。
+  `narrative.text`（自由文）と条件用の `receipt` フィールドだけを表示します
+  （`receipt.status` と、`coding_cli` の `receipt.report_truncated`、
+  `research_agent` の `receipt.is_published`）。
   表示される候補は入力先に応じて絞られます（本文・表示用入力には `narrative` のみ、
   条件には `receipt` の条件可フィールドのみ、ID 系は表示されません）。
   直接入力することもできますが、公開時のサーバー検証で拒否されます。
-- `loop.state.<field>` / `loop.input.<field>` / `loop.iteration` — Loop 子グラフ内のみ。
+- `loop.state.<field>` / `loop.input.<field>` / `loop.iteration`: Loop 子グラフ内のみ。
 
 Capability の設定欄には出力契約（`structured` / `receipt` / `mixed` / `opaque`）が表示されます。
 `structured` の読み取り系と `hitl_wait` を選ぶと strict が自動でオンになり、
@@ -166,8 +181,8 @@ Capability の設定欄には出力契約（`structured` / `receipt` / `mixed` /
 
 ## 検証
 
-- **ローカル検証** — 編集内容に対してクライアント側でも形状チェックが走り、問題は黄色で表示されます。
-- **サーバー検証** — **検証** ボタンで `POST .../validate` を呼び、結果を赤色で表示します。
+- **ローカル検証**: 編集内容に対してクライアント側でも形状チェックが走り、問題は黄色で表示されます。
+- **サーバー検証**: **検証** ボタンで `POST .../validate` を呼び、結果を赤色で表示します。
 - **公開** はサーバー検証に合格した場合のみ実行されます。
 - 問題の行をクリックすると、該当する Node（または Edge の source Node）を選択して
   キャンバス上にスクロールします。
@@ -195,14 +210,14 @@ Workflow 詳細（`/workflows/:workflowId`）で **新しい下書き** を押�
 - 公開済み Revision がある場合、その **Node / Edge / 入力 Schema などのグラフ内容が
   複製** され、新しい ID が割り当てられた `draft` として作成されます。キャンバスの
   配置（`ui_position`）や Loop の子グラフ構成・型付き参照も引き継がれます。
-- 公開済み Revision がない場合（作成直後の最初の下書きを除く）は、空のグラフ・
-  既定の `inputs_schema` で開始します。
+- 公開済み Revision がない場合は、空のグラフ・既定の `inputs_schema` で開始します。
 - 複製元の公開済み Revision は変更されません。下書き側を編集しても複製元には影響しません。
 
 ## Revision を削除する
 
-`draft` と旧版（`superseded`）の Revision は、エディタの **削除** ボタンか Workflow 詳細の一覧から削除できます。
-公開済み（`published`）の Revision は削除できません。
+`draft` と旧版（`superseded`）の Revision はエディタの **削除** ボタンか Workflow 詳細の一覧から削除できます。
+公開済み（`published`）の Revision は削除できません。Workflow 詳細では、旧版は **旧版を表示** を
+押すと一覧に現れます。
 
 - 削除は確認後に実行され、取り消せません。グラフ（Node / Edge）ごと削除されます。
 - 削除した Revision を参照する Run は残ります。Run はグラフをスナップショットとして保持しているため、

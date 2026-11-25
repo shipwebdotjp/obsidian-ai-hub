@@ -14,7 +14,7 @@ uv run -m obsidian_ai_hub --merge-inbox
 ```
 
 - 取り込んだ件数と失敗件数が結果として表示されます。
-- `processed == 0 and failed == 0` の場合は実行ログへの記録を抑えつつ、ジョブ状態は更新されます。
+- 取り込みも失敗も 0 件だった場合は、実行ログへの記録を抑えつつ、ジョブ状態は更新されます。
 
 ### 取り込みの挙動
 
@@ -62,13 +62,20 @@ uv run -m obsidian_ai_hub --log-activity
 
 ## Vault の同期とインデックス
 
-Vault 全体を検索インデックス（`md-hybrid-search`）へ同期します。SQLite / Chroma のデータは既定で Vault の外に保存されます。
+Vault を検索インデックス（`md-hybrid-search`）へ同期します。SQLite / Chroma のデータは既定で Vault の外に保存されます。
 
 ```bash
 uv run -m obsidian_ai_hub --sync-vault
 ```
 
-インデックスを完全に再構築します。
+Vault は `config/config.yml` の `vaults` に登録したもので、`main` が唯一の primary です。
+登録したすべての Vault が ID 順に同期されます。特定の Vault だけを対象にする場合は `--vault` を使います（繰り返し指定できます）。
+
+```bash
+uv run -m obsidian_ai_hub --sync-vault --vault main --vault blog
+```
+
+インデックスを完全に再構築します。`--vault` の扱いは `--sync-vault` と同じです。
 
 ```bash
 uv run -m obsidian_ai_hub --rebuild-vault
@@ -98,6 +105,7 @@ uv run -m obsidian_ai_hub --vault-search --query "project planning" \
 - `--k` は結果件数（既定 `10`）。
 - `--search-mode` は `similarity` / `keyword` / `hybrid`（既定）。
 - `--json` は機械可読な JSON を出力します。
+- `--vault` は検索対象の Vault を絞ります。未指定の場合は登録したすべての Vault を検索します。
 
 Web UI の **Vault 検索**（`/vault-search`）からも同じ検索を実行できます。
 

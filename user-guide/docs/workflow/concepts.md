@@ -22,7 +22,13 @@ title: 用語と状態
 | **Loop Result Node** | Loop 子グラフの終端。次の `loop.state` を返す。 |
 | **Terminal Node** | グラフの終端。`success` または `failure`。 |
 | **型付き参照** | `run.inputs.*` / `nodes.<node_id>.output.*` / `loop.state.*` の形で値を渡す仕組み。 |
+| **値パイプライン** | `$ref` に付ける `pipe` 演算子列。参照値を入力境界で加工する。 |
+| **日時式** | `$expr`（`kind: date_math`）。Run の基準時刻から相対日時を生成する。 |
 | **Effect** | Capability が成功時に成立させる、コードで宣言された事後条件。 |
+| **承認スキップ** | Workflow 単位の設定（`skip_approval`）。有効にすると、以降の Run は Agent Node や `plan_required` Capability を含んでいても承認待ちにならない。 |
+| **基準時刻** | Run ごとに一度だけ固定される日時（`run.context.reference_time`）。日時式の基準になる。 |
+| **ユーザーテンプレート** | 公開済み Revision の定義をスナップショットとして保存した、再利用用のテンプレート。元 Workflow への参照は持たない。 |
+| **Workflow Definition Package** | Workflow 定義を JSON / YAML で移送する v1 形式。定義だけを含み、Run・Event・Scheduler 設定は含まない。 |
 
 ## Revision のライフサイクル
 
@@ -37,26 +43,27 @@ title: 用語と状態
   レイアウト・Loop 構成・型付き参照）を **複製** して開始します。複製時には新しい Node / Edge ID が
   割り当てられ、複製元の公開済み Revision は不変のまま保たれます。公開済み Revision がない場合は
   空のグラフ・既定の `inputs_schema` で開始します。
-- 公開のたびに新しい `published` Revision が作られ、それ以前の `published` は `superseded` になります。
+- 公開すると、その `draft` が `published` になり、それ以前の `published` は `superseded` になります。
 - `draft` と `superseded` の Revision は削除できます（[エディタの使い方](editor.md#revision-を削除する) を参照）。
   `published` は削除できません。削除しても Run は残り、参照したグラフは Run 側のスナップショットで閲覧・再実行できます。
 - Run は作成時点の `revision_id` とグラフ・入力をスナップショットとして保持します。公開後に Capability / Agent を変更しても既存 Run には影響しません。
 
 ## グラフの構造規約
 
-- **非循環（DAG）** — 通常の Edge は循環できません。静的検証で検証されます。
-- **反復は Loop Node の中だけ** — 反復は Loop Node の非循環な子グラフで表現します。
-- **Loop のネスト不可** — Loop 子グラフの中に `loop` Node は置けません。
-- **OR 合流のみ** — 複数の source Node から同じ target Node へ Edge を張れます。Node は最初に到達した経路で一度だけ実行されます。並列実行 / AND join はありません。
-- **entry は 1 つ** — トップレベルグラフには、入辺のない entry Node がちょうど 1 つ必要で、そこから全 Node へ到達できる必要があります。
-- **Loop 子グラフ** — 1 つの `loop_result` で終わり、`entry_node_id` から全子 Node へ到達でき、全子 Node から `loop_result` へ到達できる必要があります。
+- **非循環（DAG）**: 通常の Edge は循環できません。静的検証で検証されます。
+- **反復は Loop Node の中だけ**: 反復は Loop Node の非循環な子グラフで表現します。
+- **Loop のネスト不可**: Loop 子グラフの中に `loop` Node は置けません。
+- **OR 合流のみ**: 複数の source Node から同じ target Node へ Edge を張れます。Node は最初に到達した経路で一度だけ実行されます。並列実行 / AND join はありません。
+- **entry は 1 つ**: トップレベルグラフには、入辺のない entry Node がちょうど 1 つ必要で、そこから全 Node へ到達できる必要があります。
+- **Loop 子グラフ**: 1 つの `loop_result` で終わり、`entry_node_id` から全子 Node へ到達でき、全子 Node から `loop_result` へ到達できる必要があります。
 - **Terminal Node に outgoing Edge は不可**。
 
 ## Edge
 
-- `normal` — source Node の成功時に評価されます。
-- `error` — source Node の失敗時に使われます。複数ある場合は最初の 1 本だけを使い、存在しなければ Run は `failed` になります。
-- **条件付き Edge は排他的** — source からの outgoing Edge を `order_index` 順に評価し、最初に真になった Edge の target へ進みます。すべて偽で条件なし Edge もなければ Run は `failed` になります。
+- `normal`: source Node の成功時に評価されます。
+- `error`: source Node の失敗時に使われます。複数ある場合は最初の 1 本だけを使い、存在しなければ Run は `failed` になります。
+- **条件付き Edge は排他的**: source からの outgoing Edge を `order_index` 順に評価し、最初に真になった Edge の target へ進みます。すべて偽で条件なし Edge もなければ Run は `failed` になります。
+- 条件の `from_path` が存在しない参照を指す場合は偽として扱われ、次の Edge を評価します。条件付き Edge は条件なしの Edge より小さい `order_index` にしてください。
 
 ## Run の状態
 

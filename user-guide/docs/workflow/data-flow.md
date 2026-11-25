@@ -5,7 +5,7 @@ title: データの受け渡し
 
 # データの受け渡し
 
-Node 間のデータ連携は、文字列のテンプレート展開ではなく **型付き参照** だけで行います。
+Node 間のデータ連携は文字列のテンプレート展開ではなく **型付き参照** だけで行います。
 参照は `{"$ref": "<path>"}` の形で書き、リテラル値はそのまま渡ります。
 
 ## 参照できるパス
@@ -19,7 +19,7 @@ Node 間のデータ連携は、文字列のテンプレート展開ではなく
 | `loop.input.<field>` | Loop の初期入力（`input_mapping`） | Loop 子グラフ内のみ |
 | `loop.iteration` | Loop の反復番号 | Loop 子グラフ内のみ |
 
-例:
+参照の例は次のとおりです。
 
 ```json
 {
@@ -32,9 +32,9 @@ Capability Node の出力には出力契約クラスがあり、参照できる�
 
 | クラス | 対象の例 | 参照 |
 | --- | --- | --- |
-| `structured` | `vault_read_file`、`calendar_read`、`reminders_read`、`periodic_note_read`、`research_context_snapshot`、`hitl_wait` | 宣言済みの必須フィールドのみ。参照元ではなく**参照先** Node の strict（`fail_on_output_mismatch: true`）がオンのときだけ |
-| `receipt` | 書込み・提案・ジョブ登録・画像生成など | 参照不可（schema は監査・表示用のみ） |
-| `mixed` | `coding_cli`、`specialist_agent`、`research_agent` | 観測事実の `receipt` と自由文の `narrative` を分離。`narrative.text` は本文・表示用入力（`vault_write_file` の `content` など）とテキスト組立だけに渡せる。`receipt.status`（と `research_agent` の `is_published`）は条件 Edge で使える。ID 系（`child_run_id` / `session_id` / `job_id` など）は参照不可 |
+| `structured` | `vault_read_file`、`calendar_read`、`reminders_read`、`periodic_note_read`、`research_context_snapshot`、`summary_search`、`hitl_wait` | 宣言済みの必須フィールドのみ。参照する側ではなく、出力を提供する Node（参照先）の strict（`fail_on_output_mismatch: true`）がオンのときだけ |
+| `receipt` | 書込み・提案・ジョブ登録・画像生成・Gmail 下書きなど | 参照不可（schema は監査・表示用のみ） |
+| `mixed` | `coding_cli`、`specialist_agent`、`research_agent` | 観測事実の `receipt` と自由文の `narrative` を分離。`narrative.text` は本文・表示用入力（`vault_write_file` の `content` など）とテキスト組立、narrative を明示受理した単発 LLM だけに渡せる。`receipt.status`（と `coding_cli` の `report_truncated`、`research_agent` の `is_published`）は条件 Edge で使える。ID 系（`child_run_id` / `session_id` / `job_id` など）は参照不可 |
 | `opaque` | plugin、`skills`、外部検索、未整備の読み取り系 | 参照不可（`output_schema` は `null`） |
 
 出力全体（`nodes.<node_id>.output`）への参照、未宣言フィールド・未宣言ネスト、
@@ -43,15 +43,33 @@ Agent の `context` に渡すのではなく、`nodes.<id>.output.recent_activit
 宣言済みの個別フィールドを渡します。`hitl_wait` の出力は `nodes.<id>.output.answer`
 （文字列）です。
 
+### narrative（自由文）の扱い
+
+`mixed` の `narrative.text` は自由文として扱われ、渡せる入力先が決まっています。
+
+- 渡せるのは、Capability の本文・表示用入力（`vault_write_file` の `content`、
+  `calendar_create_proposal` の `title` / `location` / `content`、`reminder_create_proposal` の
+  `title` / `content`、`gmail_create_draft` の `subject` / `body_text`）、テキスト組立の `inputs`、
+  そして narrative を明示的に受理した単発 LLM Node の変数です。
+- 条件 Edge、識別子（ID）、パス、コマンド、URL、宛先、Capability の target、Loop の状態
+  （`input_mapping` / `continuation_condition`）には渡せません。
+- narrative を入力に持つテキスト組立の出力 `text` も narrative のまま扱われ、制御やパスの用途へは
+  流せません。
+- narrative を受理した単発 LLM Node は、出力が `output_schema` に一致した時点で新しい
+  structured の値になります。Agent Node はこの解除の対象外です。
+
+`coding_cli` の `narrative.text` は UTF-8 で先頭 64 KiB まで保持され、超過すると
+`receipt.report_truncated` が真になります。
+
 Agent Node と単発 LLM Node は `output_schema` を宣言するため、そのプロパティを型付きで参照できます。
 
 ## 解決のタイミング
 
-1. **静的検証** — 参照が解決可能で、スコープ規則に合うかを確認します。
+1. **静的検証**: 参照が解決可能で、スコープ規則に合うかを確認します。
    - `nodes.<node_id>.output.*` は同一スコープの Node だけを参照できます。
    - `run.inputs.<field>` は `inputs_schema.properties` に存在する必要があります。
    - `loop.*` は Loop 子グラフ内でのみ有効です。
-2. **実行直前** — 参照を実際の値へ解決し、Pydantic / JSON Schema で完全に検証します。
+2. **実行直前**: 参照を実際の値へ解決し、Pydantic / JSON Schema で完全に検証します。
 
 参照が未解決、または schema に合わない場合、Node は実行されず失敗します。
 動的検証エラー（参照未解決・schema 不一致）は再試行されません。
@@ -59,8 +77,9 @@ Agent Node と単発 LLM Node は `output_schema` を宣言するため、その
 ## 日時式（`$expr`）
 
 「今日」「今週の月曜〜日曜」のような実行時の日付は、`{"$expr": ...}` で書きます。値の位置
-（Capability / Agent / 単発 LLM の `inputs`、Loop の `input_mapping` / `output_mapping`、Run 入力）で
-リテラルの代わりに使えます。フォームの「式」ボタンから入力できます。
+（Capability / Agent / 単発 LLM の `inputs`、テキスト組立の `inputs`、Loop の
+`input_mapping` / `output_mapping`、Run 入力）でリテラルの代わりに使えます。
+フォームの「式」ボタンから入力できます。
 
 ```json
 {
@@ -76,7 +95,8 @@ Agent Node と単発 LLM Node は `output_schema` を宣言するため、その
 }
 ```
 
-- `anchor` は `"now"`（基準時刻）または date / date-time 型の参照です。
+- `anchor` は `"now"`（基準時刻）または date / date-time 型の参照です。Run 入力の式では
+  `"now"` か `run.context.reference_time` だけを使え、Node 出力や Loop 状態は参照できません。
 - `math` は左から順に適用する演算列です。単位は `y M w d h m s`（大文字小文字を区別）。
   - `-1d` … 1 日前、`+2h` … 2 時間後
   - `/w` … 週の先頭へ切り下げ、`/M` … 月初へ切り下げ、`/d` … 0 時へ切り下げ
@@ -122,20 +142,21 @@ JSON Schema の `format` に `date` / `date-time` を指定できます。フォ
 | --- | --- | --- |
 | `upper` / `lower` | 文字列 | なし |
 | `truncate` | 文字列 | `max_len`（文字数、省略記号なし） |
-| `slice` | 文字列 / 配列 | `limit`、`offset`（任意） |
-| `replace` | 文字列 | `frm`、`to`（任意） |
+| `slice` | 文字列 / 配列 | `limit`、`offset`（任意、既定 0） |
+| `replace` | 文字列 | `frm`、`to`（任意、既定は空文字） |
 | `pluck` | object 配列 | `key`（要素に無ければ失敗） |
-| `join` | 配列 | `sep`（任意。object は JSON 化） |
+| `join` | 配列 | `sep`（任意、既定は空文字。object は JSON 化） |
 | `default` | 任意 | `value`（`null` / `""` / `[]` のとき置換） |
-| `filter` | 配列 | `key`、`op`（比較方法。既定 `eq`）、`value`、`as`（任意） |
+| `filter` | 配列 | `key`、`op`（比較方法。既定 `eq`）、`value`、`as`（`auto` / `date`、既定 `auto`） |
 | `sort` | 配列 | `key`（任意）、`order`（`asc` / `desc`、既定 `asc`） |
 | `unique` | 配列 | `key`（任意） |
 
-- 演算子は左から順に適用されます。
+- 演算子は左から順に適用されます。1 つの `pipe` に指定できる演算子は 20 個までです。
+  演算子の引数に `$ref` / `$expr` は入れられません。
 - 型が合わない・`pluck` / `sort` / `unique` のキーが無い場合は **その Node が失敗**し、
   error Edge があればそちらへ進みます。Capability / Agent は呼び出されません。
 - `$expr` にはパイプを付けられません。日時式を文章に含めるときは「テキスト組立」Node の
-  `inputs` から参照します。
+  `inputs` に置きます。
 
 ### 選別・並べ替え・重複排除（`filter` / `sort` / `unique`）
 
@@ -175,6 +196,7 @@ JSON Schema の `format` に `date` / `date-time` を指定できます。フォ
 （[Node リファレンス](nodes.md#llm-node単発-llm)）。出力は `output_schema` に沿った JSON で、
 そのプロパティを `nodes.<node_id>.output.<field>` として型付き参照できます。Agent Node と違い
 会話・ツールを持たず、出力参照候補にも `output_schema` のフィールドが表示されます。
+narrative を受け取るには、`inputs` の変数ごとに `input_flow_contracts` で受理を宣言します。
 
 ## 分岐（条件付き Edge）
 
@@ -195,6 +217,8 @@ Edge は `condition` オブジェクトを持てます。
 | `in` | 参照値が配列 `value` に含まれる | 必須（配列） |
 
 - source Node の outgoing Edge を `order_index` 順に評価し、最初に真になった 1 本だけを通ります（排他的）。
+- 参照先が存在しない `from_path` は偽として扱われ、次の Edge を評価します。条件付き Edge は
+  条件なしの Edge より小さい `order_index` にしてください。
 - どの条件も真にならず、条件なし（常に真）の Edge もない場合、Run は `failed` になります。
 - 分岐で選ばれなかった Node は `skipped` になります。
 
