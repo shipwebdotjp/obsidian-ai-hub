@@ -66,6 +66,7 @@ const mockListCapabilities = vi.mocked(listTaskAgentCapabilities);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   mockListHitlRuns.mockResolvedValue({ items: [], total: 0 });
   mockGetToken.mockReturnValue("");
   mockListMemories.mockResolvedValue({ items: [], total: 0 } as any);
@@ -340,6 +341,52 @@ describe("App", () => {
     const closeMenuBtnAgain = screen.getAllByRole("button", { name: "メニューを閉じる" })[0];
     await userEvent.click(closeMenuBtnAgain);
     expect(screen.getAllByRole("button", { name: "メニューを閉じる" })).toHaveLength(1);
+  });
+
+  it("collapses the desktop sidebar and reopens it from the left rail", async () => {
+    mockHealth.mockResolvedValue({ status: "ok", auth_required: false });
+    render(
+      <MemoryRouter>
+        <App />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("page-memories")).toBeInTheDocument();
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "サイドメニューを閉じる" })
+    );
+    expect(screen.getByRole("button", { name: "サイドメニューを開く" })).toBeInTheDocument();
+    expect(document.getElementById("primary-nav")?.className).toContain("lg:hidden");
+    expect(document.getElementById("primary-nav")?.className).toContain("-translate-x-full");
+    expect(localStorage.getItem("obsidian-ai-hub:desktop-nav-open")).toBe("false");
+
+    await userEvent.click(screen.getByRole("button", { name: "サイドメニューを開く" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "サイドメニューを開く" })
+      ).not.toBeInTheDocument();
+    });
+    expect(document.getElementById("primary-nav")?.className).not.toContain("lg:hidden");
+    expect(screen.getByRole("button", { name: "サイドメニューを閉じる" })).toHaveFocus();
+    expect(localStorage.getItem("obsidian-ai-hub:desktop-nav-open")).toBe("true");
+  });
+
+  it("starts with the desktop sidebar collapsed when the saved preference says so", async () => {
+    localStorage.setItem("obsidian-ai-hub:desktop-nav-open", "false");
+    mockHealth.mockResolvedValue({ status: "ok", auth_required: false });
+    render(
+      <MemoryRouter>
+        <App />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("page-memories")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "サイドメニューを開く" })).toBeInTheDocument();
   });
 
   it("navigates to different sidebar routes correctly", async () => {

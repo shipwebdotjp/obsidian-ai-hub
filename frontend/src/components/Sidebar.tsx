@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
+import { PanelLeftClose } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 import { listHitlRuns } from "../api/client";
 import { ROUTES } from "../constants/routes";
@@ -6,11 +7,22 @@ import { ROUTES } from "../constants/routes";
 interface SidebarProps {
   open: boolean;
   onClose: () => void;
+  desktopOpen: boolean;
+  onDesktopClose: () => void;
+  desktopCloseRef?: RefObject<HTMLButtonElement>;
   id?: string;
   unreadCount: number | null;
 }
 
-export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps) {
+export default function Sidebar({
+  open,
+  onClose,
+  desktopOpen,
+  onDesktopClose,
+  desktopCloseRef,
+  id,
+  unreadCount,
+}: SidebarProps) {
   const location = useLocation();
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const linkClass = ({ isActive }: { isActive: boolean }) =>
@@ -66,19 +78,31 @@ export default function Sidebar({ open, onClose, id, unreadCount }: SidebarProps
     <aside
       id={id}
       className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200 bg-white p-4 transition-transform duration-200 ease-in-out lg:static lg:w-56 lg:translate-x-0 ${
-        open ? "translate-x-0" : "-translate-x-full"
-      }`}
+        desktopOpen ? "" : "lg:hidden"
+      } ${open ? "translate-x-0" : "-translate-x-full"}`}
     >
       <div className="mb-4 flex shrink-0 items-center justify-between">
         <h2 className="text-base font-semibold">obsidian-ai-hub</h2>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="メニューを閉じる"
-          className="inline-flex h-8 w-8 items-center justify-center rounded text-slate-500 hover:bg-slate-200 lg:hidden"
-        >
-          ✕
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            ref={desktopCloseRef}
+            type="button"
+            onClick={onDesktopClose}
+            aria-label="サイドメニューを閉じる"
+            title="サイドメニューを閉じる"
+            className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-slate-200 lg:inline-flex"
+          >
+            <PanelLeftClose size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="メニューを閉じる"
+            className="inline-flex h-8 w-8 items-center justify-center rounded text-slate-500 hover:bg-slate-200 lg:hidden"
+          >
+            ✕
+          </button>
+        </div>
       </div>
       <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto">
         <NavLink to={ROUTES.HITL} className={linkClass} onClick={onClose}>

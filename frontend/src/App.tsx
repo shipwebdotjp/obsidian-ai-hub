@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { PanelLeftOpen } from "lucide-react";
 import { getApiErrorMessage } from "./utils/error";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import Sidebar from "./components/Sidebar";
@@ -45,14 +46,61 @@ import {
 } from "./api/client";
 import { ROUTES } from "./constants/routes";
 
+const DESKTOP_NAV_STORAGE_KEY = "obsidian-ai-hub:desktop-nav-open";
+
+function readDesktopNavOpen(): boolean {
+  try {
+    return localStorage.getItem(DESKTOP_NAV_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [needsToken, setNeedsToken] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [navOpen, setNavOpen] = useState(false);
+  const [desktopNavOpen, setDesktopNavOpen] = useState(readDesktopNavOpen);
   const [unreadCount, setUnreadCount] = useState<number | null>(null);
   const location = useLocation();
+  const reopenNavRef = useRef<HTMLButtonElement>(null);
+  const desktopCloseRef = useRef<HTMLButtonElement>(null);
+  const focusReopenRef = useRef(false);
+  const focusCloseRef = useRef(false);
   useDocumentTitle();
+
+  const closeDesktopNav = useCallback(() => {
+    focusReopenRef.current = true;
+    setDesktopNavOpen(false);
+  }, []);
+
+  const openDesktopNav = useCallback(() => {
+    focusCloseRef.current = true;
+    setDesktopNavOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!desktopNavOpen && focusReopenRef.current) {
+      focusReopenRef.current = false;
+      reopenNavRef.current?.focus();
+    }
+  }, [desktopNavOpen]);
+
+  useEffect(() => {
+    if (desktopNavOpen && focusCloseRef.current) {
+      focusCloseRef.current = false;
+      desktopCloseRef.current?.focus();
+    }
+  }, [desktopNavOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DESKTOP_NAV_STORAGE_KEY, String(desktopNavOpen));
+    } catch {
+      // Storage may be unavailable (private mode); keep the in-memory state.
+    }
+  }, [desktopNavOpen]);
 
   const refreshUnreadCount = useCallback(async () => {
     try {
@@ -190,10 +238,30 @@ export default function App() {
         <h1 className="text-sm font-semibold">obsidian-ai-hub</h1>
       </div>
 
+      {!desktopNavOpen && (
+        <div className="hidden shrink-0 border-r border-slate-200 bg-white lg:flex lg:w-10 lg:flex-col lg:items-center lg:pt-3">
+          <button
+            ref={reopenNavRef}
+            type="button"
+            onClick={openDesktopNav}
+            aria-label="サイドメニューを開く"
+            title="サイドメニューを開く"
+            aria-expanded={false}
+            aria-controls="primary-nav"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-slate-200"
+          >
+            <PanelLeftOpen size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       <Sidebar
         id="primary-nav"
         open={navOpen}
         onClose={() => setNavOpen(false)}
+        desktopOpen={desktopNavOpen}
+        onDesktopClose={closeDesktopNav}
+        desktopCloseRef={desktopCloseRef}
         unreadCount={unreadCount}
       />
 
