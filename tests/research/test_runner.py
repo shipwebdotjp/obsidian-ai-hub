@@ -236,7 +236,7 @@ def test_project_mode_requires_project_id():
 
 
 def test_auto_mode_with_project_id_uses_project_engine():
-    async def fake_gpt_researcher(query):
+    async def fake_gpt_researcher(query, **kwargs):
         return "deep final report"
 
     with (
@@ -291,7 +291,7 @@ def _stub_report_pipeline(monkeypatch, captured: dict | None = None):
     monkeypatch.setattr(runner, "build_research_prompt", lambda *a, **k: "prompt")
     monkeypatch.setattr(runner, "generate_research_title", lambda theme: "title")
 
-    async def fake_gpt_researcher(query):
+    async def fake_gpt_researcher(query, **kwargs):
         return "deep final report"
 
     monkeypatch.setattr(runner, "_run_gpt_researcher", fake_gpt_researcher)
@@ -717,7 +717,7 @@ def test_project_mode_two_stage_execution_order_and_inputs(monkeypatch):
         calls.append(("coding_cli", prompt, mode, project_id))
         return "file1.py:10 - fixed bug"
 
-    async def fake_gpt_researcher(query):
+    async def fake_gpt_researcher(query, **kwargs):
         calls.append(("gpt_researcher", query))
         return "final report from gpt researcher"
 
@@ -763,7 +763,7 @@ def test_project_mode_coding_cli_failure_stops_execution(monkeypatch):
     def boom_conduct(prompt, *, mode, output_style=None, project_id=None):
         raise CodingResearchError("coding failure")
 
-    async def fake_gpt_researcher(query):
+    async def fake_gpt_researcher(query, **kwargs):
         deep_called["value"] = True
         return "deep report"
 
@@ -782,7 +782,7 @@ def test_project_mode_deep_failure_stops_execution(monkeypatch):
     def fake_conduct(prompt, *, mode, output_style=None, project_id=None):
         return "code report"
 
-    async def boom_gpt_researcher(query):
+    async def boom_gpt_researcher(query, **kwargs):
         raise RuntimeError("deep failure")
 
     monkeypatch.setattr(runner, "conduct_research", fake_conduct)
@@ -910,6 +910,90 @@ def test_build_gpt_researcher_mcp_configs_adds_last30days(monkeypatch):
     }
 
 
+def test_deep_route_collects_context_without_activity(monkeypatch):
+    captured: dict = {}
+
+    def fake_collect(theme, explicit_context=None, *, include_activity=True):
+        captured["include_activity"] = include_activity
+        return ""
+
+    monkeypatch.setattr(runner, "collect_research_context", fake_collect)
+
+    runner.resolve_research_route("テーマ", mode="deep")
+    assert captured["include_activity"] is False
+
+    runner.resolve_research_route("テーマ", mode="internal")
+    assert captured["include_activity"] is True
+
+
+def test_collect_research_context_can_exclude_activity(monkeypatch):
+    monkeypatch.setattr(runner, "_load_activity_context", lambda: "activity-marker")
+
+    class _EmptyVaultSearch:
+        def invoke(self, _):
+            return ""
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.handler.obsidian_vault_retriever.search_obsidian_vault",
+        _EmptyVaultSearch(),
+    )
+
+    with_activity = runner.collect_research_context("テーマ", "user-note")
+    without_activity = runner.collect_research_context(
+        "テーマ", "user-note", include_activity=False
+    )
+
+    assert "user-note" in without_activity
+    assert "activity-marker" not in without_activity
+    assert "activity-marker" in with_activity
+
+
+def test_activity_context_respects_max_notes(monkeypatch):
+    entries = [
+        {
+            "activity_date": "2026-01-01",
+            "summary": f"entry-{index}",
+            "category": "",
+            "keywords": [],
+        }
+        for index in range(5)
+    ]
+    monkeypatch.setattr(
+        research_themes, "list_recent_activity_days", lambda days: entries
+    )
+    monkeypatch.setattr(runner.config, "RESEARCH_CONTEXT_MAX_NOTES", 2)
+
+    text = runner._load_activity_context()
+
+    assert "entry-0" in text
+    assert "entry-1" in text
+    assert "entry-2" not in text
+
+
+def test_activity_context_disabled_when_max_notes_is_zero(monkeypatch):
+    calls = {"count": 0}
+
+    def fake_list(days):
+        calls["count"] += 1
+        return []
+
+    monkeypatch.setattr(research_themes, "list_recent_activity_days", fake_list)
+    monkeypatch.setattr(runner.config, "RESEARCH_CONTEXT_MAX_NOTES", 0)
+
+    assert runner._load_activity_context() == ""
+    assert calls["count"] == 0
+
+
+def test_output_style_labels_map_to_instructions():
+    short = runner._resolve_output_style_text("short")
+    long = runner._resolve_output_style_text("long")
+
+    assert short
+    assert long
+    assert short != long
+    assert runner._resolve_output_style_text("custom brief") == "custom brief"
+
+
 def test_run_gpt_researcher_passes_mcp_configs(monkeypatch):
     captured: dict = {}
 
@@ -932,9 +1016,11 @@ def test_run_gpt_researcher_passes_mcp_configs(monkeypatch):
         "/opt/last30days/last30days-pp-mcp",
     )
 
-    report = asyncio.run(runner._run_gpt_researcher("query"))
+    report = asyncio.run(runner._run_gpt_researcher("query", output_style="short"))
 
     assert report == "report body"
+    assert captured["agent"] == "Research Editor"
+    assert captured["role"] == runner._build_gpt_researcher_role("short")
     assert [c["name"] for c in captured["mcp_configs"]] == [
         "my_knowledge_search",
         "last30days",
@@ -985,7 +1071,7 @@ def test_deep_empty_gpt_researcher_output_fails(monkeypatch):
     monkeypatch.setattr(runner, "build_research_prompt", lambda *a, **k: "prompt")
     monkeypatch.setattr(runner, "generate_research_title", lambda theme: "title")
 
-    async def fake_gpt_researcher(query):
+    async def fake_gpt_researcher(query, **kwargs):
         return "   "
 
     monkeypatch.setattr(runner, "_run_gpt_researcher", fake_gpt_researcher)
@@ -1010,7 +1096,7 @@ def test_deep_success_saves_vault_and_approves(monkeypatch):
     monkeypatch.setattr(runner, "build_research_prompt", lambda *a, **k: "prompt")
     monkeypatch.setattr(runner, "generate_research_title", lambda theme: "title")
 
-    async def fake_gpt_researcher(query):
+    async def fake_gpt_researcher(query, **kwargs):
         return "real report body"
 
     monkeypatch.setattr(runner, "_run_gpt_researcher", fake_gpt_researcher)

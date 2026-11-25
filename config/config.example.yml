@@ -134,6 +134,7 @@ llm:
       prompt_path: /path/to/your/config/prompts/research_web.md
     deep:
       prompt_path: /path/to/your/config/prompts/research_deep.md
+      role_prompt_path: /path/to/your/config/prompts/research_deep_role.md
     theme_generation:
       provider: openai
       model: gpt-5.4
@@ -145,6 +146,8 @@ agent_skills:
 research:
   default_output_style: long
   context:
+    # internal / web の参考文脈に含める活動ログの期間と件数。
+    # deep は活動ログをクエリに含めない（GPT Researcher が調査対象として扱うため）。
     lookback_days: 7
     max_notes: 3
   # Used only by deep mode (GPT Researcher).

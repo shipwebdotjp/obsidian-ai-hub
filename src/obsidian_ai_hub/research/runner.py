@@ -36,8 +36,16 @@ RESEARCH_MODE_ALIASES = {
     "codebase": RESEARCH_MODE_PROJECT,
 }
 
-MAX_CONTEXT_LINES = 48
 MAX_CONTEXT_CHARS = 1200
+
+# ``output_style`` is a free-form CLI/UI value. Known values map to concrete
+# length and structure instructions so "long" is not passed to the model as a
+# bare token; unknown values are forwarded unchanged for backward compatibility.
+OUTPUT_STYLE_INSTRUCTIONS = {
+    "short": "本文は1,000〜1,600字。見出しは2〜4個。表は0〜1個。",
+    "medium": "本文は2,000〜3,500字。見出しは3〜5個。表は必要なら1〜2個。",
+    "long": "本文は4,000〜8,000字。見出しは4〜8個。表は必要なら2〜3個。",
+}
 
 PROJECT_ROUTE_CONFIDENCE_THRESHOLD = 0.85
 
@@ -76,6 +84,21 @@ class ResearchRunResult:
 
 def _normalize_optional_text(text: Optional[str]) -> str:
     return text.strip() if isinstance(text, str) and text.strip() else ""
+
+
+def _resolve_output_style_text(output_style: Optional[str]) -> str:
+    """Return the prompt instruction for a configured ``output_style`` value.
+
+    Known short labels become concrete length/structure instructions. Unknown
+    free-form values are preserved as-is, and an empty value falls back to the
+    configured default style.
+    """
+    normalized = _normalize_optional_text(output_style)
+    if not normalized:
+        normalized = _normalize_optional_text(config.RESEARCH_DEFAULT_OUTPUT_STYLE)
+    if not normalized:
+        return ""
+    return OUTPUT_STYLE_INSTRUCTIONS.get(normalized.lower(), normalized)
 
 
 def _normalize_research_mode(mode: str) -> str:
@@ -359,6 +382,10 @@ def route_research_topic(
 def _load_activity_context() -> str:
     from obsidian_ai_hub.research import db
 
+    max_notes = max(0, config.RESEARCH_CONTEXT_MAX_NOTES)
+    if max_notes == 0:
+        return ""
+
     try:
         entries = db.list_recent_activity_days(
             days=config.RESEARCH_CONTEXT_LOOKBACK_DAYS
@@ -384,39 +411,35 @@ def _load_activity_context() -> str:
             lines.append(f"  keywords: {kw_trunc}")
         blocks.append("\n".join(lines))
 
-        if len(blocks) >= MAX_CONTEXT_LINES:
+        if len(blocks) >= max_notes:
             break
 
     return "\n\n".join(blocks)
 
 
-def _load_db_existing_theme_context() -> str:
-    from obsidian_ai_hub.research import db
+def collect_research_context(
+    theme: str,
+    explicit_context: Optional[str] = None,
+    *,
+    include_activity: bool = True,
+) -> str:
+    """Collect optional background for the research prompt.
 
-    try:
-        themes = db.list_themes()
-    except Exception:
-        logger.exception("Failed to load research themes from DB")
-        return ""
-
-    lines = [f"- {t['theme']}" for t in themes[:50] if t.get("theme")]
-    return "\n".join(lines) if lines else "(none)"
-
-
-def collect_research_context(theme: str, explicit_context: Optional[str] = None) -> str:
+    Deep research excludes recent activity logs: GPT Researcher treats the
+    whole query as the research topic, so activity summaries become search
+    subtopics and unverifiable claims to be qualified. Internal and web modes
+    keep the (capped) activity notes as personal background.
+    """
     sections: list[str] = []
 
     explicit_text = _normalize_optional_text(explicit_context)
     if explicit_text:
         sections.append("## ユーザーの補足\n" + explicit_text)
 
-    activity_text = _load_activity_context()
-    if activity_text:
-        sections.append("## 最近のアクティビティ\n" + activity_text)
-
-    existing_themes_text = _load_db_existing_theme_context()
-    if existing_themes_text:
-        sections.append("## 既存の調査テーマ\n" + existing_themes_text)
+    if include_activity:
+        activity_text = _load_activity_context()
+        if activity_text:
+            sections.append("## 最近のアクティビティ\n" + activity_text)
 
     try:
         from obsidian_ai_hub.handler.obsidian_vault_retriever import (
@@ -449,9 +472,7 @@ def build_research_prompt(
     why_now_section = f"\n## 調べたい背景:\n{why_now_text}\n" if why_now_text else ""
     context_section = f"\n## 参考文脈:\n{context_text}\n" if context_text else ""
 
-    output_style_text = (
-        _normalize_optional_text(output_style) or config.RESEARCH_DEFAULT_OUTPUT_STYLE
-    )
+    output_style_text = _resolve_output_style_text(output_style)
     normalized_mode = _normalize_research_mode(mode)
 
     if normalized_mode == RESEARCH_MODE_PROJECT:
@@ -659,7 +680,28 @@ def _source_for_mode(mode: str) -> str:
     }.get(mode, "internal-llm")
 
 
-async def _run_gpt_researcher(query: str) -> str:
+def _build_gpt_researcher_role(output_style: Optional[str] = None) -> str:
+    """Build the fixed role prompt for GPT Researcher report writing.
+
+    Supplying ``agent`` and ``role`` stops GPT Researcher from deriving an
+    "impartial / methodical" role prompt from the query, and gives the report a
+    stable writing contract (conclusion first, consolidated caveats, short
+    Japanese sentences). The source-citation format is left to GPT
+    Researcher's default report prompt.
+    """
+    role_path = config.RESEARCH_DEEP_ROLE_PROMPT_PATH
+    if not role_path.exists():
+        raise FileNotFoundError(f"Prompt template not found at {role_path}")
+    role = role_path.read_text(encoding="utf-8").strip()
+    style_text = _resolve_output_style_text(output_style)
+    if style_text:
+        role = f"{role}\n\n## 長さと構成\n{style_text}"
+    return role
+
+
+async def _run_gpt_researcher(
+    query: str, *, output_style: Optional[str] = None
+) -> str:
     last30days_mcp_enabled = bool(config.RESEARCH_GPT_RESEARCHER_LAST30DAYS_MCP_BIN)
     logger.info(
         "GPT Researcher started source=gpt-researcher query_len=%d "
@@ -679,6 +721,8 @@ async def _run_gpt_researcher(query: str) -> str:
         researcher = GPTResearcher(
             query=query,
             report_type="research_report",
+            agent="Research Editor",
+            role=_build_gpt_researcher_role(output_style),
             mcp_configs=_build_gpt_researcher_mcp_configs(),
             verbose=False,
         )
@@ -802,7 +846,9 @@ def conduct_research(
 
         return run_project_research_report(prompt, project_id=project_id)
 
-    report = asyncio.run(_run_gpt_researcher(prompt))
+    report = asyncio.run(
+        _run_gpt_researcher(prompt, output_style=output_style)
+    )
     return _require_non_empty_report(report, "GPT Researcher")
 
 
@@ -940,6 +986,10 @@ def resolve_research_route(
         if resolved_project_id is None:
             raise ValueError("project research mode requires a project_id")
         combined_context = ""
+    elif normalized_mode == RESEARCH_MODE_DEEP:
+        combined_context = collect_research_context(
+            theme, context, include_activity=False
+        )
     else:
         combined_context = collect_research_context(theme, context)
 
@@ -1006,7 +1056,7 @@ def _produce_research_report(
         direction_section = f"\n## 調査方向:\n{direction_text}\n" if direction_text else ""
         why_now_text = _normalize_optional_text(why_now)
         why_now_section = f"\n## 調べたい背景:\n{why_now_text}\n" if why_now_text else ""
-        output_style_text = _normalize_optional_text(output_style) or config.RESEARCH_DEFAULT_OUTPUT_STYLE
+        output_style_text = _resolve_output_style_text(output_style)
         code_research_section = f"\n\n## コード調査結果:\n{code_investigation_result.strip()}"
 
         p2 = prompt.render_prompt(
@@ -1021,7 +1071,9 @@ def _produce_research_report(
             },
         )
 
-        report_body = asyncio.run(_run_gpt_researcher(p2))
+        report_body = asyncio.run(
+            _run_gpt_researcher(p2, output_style=output_style)
+        )
         report_body = (report_body or "").strip()
         if not report_body:
             logger.warning(

@@ -1001,6 +1001,14 @@ RESEARCH_DEEP_PROMPT_PATH = _config_optional_path(
 if RESEARCH_DEEP_PROMPT_PATH is None:
     RESEARCH_DEEP_PROMPT_PATH = BASE_DIR / "config" / "prompts" / "research_deep.md"
 
+RESEARCH_DEEP_ROLE_PROMPT_PATH = _config_optional_path(
+    "llm", "research", "deep", "role_prompt_path"
+)
+if RESEARCH_DEEP_ROLE_PROMPT_PATH is None:
+    RESEARCH_DEEP_ROLE_PROMPT_PATH = (
+        BASE_DIR / "config" / "prompts" / "research_deep_role.md"
+    )
+
 RESEARCH_PROJECT_PROMPT_PATH = _config_optional_path(
     "llm", "research", "project", "prompt_path"
 )

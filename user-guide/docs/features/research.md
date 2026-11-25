@@ -10,7 +10,13 @@ title: リサーチ
 
 ## CLI で実行する
 
-テーマは必須です。`--context` で背景や理由、`--output-style` で長さ（`short` / `medium` / `long`）を指定できます。
+テーマは必須です。`--context` で背景や理由、`--output-style` で長さ（`short` / `medium` / `long`）を指定できます。既知の値は具体的な文字数・見出し数・表の数の指示に変換され、それ以外の文字列はそのままプロンプトに渡ります。
+
+| 値 | プロンプトに渡る指示 |
+| --- | --- |
+| `short` | 本文1,000〜1,600字、見出し2〜4個、表0〜1個 |
+| `medium` | 本文2,000〜3,500字、見出し3〜5個、表1〜2個 |
+| `long` | 本文4,000〜8,000字、見出し4〜8個、表2〜3個 |
 
 ```bash
 uv run -m obsidian_ai_hub --research-agent --theme "Local-first AI tools" \
@@ -37,7 +43,9 @@ uv run -m obsidian_ai_hub --research-agent --theme "Local-first AI tools" \
 - Markdown の frontmatter には `source: coding-agent+gpt-researcher` が記録されます（DB のジョブ mode は互換性維持のため `project` のままです）。
 - 第1段階（Coding CLI）または第2段階（GPT Researcher）のいずれかで失敗（例外または空出力）した場合、後続処理や Vault 保存・候補テーマ自動承認は行われず、ジョブは `failed` になります。再実行は第1段階から行われます。
 
-非 `project` モードでは、収集コンテキスト（承認コメント・活動・既存テーマ・Vault 検索結果）をモード決定後に一度だけ収集し、最終レポート生成に渡します。保存用タイトルは `theme` のみを元に生成します（`why_now`・承認コメント・収集コンテキスト・調査プロンプト本文は使いません）。レポートは `<title>_<job_id>.md` として Vault へ保存されます。
+非 `project` モードでは、収集コンテキストをモード決定後に一度だけ収集し、最終レポート生成に渡します。`internal`・`web` は承認コメントと直近の活動ログ（`research.context.max_notes` 件まで）を含めます。`deep` は活動ログを含めず、承認コメントとテーマで引いた Vault 検索結果だけを渡します。GPT Researcher はクエリ全体を調査対象として扱うため、活動ログを混ぜると無関係な作業がサブトピック化し、未検証の事実への留保が本文に増えるためです。既存テーマの一覧は研究文脈には含めません。保存用タイトルは `theme` のみを元に生成します（`why_now`・承認コメント・収集コンテキスト・調査プロンプト本文は使いません）。レポートは `<title>_<job_id>.md` として Vault へ保存されます。
+
+`deep`（および `project` の第2段階）の GPT Researcher には、クエリから役割を自動生成させず、固定の役割プロンプト（`llm.research.deep.role_prompt_path`、既定 `config/prompts/research_deep_role.md`）を使います。結論を先に述べ、留保は末尾の「限界・未確認」節にまとめ、日本語の短い文で書くための指示です。出典の形式は GPT Researcher の既定（文末のリンク付き引用と末尾の参考文献）のままです。
 
 テーマ候補に追加します（任意で方向性を指定）。
 
@@ -120,6 +128,15 @@ research:
 ```
 
 ディープリサーチ（GPT Researcher）を使うには、`TAVILY_API_KEY` などの資格情報が必要です。
+
+ディープリサーチの役割プロンプトは `llm.research.deep.role_prompt_path` で差し替えられます。未指定なら `config/prompts/research_deep_role.md` を使います。
+
+```yaml
+llm:
+  research:
+    deep:
+      role_prompt_path: /path/to/your/config/prompts/research_deep_role.md
+```
 
 `retriever` に `mcp` を含めると、Web 検索に加えて `vectorsearch_dir` 配下の MCP サーバー
 （`vectorsearch_mcp_script`、既定 `mcp_jw_publication_search.py`）によるローカル知識ベース検索を

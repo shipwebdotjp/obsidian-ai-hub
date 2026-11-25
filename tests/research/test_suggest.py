@@ -337,7 +337,7 @@ def test_suggestion_approve_auto_project_routes_and_saves(
         monkeypatch.setattr(runner, "_resolve_project_label", lambda pid: "Obsidian AI Hub")
         monkeypatch.setattr(runner, "generate_research_title", lambda theme: "title")
 
-        async def fake_gpt_researcher(query):
+        async def fake_gpt_researcher(query, **kwargs):
             return "deep report body"
 
         monkeypatch.setattr(runner, "_run_gpt_researcher", fake_gpt_researcher)
