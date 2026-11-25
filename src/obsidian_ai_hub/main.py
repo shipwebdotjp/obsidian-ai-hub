@@ -68,7 +68,7 @@ def main():
     parser.add_argument(
         "--review-draft",
         action="store_true",
-        help="空の result:: を持つ週次ノートにレビュー下書きを保存しLINEへ通知",
+        help="空の result:: を持つ週次ノートにレビュー下書きを保存し、週次チェックインをHITLに登録",
     )
 
     def validate_date(value):
@@ -142,7 +142,7 @@ def main():
     parser.add_argument(
         "--add-research-theme",
         action="store_true",
-        help="リサーチ候補テーマリストにテーマを追記",
+        help="リサーチ候補テーマリストにテーマを追記して即時調査し、成功時に Vault へ保存・承認",
     )
     parser.add_argument(
         "--suggest-research-theme",
@@ -243,10 +243,10 @@ def main():
     )
     # Memory commands
     parser.add_argument(
-        "--memory-extract", action="store_true", help="週次ノートから長期記憶候補を抽出"
+        "--memory-extract", action="store_true", help="対象週のデイリーノートと人物メモ、Webチャット会話から長期記憶候補を抽出"
     )
     parser.add_argument(
-        "--memory-interview", action="store_true", help="週次記録からインタビュー質問を生成しHITLへ登録"
+        "--memory-interview", action="store_true", help="対象週のデイリーノートからインタビュー質問を生成しHITLへ登録"
     )
     parser.add_argument(
         "--memory-interview-week",

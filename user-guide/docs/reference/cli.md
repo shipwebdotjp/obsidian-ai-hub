@@ -74,7 +74,7 @@ python -m obsidian_ai_hub <flag> [options]
 | フラグ | 引数 | 説明 |
 | --- | --- | --- |
 | `--research-agent` | — | テーマを即時リサーチして保存する。`--theme` が必須。 |
-| `--add-research-theme` | — | リサーチ候補テーマに追加する。`--theme` が必須。 |
+| `--add-research-theme` | — | リサーチ候補テーマに登録して即時調査し、成功時に Vault へ保存・承認する。`--theme` が必須。 |
 | `--suggest-research-theme` | — | Task Agent にテーマ提案を投入する。 |
 | `--theme` | 文字列 | `--research-agent` / `--add-research-theme` のテーマ。 |
 | `--direction` | 文字列 | `--add-research-theme` の調査方向（任意）。 |
@@ -90,7 +90,7 @@ python -m obsidian_ai_hub <flag> [options]
 
 | フラグ | 引数 | 説明 |
 | --- | --- | --- |
-| `--memory-extract` | — | 週次ノートと AI エージェントの Web チャット会話から長期メモリ候補を抽出する。 |
+| `--memory-extract` | — | 対象週のデイリーノート・人物メモ・Web チャット会話から長期メモリ候補を抽出する。 |
 | `--week` | `YYYY-MM-DD` | `--memory-extract` の対象週に含まれる日（省略時は直近の完了週）。 |
 | `--memory-interview` | — | インタビュー質問を生成して HITL に登録する。 |
 | `--memory-interview-week` | `YYYY-MM-DD` | `--memory-interview` の対象週に含まれる日（省略時は直近の完了週）。 |

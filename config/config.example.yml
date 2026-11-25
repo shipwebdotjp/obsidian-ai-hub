@@ -97,6 +97,12 @@ llm:
   agent:
     provider: openai
     model: gpt-4o
+  # AI によるワークフロー下書き生成（Workflow Designer）。
+  # provider と model の両方が必要です。未設定だと「AIで下書きを作成」は開始できません。
+  workflow_designer:
+    provider: openai
+    model: gpt-5.4
+    prompt_path: /path/to/your/config/prompts/workflow_designer.md
   inbox_audio_correction:
     provider: ollama
     model: gpt-oss:120b-cloud
