@@ -438,11 +438,7 @@ def _load_vault_notes(theme: str) -> list[VaultNote]:
     if not isinstance(raw, str) or not raw.strip() or '"error":' in raw:
         return []
 
-    notes = parse_vault_results(raw)
-    # Generated research reports are syntheses of other sources; using them as
-    # Vault context makes a rerun cite the previous run instead of notes.
-    prefix = f"{config.RESEARCH_DIR_NAME}/"
-    return [note for note in notes if not note.relative_path.startswith(prefix)]
+    return parse_vault_results(raw)
 
 
 def collect_research_context(

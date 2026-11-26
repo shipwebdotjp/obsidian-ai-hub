@@ -1131,6 +1131,6 @@ GPT Researcher は `query` 全体を調査対象として扱い、そこから�
 
 `deep` のクエリには `theme` / `direction` / `why_now` / 補足文だけを渡し、Vault検索結果は GPT Researcher の調査完了後に `write_report(ext_context=...)` で執筆時コンテキストにだけ追加する。Vault検索結果がクエリの大半を占めると、初回Web検索が「Vault」という語に引っ張られ（保険会社のページなど）、MCPのツール選択も長い抜粋に影響されるため。
 
-Vault検索結果はファイル単位で重複チャンクをまとめ、見出し・パス・抜粋のMarkdownに整形する。生成済みの調査レポート（`research/` 配下）は、再実行時に自分の前回出力を引用しないよう文脈から除外する。レポート内の参照は `[[ノート名]]` に変換し、macOSのNFDファイル名とLLMのNFC出力の差は、Unicode正規化して一致を判定したうえで実ファイル名（NFD）へ書き換える。Markdownリンクで出力されたVault参照もWikilinkへ変換する。
+Vault検索結果はファイル単位で重複チャンクをまとめ、見出し・パス・抜粋のMarkdownに整形する。過去の調査レポート（`research/` 配下）も蓄積された調査結果として文脈に含める。レポート内の参照は `[[ノート名]]` に変換し、macOSのNFDファイル名とLLMのNFC出力の差は、Unicode正規化して一致を判定したうえで実ファイル名（NFD）へ書き換える。Markdownリンクで出力されたVault参照もWikilinkへ変換する。
 
 `project` の第2段階はコード調査結果を根拠として扱う専用プロンプト（`config/prompts/research_project_deep.md`）に分離し、通常の `deep` から「一般的知見とリポジトリ固有の事実を区別する」指示を外す。`output_style: long` は10,000字目安（8,000〜12,000字）へ変更する。

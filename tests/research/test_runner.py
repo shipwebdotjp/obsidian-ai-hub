@@ -970,7 +970,7 @@ def test_effective_retriever_drops_mcp_without_enabled_servers(monkeypatch):
         assert os.environ["RETRIEVER"] == "tavily"
 
 
-def test_load_vault_notes_excludes_generated_reports(monkeypatch):
+def test_load_vault_notes_includes_generated_reports(monkeypatch):
     raw = json.dumps(
         [
             {
@@ -995,12 +995,12 @@ def test_load_vault_notes_excludes_generated_reports(monkeypatch):
         "obsidian_ai_hub.handler.obsidian_vault_retriever.search_obsidian_vault",
         _FakeSearch(),
     )
-    monkeypatch.setattr(runner.config, "RESEARCH_DIR_NAME", "research")
 
     notes = runner._load_vault_notes("テーマ")
 
     assert [note.relative_path for note in notes] == [
-        "copilot/copilot-conversations/note.md"
+        "research/previous.md",
+        "copilot/copilot-conversations/note.md",
     ]
 
 

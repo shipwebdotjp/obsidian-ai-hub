@@ -45,7 +45,7 @@ uv run -m obsidian_ai_hub --research-agent --theme "Local-first AI tools" \
 
 非 `project` モードでは収集コンテキストをモード決定後に一度だけ収集し、最終レポート生成に渡します。`internal`・`web` は補足文（HITL から実行した場合は承認コメント）・直近の活動ログ（`research.context.max_notes` 件まで）・Vault 検索結果を含めます。`deep` は活動ログと Vault 検索結果をクエリから外し、補足文だけを GPT Researcher の調査クエリに渡します。Vault 検索結果は GPT Researcher の調査が終わった後の執筆時コンテキストにだけ追加します。GPT Researcher はクエリ全体を調査対象として扱うため、活動ログや Vault の長い抜粋を混ぜると、無関係な作業がサブトピック化したり、初回Web検索が「Vault」という語に引っ張られたりするためです。既存テーマの一覧は研究文脈には含めません。保存用タイトルは `theme` のみを元に生成します（`why_now`・承認コメント・収集コンテキスト・調査プロンプト本文は使いません）。レポートは `<title>_<job_id>.md` として Vault へ保存されます。
 
-Vault 検索結果はファイル単位で重複を除き、見出し・パス・抜粋の Markdown に整形して渡します。生成済みの調査レポート（`research/` 配下）は、再実行時に自分の前回出力を引用しないよう除外します。レポート中の Vault 記録への参照は `[[ノート名]]` の Wikilink に変換されます。macOS のファイル名は NFD（結合文字）、LLM の出力は NFC（合成文字）になることがあり、そのままでは Obsidian のリンク解決に失敗するため、保存時に実ファイル名へ正規化します。
+Vault 検索結果はファイル単位で重複を除き、見出し・パス・抜粋の Markdown に整形して渡します。過去の調査レポート（`research/` 配下）も、蓄積された調査結果としてVault文脈に含めます。レポート中の Vault 記録への参照は `[[ノート名]]` の Wikilink に変換されます。macOS のファイル名は NFD（結合文字）、LLM の出力は NFC（合成文字）になることがあり、そのままでは Obsidian のリンク解決に失敗するため、保存時に実ファイル名へ正規化します。
 
 `deep`（および `project` の第2段階）の GPT Researcher には、クエリから役割を自動生成させず、固定の役割プロンプト（`llm.research.deep.role_prompt_path`、既定 `config/prompts/research_deep_role.md`）を使います。結論を先に述べ、留保は末尾の「限界・未確認」節にまとめ、日本語の短い文で書くための指示です。出典の形式は GPT Researcher の既定（文末のリンク付き引用と末尾の参考文献）のままです。
 
