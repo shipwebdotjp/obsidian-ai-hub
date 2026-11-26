@@ -459,7 +459,7 @@ def test_resolve_route_collects_context_after_routing(monkeypatch):
         assert "context" not in captured_router
         return runner.ResearchRouteDecision(mode=runner.RESEARCH_MODE_INTERNAL)
 
-    def fake_collect(theme, explicit_context=None):
+    def fake_collect(theme, explicit_context=None, **kwargs):
         calls.append("collect")
         assert explicit_context == "approval comment"
         return "collected-context"
@@ -468,6 +468,7 @@ def test_resolve_route_collects_context_after_routing(monkeypatch):
         captured_prompt["context"] = context
         return "final-prompt"
 
+    monkeypatch.setattr(runner, "_load_vault_notes", lambda theme: [])
     monkeypatch.setattr(runner, "route_research_topic", fake_router)
     monkeypatch.setattr(runner, "collect_research_context", fake_collect)
     monkeypatch.setattr(runner, "build_research_prompt", fake_build)
@@ -685,7 +686,7 @@ def test_execute_job_project_failure_does_not_save_vault(monkeypatch):
 def test_project_mode_skips_collect_research_context(monkeypatch):
     collect_called = {"value": False}
 
-    def fake_collect(theme, explicit_context=None):
+    def fake_collect(theme, explicit_context=None, **kwargs):
         collect_called["value"] = True
         return "collected context"
 
@@ -701,7 +702,7 @@ def test_project_mode_template_missing_placeholder_raises_error(monkeypatch, tmp
     bad_template.write_text("テーマ: ${theme}\n", encoding="utf-8")
 
     from obsidian_ai_hub.utils import config
-    monkeypatch.setattr(config, "RESEARCH_DEEP_PROMPT_PATH", bad_template)
+    monkeypatch.setattr(config, "RESEARCH_PROJECT_DEEP_PROMPT_PATH", bad_template)
     monkeypatch.setattr(runner, "conduct_research", lambda prompt, **kwargs: "code report")
     monkeypatch.setattr(runner, "generate_research_title", lambda theme: "title")
     monkeypatch.setattr(runner, "_resolve_project_label", lambda pid: "PJ")
@@ -969,20 +970,98 @@ def test_effective_retriever_drops_mcp_without_enabled_servers(monkeypatch):
         assert os.environ["RETRIEVER"] == "tavily"
 
 
+def test_load_vault_notes_excludes_generated_reports(monkeypatch):
+    raw = json.dumps(
+        [
+            {
+                "content": "report",
+                "metadata": {"relative_path": "research/previous.md", "chunk_index": 0},
+            },
+            {
+                "content": "note",
+                "metadata": {
+                    "relative_path": "copilot/copilot-conversations/note.md",
+                    "chunk_index": 0,
+                },
+            },
+        ]
+    )
+
+    class _FakeSearch:
+        def invoke(self, _):
+            return raw
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.handler.obsidian_vault_retriever.search_obsidian_vault",
+        _FakeSearch(),
+    )
+    monkeypatch.setattr(runner.config, "RESEARCH_DIR_NAME", "research")
+
+    notes = runner._load_vault_notes("テーマ")
+
+    assert [note.relative_path for note in notes] == [
+        "copilot/copilot-conversations/note.md"
+    ]
+
+
+def test_run_gpt_researcher_injects_vault_only_at_report_time(monkeypatch):
+    captured: dict = {}
+
+    class FakeGPTResearcher:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.context = [
+                {"title": "web", "url": "https://example.com", "content": "web body"}
+            ]
+
+        async def conduct_research(self):
+            return None
+
+        async def write_report(self, **kwargs):
+            captured["write_kwargs"] = kwargs
+            return "report body"
+
+    fake_module = types.ModuleType("gpt_researcher")
+    fake_module.GPTResearcher = FakeGPTResearcher
+    monkeypatch.setitem(sys.modules, "gpt_researcher", fake_module)
+
+    note = runner.VaultNote(
+        stem="note",
+        relative_path="folder/note.md",
+        excerpt="vault body",
+        link_target="note",
+    )
+
+    report = asyncio.run(
+        runner._run_gpt_researcher("clean query", vault_notes=[note])
+    )
+
+    assert report == "report body"
+    assert captured["query"] == "clean query"
+    ext_context = captured["write_kwargs"]["ext_context"]
+    assert "[[note]]" in ext_context[0]["content"]
+    assert ext_context[1]["url"] == "https://example.com"
+
+
 def test_deep_route_collects_context_without_activity(monkeypatch):
     captured: dict = {}
 
-    def fake_collect(theme, explicit_context=None, *, include_activity=True):
-        captured["include_activity"] = include_activity
+    def fake_collect(theme, explicit_context=None, **kwargs):
+        captured.update(kwargs)
         return ""
 
+    monkeypatch.setattr(runner, "_load_vault_notes", lambda theme: [])
     monkeypatch.setattr(runner, "collect_research_context", fake_collect)
 
     runner.resolve_research_route("テーマ", mode="deep")
     assert captured["include_activity"] is False
+    assert captured["include_vault"] is False
 
+    captured.clear()
     runner.resolve_research_route("テーマ", mode="internal")
-    assert captured["include_activity"] is True
+    assert "include_activity" not in captured
+    assert "include_vault" not in captured
+    assert captured["vault_notes"] == []
 
 
 def test_collect_research_context_can_exclude_activity(monkeypatch):

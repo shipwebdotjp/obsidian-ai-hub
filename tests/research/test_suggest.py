@@ -226,8 +226,8 @@ def test_suggestion_approve_comment_stays_out_of_router_and_title(
             captured_router["direction"] = direction
             return runner.ResearchRouteDecision(mode=runner.RESEARCH_MODE_INTERNAL)
 
-        def fake_collect(theme, explicit_context=None):
-            result = real_collect(theme, explicit_context)
+        def fake_collect(theme, explicit_context=None, **kwargs):
+            result = real_collect(theme, explicit_context, **kwargs)
             captured_prompt["collected"] = result
             return result
 

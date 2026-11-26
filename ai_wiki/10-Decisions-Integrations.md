@@ -1126,3 +1126,11 @@ GPT Researcher は `query` 全体を調査対象として扱い、そこから�
 `retriever` に `mcp` を含めると、GPT Researcher は毎回 MCP サーバーを起動し、元クエリ全体を1回渡す（`mcp_strategy=fast`）。LLMが必要と判断したときだけ呼ぶ動作ではないため、テーマによっては余分な情報が必ず混入する。
 
 `research.deep.gpt_researcher.mcp.my_knowledge_search` と `mcp.last30days` で個別に無効化できるようにする。既定はどちらも `true` で従来動作を維持する。`last30days` は `last30days_mcp_bin` が空なら有効でも登録しない。両方を無効にした場合は `RETRIEVER` から `mcp` を外し、空の MCP リトリーバーが毎回エラーを出すのを避ける。設定は `config.yml` のみで、DBやスキーマには影響しない。
+
+### 追記（2026-11-26）: Vaultを執筆時コンテキストへ分離し、リンクを実ファイル名に正規化
+
+`deep` のクエリには `theme` / `direction` / `why_now` / 補足文だけを渡し、Vault検索結果は GPT Researcher の調査完了後に `write_report(ext_context=...)` で執筆時コンテキストにだけ追加する。Vault検索結果がクエリの大半を占めると、初回Web検索が「Vault」という語に引っ張られ（保険会社のページなど）、MCPのツール選択も長い抜粋に影響されるため。
+
+Vault検索結果はファイル単位で重複チャンクをまとめ、見出し・パス・抜粋のMarkdownに整形する。生成済みの調査レポート（`research/` 配下）は、再実行時に自分の前回出力を引用しないよう文脈から除外する。レポート内の参照は `[[ノート名]]` に変換し、macOSのNFDファイル名とLLMのNFC出力の差は、Unicode正規化して一致を判定したうえで実ファイル名（NFD）へ書き換える。Markdownリンクで出力されたVault参照もWikilinkへ変換する。
+
+`project` の第2段階はコード調査結果を根拠として扱う専用プロンプト（`config/prompts/research_project_deep.md`）に分離し、通常の `deep` から「一般的知見とリポジトリ固有の事実を区別する」指示を外す。`output_style: long` は10,000字目安（8,000〜12,000字）へ変更する。

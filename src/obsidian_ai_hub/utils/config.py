@@ -1044,6 +1044,14 @@ if RESEARCH_PROJECT_PROMPT_PATH is None:
         BASE_DIR / "config" / "prompts" / "research_project.md"
     )
 
+RESEARCH_PROJECT_DEEP_PROMPT_PATH = _config_optional_path(
+    "llm", "research", "project", "deep_prompt_path"
+)
+if RESEARCH_PROJECT_DEEP_PROMPT_PATH is None:
+    RESEARCH_PROJECT_DEEP_PROMPT_PATH = (
+        BASE_DIR / "config" / "prompts" / "research_project_deep.md"
+    )
+
 RESEARCH_TITLE_GENERATION_PROVIDER = str(
     _config_value("llm", "research", "title_generation", "provider", default="openai")
 )

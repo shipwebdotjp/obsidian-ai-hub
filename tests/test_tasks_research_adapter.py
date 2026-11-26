@@ -186,8 +186,11 @@ def _sync_research_execution(monkeypatch):
 @pytest.fixture
 def _fake_llm(monkeypatch):
     monkeypatch.setattr(
-        research_runner, "collect_research_context", lambda theme, ctx=None: ctx or ""
+        research_runner,
+        "collect_research_context",
+        lambda theme, ctx=None, **kwargs: ctx or "",
     )
+    monkeypatch.setattr(research_runner, "_load_vault_notes", lambda theme: [])
     monkeypatch.setattr(
         research_runner,
         "generate_research_title",
@@ -246,8 +249,11 @@ def test_scenario_contract_failure_never_publishes(_sync_research_execution, mon
         raise RuntimeError("make report fail")
 
     monkeypatch.setattr(
-        research_runner, "collect_research_context", lambda theme, ctx=None: ctx or ""
+        research_runner,
+        "collect_research_context",
+        lambda theme, ctx=None, **kwargs: ctx or "",
     )
+    monkeypatch.setattr(research_runner, "_load_vault_notes", lambda theme: [])
     monkeypatch.setattr(
         research_runner,
         "generate_research_title",

@@ -9,11 +9,17 @@ import os
 import re
 import tempfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional, Sequence
 
+from obsidian_ai_hub.research.vault_context import (
+    VaultNote,
+    parse_vault_results,
+    render_vault_notes,
+    rewrite_vault_links,
+)
 from obsidian_ai_hub.utils import config, llm_client, prompt
 
 if TYPE_CHECKING:
@@ -44,7 +50,7 @@ MAX_CONTEXT_CHARS = 1200
 OUTPUT_STYLE_INSTRUCTIONS = {
     "short": "本文は1,000〜1,600字。見出しは2〜4個。表は0〜1個。",
     "medium": "本文は2,000〜3,500字。見出しは3〜5個。表は必要なら1〜2個。",
-    "long": "本文は4,000〜8,000字。見出しは4〜8個。表は必要なら2〜3個。",
+    "long": "本文は10,000字を目安（8,000〜12,000字）。見出しは5〜8個。表は必要なら2〜3個。",
 }
 
 PROJECT_ROUTE_CONFIDENCE_THRESHOLD = 0.85
@@ -62,6 +68,7 @@ class ResolvedResearchRoute:
     mode: str
     project_id: Optional[int]
     context: str
+    vault_notes: list[VaultNote] = field(default_factory=list)
 
 
 @dataclass
@@ -417,18 +424,43 @@ def _load_activity_context() -> str:
     return "\n\n".join(blocks)
 
 
+def _load_vault_notes(theme: str) -> list[VaultNote]:
+    try:
+        from obsidian_ai_hub.handler.obsidian_vault_retriever import (
+            search_obsidian_vault,
+        )
+
+        raw = search_obsidian_vault.invoke({"query": theme, "k": 5})
+    except Exception:
+        logger.exception("Failed to retrieve context from Obsidian Vault search")
+        return []
+
+    if not isinstance(raw, str) or not raw.strip() or '"error":' in raw:
+        return []
+
+    notes = parse_vault_results(raw)
+    # Generated research reports are syntheses of other sources; using them as
+    # Vault context makes a rerun cite the previous run instead of notes.
+    prefix = f"{config.RESEARCH_DIR_NAME}/"
+    return [note for note in notes if not note.relative_path.startswith(prefix)]
+
+
 def collect_research_context(
     theme: str,
     explicit_context: Optional[str] = None,
     *,
     include_activity: bool = True,
+    include_vault: bool = True,
+    vault_notes: Optional[list[VaultNote]] = None,
 ) -> str:
     """Collect optional background for the research prompt.
 
-    Deep research excludes recent activity logs: GPT Researcher treats the
-    whole query as the research topic, so activity summaries become search
-    subtopics and unverifiable claims to be qualified. Internal and web modes
-    keep the (capped) activity notes as personal background.
+    Deep research excludes recent activity logs and Vault results from the
+    query: GPT Researcher treats the whole query as the research topic, so
+    background material becomes search subtopics and distorts the initial web
+    search. Deep research receives Vault notes separately at report writing
+    time. Internal and web modes keep the (capped) activity notes and formatted
+    Vault notes in the prompt.
     """
     sections: list[str] = []
 
@@ -441,16 +473,11 @@ def collect_research_context(
         if activity_text:
             sections.append("## 最近のアクティビティ\n" + activity_text)
 
-    try:
-        from obsidian_ai_hub.handler.obsidian_vault_retriever import (
-            search_obsidian_vault,
-        )
-
-        vault_search_results = search_obsidian_vault.invoke({"query": theme, "k": 5})
-        if vault_search_results and '"error":' not in vault_search_results:
-            sections.append("## Vault 検索結果\n" + vault_search_results)
-    except Exception:
-        logger.exception("Failed to retrieve context from Obsidian Vault search")
+    if include_vault:
+        notes = list(vault_notes) if vault_notes is not None else _load_vault_notes(theme)
+        vault_text = render_vault_notes(notes)
+        if vault_text:
+            sections.append(vault_text)
 
     return "\n\n".join(sections).strip()
 
@@ -514,6 +541,8 @@ def build_research_prompt(
                 "why_now_section": why_now_section,
                 "context_section": context_section,
                 "output_style_text": output_style_text,
+                # Compat: custom deep templates may still reference this
+                # placeholder. The default deep template no longer does.
                 "code_research_section": "",
             },
         )
@@ -715,14 +744,37 @@ def _build_gpt_researcher_role(output_style: Optional[str] = None) -> str:
     return role
 
 
+def _with_vault_context(vault_notes: Sequence[VaultNote], context):
+    """Prepend rendered Vault notes to GPT Researcher's report context."""
+    vault_text = render_vault_notes(vault_notes)
+    if not vault_text:
+        return context
+    if not context:
+        return vault_text
+    if isinstance(context, list):
+        return [
+            {
+                "title": "Vaultの参考記録",
+                "url": "",
+                "content": vault_text,
+            },
+            *context,
+        ]
+    return f"{vault_text}\n\n{context}"
+
+
 async def _run_gpt_researcher(
-    query: str, *, output_style: Optional[str] = None
+    query: str,
+    *,
+    output_style: Optional[str] = None,
+    vault_notes: Optional[Sequence[VaultNote]] = None,
 ) -> str:
     mcp_configs = _build_gpt_researcher_mcp_configs()
     logger.info(
         "GPT Researcher started source=gpt-researcher query_len=%d "
-        "mcp_servers=%s models=%s",
+        "vault_notes=%d mcp_servers=%s models=%s",
         len(query or ""),
+        len(vault_notes or []),
         ",".join(server["name"] for server in mcp_configs) or "off",
         _model_names_for_mode(RESEARCH_MODE_DEEP),
     )
@@ -743,7 +795,12 @@ async def _run_gpt_researcher(
             verbose=False,
         )
         await researcher.conduct_research()
-        report = await researcher.write_report()
+        if vault_notes:
+            report = await researcher.write_report(
+                ext_context=_with_vault_context(vault_notes, researcher.context)
+            )
+        else:
+            report = await researcher.write_report()
     return (report or "").strip()
 
 
@@ -824,6 +881,7 @@ def conduct_research(
     mode: str = RESEARCH_MODE_INTERNAL,
     output_style: Optional[str] = None,
     project_id: Optional[int] = None,
+    vault_notes: Optional[Sequence[VaultNote]] = None,
 ) -> str:
     output_style = (
         _normalize_optional_text(output_style) or config.RESEARCH_DEFAULT_OUTPUT_STYLE
@@ -865,7 +923,11 @@ def conduct_research(
         return run_project_research_report(prompt, project_id=project_id)
 
     report = asyncio.run(
-        _run_gpt_researcher(prompt, output_style=output_style)
+        _run_gpt_researcher(
+            prompt,
+            output_style=output_style,
+            vault_notes=vault_notes,
+        )
     )
     return _require_non_empty_report(report, "GPT Researcher")
 
@@ -1000,16 +1062,27 @@ def resolve_research_route(
                 resolved_project_id = decision.project_id
 
     normalized_mode = _normalize_research_mode(resolved_mode)
+    vault_notes: list[VaultNote] = []
     if normalized_mode == RESEARCH_MODE_PROJECT:
         if resolved_project_id is None:
             raise ValueError("project research mode requires a project_id")
         combined_context = ""
-    elif normalized_mode == RESEARCH_MODE_DEEP:
-        combined_context = collect_research_context(
-            theme, context, include_activity=False
-        )
     else:
-        combined_context = collect_research_context(theme, context)
+        vault_notes = _load_vault_notes(theme)
+        if normalized_mode == RESEARCH_MODE_DEEP:
+            # Keep Vault material out of the search query; it is injected into
+            # the report context only.
+            combined_context = collect_research_context(
+                theme,
+                context,
+                include_activity=False,
+                include_vault=False,
+                vault_notes=vault_notes,
+            )
+        else:
+            combined_context = collect_research_context(
+                theme, context, vault_notes=vault_notes
+            )
 
     logger.info(
         "Resolved research mode for theme '%s': %s (project=%s)",
@@ -1021,6 +1094,7 @@ def resolve_research_route(
         mode=normalized_mode,
         project_id=resolved_project_id,
         context=combined_context,
+        vault_notes=vault_notes,
     )
 
 
@@ -1060,7 +1134,7 @@ def _produce_research_report(
             raise RuntimeError(f"Coding CLI {_EMPTY_REPORT_SUFFIX}")
 
         # Stage 2: Deep research with GPT Researcher using code investigation result
-        deep_template_path = config.RESEARCH_DEEP_PROMPT_PATH
+        deep_template_path = config.RESEARCH_PROJECT_DEEP_PROMPT_PATH
         if not deep_template_path.exists():
             raise FileNotFoundError(f"Prompt template not found at {deep_template_path}")
         with open(deep_template_path, "r", encoding="utf-8") as f:
@@ -1118,6 +1192,7 @@ def _produce_research_report(
             mode=route.mode,
             output_style=output_style,
             project_id=route.project_id,
+            vault_notes=route.vault_notes,
         )
         # Artifact source is the single source of truth for logging; the
         # human-readable error name is derived from it for the exception only.
@@ -1135,6 +1210,9 @@ def _produce_research_report(
                 _model_names_for_mode(route.mode),
             )
             raise
+
+    if route.vault_notes:
+        report_body = rewrite_vault_links(report_body, route.vault_notes)
 
     body = f"## テーマ\n{theme}\n\n## 調査結果レポート\n{report_body}"
     markdown = build_markdown(title, body, source=source, output_style=output_style)

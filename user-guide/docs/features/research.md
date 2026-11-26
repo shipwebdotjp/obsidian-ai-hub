@@ -16,7 +16,7 @@ title: リサーチ
 | --- | --- |
 | `short` | 本文1,000〜1,600字、見出し2〜4個、表0〜1個 |
 | `medium` | 本文2,000〜3,500字、見出し3〜5個、表1〜2個 |
-| `long` | 本文4,000〜8,000字、見出し4〜8個、表2〜3個 |
+| `long` | 本文10,000字目安（8,000〜12,000字）、見出し5〜8個、表2〜3個 |
 
 ```bash
 uv run -m obsidian_ai_hub --research-agent --theme "Local-first AI tools" \
@@ -43,9 +43,13 @@ uv run -m obsidian_ai_hub --research-agent --theme "Local-first AI tools" \
 - Markdown の frontmatter には `source: coding-agent+gpt-researcher` が記録されます（DB のジョブ mode は互換性維持のため `project` のままです）。
 - 第1段階（Coding CLI）または第2段階（GPT Researcher）のいずれかで失敗（例外または空出力）した場合、後続処理や Vault 保存・候補テーマ自動承認は行われず、ジョブは `failed` になります。再実行は第1段階から行われます。
 
-非 `project` モードでは収集コンテキストをモード決定後に一度だけ収集し、最終レポート生成に渡します。`internal`・`web` は補足文（HITL から実行した場合は承認コメント）・直近の活動ログ（`research.context.max_notes` 件まで）・Vault 検索結果を含めます。`deep` は活動ログを除き、補足文とテーマで引いた Vault 検索結果を渡します。GPT Researcher はクエリ全体を調査対象として扱うため、活動ログを混ぜると無関係な作業がサブトピック化し、未検証の事実への留保が本文に増えるためです。既存テーマの一覧は研究文脈には含めません。保存用タイトルは `theme` のみを元に生成します（`why_now`・承認コメント・収集コンテキスト・調査プロンプト本文は使いません）。レポートは `<title>_<job_id>.md` として Vault へ保存されます。
+非 `project` モードでは収集コンテキストをモード決定後に一度だけ収集し、最終レポート生成に渡します。`internal`・`web` は補足文（HITL から実行した場合は承認コメント）・直近の活動ログ（`research.context.max_notes` 件まで）・Vault 検索結果を含めます。`deep` は活動ログと Vault 検索結果をクエリから外し、補足文だけを GPT Researcher の調査クエリに渡します。Vault 検索結果は GPT Researcher の調査が終わった後の執筆時コンテキストにだけ追加します。GPT Researcher はクエリ全体を調査対象として扱うため、活動ログや Vault の長い抜粋を混ぜると、無関係な作業がサブトピック化したり、初回Web検索が「Vault」という語に引っ張られたりするためです。既存テーマの一覧は研究文脈には含めません。保存用タイトルは `theme` のみを元に生成します（`why_now`・承認コメント・収集コンテキスト・調査プロンプト本文は使いません）。レポートは `<title>_<job_id>.md` として Vault へ保存されます。
+
+Vault 検索結果はファイル単位で重複を除き、見出し・パス・抜粋の Markdown に整形して渡します。生成済みの調査レポート（`research/` 配下）は、再実行時に自分の前回出力を引用しないよう除外します。レポート中の Vault 記録への参照は `[[ノート名]]` の Wikilink に変換されます。macOS のファイル名は NFD（結合文字）、LLM の出力は NFC（合成文字）になることがあり、そのままでは Obsidian のリンク解決に失敗するため、保存時に実ファイル名へ正規化します。
 
 `deep`（および `project` の第2段階）の GPT Researcher には、クエリから役割を自動生成させず、固定の役割プロンプト（`llm.research.deep.role_prompt_path`、既定 `config/prompts/research_deep_role.md`）を使います。結論を先に述べ、留保は末尾の「限界・未確認」節にまとめ、日本語の短い文で書くための指示です。出典の形式は GPT Researcher の既定（文末のリンク付き引用と末尾の参考文献）のままです。
+
+`project` の第2段階は、コード調査結果を根拠として扱うための指示を含む専用プロンプト（`llm.research.project.deep_prompt_path`、既定 `config/prompts/research_project_deep.md`）を使います。通常の `deep` は `llm.research.deep.prompt_path`（既定 `config/prompts/research_deep.md`）で、コード調査用の「区別」指示は含みません。
 
 テーマを登録し、重複と判定されなければその場で調査を実行します。`--direction` で方向性を指定できます。調査が成功すると結果を Vault に保存し、テーマを承認済みにします。
 
@@ -139,6 +143,8 @@ llm:
   research:
     deep:
       role_prompt_path: /path/to/your/config/prompts/research_deep_role.md
+    project:
+      deep_prompt_path: /path/to/your/config/prompts/research_project_deep.md
 ```
 
 `retriever` に `mcp` を含めると、Web 検索に加えて `vectorsearch_dir` 配下の MCP サーバー

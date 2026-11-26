@@ -38,8 +38,11 @@ def client(api_token, api_auth_headers):
 @pytest.fixture
 def _fake_llm(monkeypatch):
     monkeypatch.setattr(
-        research_runner, "collect_research_context", lambda theme, ctx=None: ctx or ""
+        research_runner,
+        "collect_research_context",
+        lambda theme, ctx=None, **kwargs: ctx or "",
     )
+    monkeypatch.setattr(research_runner, "_load_vault_notes", lambda theme: [])
     monkeypatch.setattr(
         research_runner,
         "generate_research_title",

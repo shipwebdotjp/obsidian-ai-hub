@@ -141,6 +141,9 @@ llm:
     deep:
       prompt_path: /path/to/your/config/prompts/research_deep.md
       role_prompt_path: /path/to/your/config/prompts/research_deep_role.md
+    project:
+      prompt_path: /path/to/your/config/prompts/research_project.md
+      deep_prompt_path: /path/to/your/config/prompts/research_project_deep.md
     theme_generation:
       provider: openai
       model: gpt-5.4
