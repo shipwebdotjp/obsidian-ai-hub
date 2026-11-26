@@ -86,6 +86,8 @@ _APP_ENV_VARS = [
     "CODING_ACP_TURN_TIMEOUT_SECONDS",
     "IMAGE_GENERATION_OUTPUT_DIR",
     "IMAGE_GENERATION_INPUT_DIR",
+    "IMAGE_GENERATION_BASE_URL",
+    "IMAGE_GENERATION_API_KEY",
     "IMAGE_GENERATION_MODEL",
     "IMAGE_GENERATION_DEFAULT_SIZE",
     "IMAGE_GENERATION_DEFAULT_QUALITY",
@@ -1684,6 +1686,22 @@ def read_web_status() -> dict:
 # image model can be adopted without a code change. The output directory is
 # deliberately outside the Vault by default; pointing it at a Vault subfolder
 # makes generated media browsable in Obsidian.
+#
+# ``base_url`` is optional: when empty the OpenAI SDK default is used. A custom
+# OpenAI-compatible endpoint is validated (and given the conventional ``/v1``
+# prefix when it has no path) in ``media.generation``. Secrets never come from
+# YAML: a custom endpoint authenticates with the environment-only
+# IMAGE_GENERATION_API_KEY, so the OpenAI key is never sent to a third party.
+IMAGE_GENERATION_BASE_URL = (
+    str(
+        _env_or_config(
+            "IMAGE_GENERATION_BASE_URL", "image_generation", "base_url", default=""
+        )
+        or ""
+    ).strip()
+    or None
+)
+IMAGE_GENERATION_API_KEY = os.getenv("IMAGE_GENERATION_API_KEY", "").strip()
 IMAGE_GENERATION_MODEL = (
     str(
         _env_or_config(

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -60,19 +61,93 @@ def mime_for_format(output_format: str) -> str:
     return _MIME_BY_FORMAT.get(output_format, "image/png")
 
 
+def _is_loopback_host(host: str) -> bool:
+    normalized = host.strip().lower().rstrip(".")
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
+def _validated_base_url(raw: str) -> str:
+    """Return the endpoint to call, rejecting unsafe configuration early.
+
+    The OpenAI SDK appends ``/images/generations`` to ``base_url``. A value
+    without a path (``http://host:port``) gets the conventional ``/v1`` prefix
+    so both forms address the same endpoint.
+    """
+    value = str(raw or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        raise RuntimeError("image generation base_url is not a valid URL") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise RuntimeError(
+            "image generation base_url must be an http(s) URL with a host"
+        )
+    if parts.username is not None or parts.password is not None:
+        raise RuntimeError("image generation base_url must not contain credentials")
+    if parts.query or parts.fragment:
+        raise RuntimeError(
+            "image generation base_url must not contain a query or fragment"
+        )
+    try:
+        parts.port
+    except ValueError:
+        raise RuntimeError("image generation base_url has an invalid port") from None
+    if parts.scheme == "http" and not _is_loopback_host(parts.hostname):
+        raise RuntimeError(
+            "image generation base_url must use HTTPS unless it points to loopback"
+        )
+    normalized = value.rstrip("/")
+    if not parts.path.strip("/"):
+        normalized += "/v1"
+    return normalized
+
+
+def _configured_base_url() -> str | None:
+    raw = getattr(config, "IMAGE_GENERATION_BASE_URL", None)
+    if not raw:
+        return None
+    return _validated_base_url(str(raw))
+
+
+def _provider_api_key(base_url: str | None) -> str:
+    """Resolve the key for this endpoint.
+
+    A custom endpoint must not receive the OpenAI key, so it uses the
+    environment-only ``IMAGE_GENERATION_API_KEY``. Local servers that need no
+    authentication still get a placeholder because the SDK requires one.
+    """
+    if base_url is None:
+        api_key = str(config.OPENAI_API_KEY or "").strip()
+        if not api_key:
+            raise RuntimeError("Environment variable OPENAI_API_KEY is not set")
+        return api_key
+    return (
+        str(getattr(config, "IMAGE_GENERATION_API_KEY", "") or "").strip()
+        or "not-needed"
+    )
+
+
 def _default_client_factory() -> Any:
-    api_key = config.OPENAI_API_KEY
-    if not api_key:
-        raise RuntimeError("Environment variable OPENAI_API_KEY is not set")
+    base_url = _configured_base_url()
+    api_key = _provider_api_key(base_url)
     try:
         from openai import OpenAI
     except ImportError as exc:  # pragma: no cover - dependency is installed
         raise RuntimeError(
             "openai is required for image generation. Install with: pip install -U openai"
         ) from exc
-    return OpenAI(
-        api_key=api_key, timeout=config.IMAGE_GENERATION_TIMEOUT_SECONDS
-    )
+    options: dict[str, Any] = {
+        "api_key": api_key,
+        "timeout": config.IMAGE_GENERATION_TIMEOUT_SECONDS,
+    }
+    if base_url is not None:
+        options["base_url"] = base_url
+    return OpenAI(**options)
 
 
 def _field(item: Any, name: str) -> Any:

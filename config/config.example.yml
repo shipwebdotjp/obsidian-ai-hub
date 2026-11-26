@@ -258,16 +258,23 @@ youtube:
 # Image generation (OpenAI Images API). The output directory is outside the
 # Vault by default; point it at a Vault subfolder to browse generated images in
 # Obsidian. Env IMAGE_GENERATION_OUTPUT_DIR / IMAGE_GENERATION_INPUT_DIR /
-# IMAGE_GENERATION_MODEL / IMAGE_GENERATION_DEFAULT_SIZE /
-# IMAGE_GENERATION_DEFAULT_QUALITY / IMAGE_GENERATION_MAX_COUNT /
-# IMAGE_GENERATION_MAX_INPUT_BYTES / IMAGE_GENERATION_LOCK_LLM_QUALITY /
-# IMAGE_GENERATION_LLM_QUALITY override these values.
+# IMAGE_GENERATION_BASE_URL / IMAGE_GENERATION_MODEL /
+# IMAGE_GENERATION_DEFAULT_SIZE / IMAGE_GENERATION_DEFAULT_QUALITY /
+# IMAGE_GENERATION_MAX_COUNT / IMAGE_GENERATION_MAX_INPUT_BYTES /
+# IMAGE_GENERATION_LOCK_LLM_QUALITY / IMAGE_GENERATION_LLM_QUALITY override
+# these values. IMAGE_GENERATION_API_KEY is read from .env only.
 image_generation:
   output_dir: /path/to/your/obsidian-ai-hub/media
   # Root for resolving relative `source_path` inputs to image_edit. Defaults to
   # the Vault. Absolute source paths must still resolve inside the Vault,
   # output_dir, or input_dir.
   # input_dir: /path/to/your/input-images
+  # OpenAI-compatible endpoint. Leave unset to use the OpenAI API. A value
+  # without a path (http://127.0.0.1:57189) gets the conventional /v1 prefix.
+  # Non-loopback endpoints must use HTTPS. Put IMAGE_GENERATION_API_KEY in
+  # .env only; it is never sent to api.openai.com and OPENAI_API_KEY is never
+  # sent to a custom endpoint.
+  # base_url: http://127.0.0.1:57189
   model: gpt-image-2.5-sunburst
   # Small/low defaults keep cost and latency low; override per call as needed.
   default_size: 1024x1024

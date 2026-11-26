@@ -17,7 +17,8 @@ title: 画像生成
   `plan_required`（計画承認が必要）です。**Task Capability設定** 画面で `enabled` と承認ポリシーを
   変更できます。
 - ワークフロー: Capability Node として選択できます。既定の承認ポリシーは `plan_required` です。
-- API キーは `OPENAI_API_KEY` を使用します。
+- API キーは、既定の接続先（OpenAI）では `OPENAI_API_KEY` を使用します。接続先を
+  変更した場合は `IMAGE_GENERATION_API_KEY` を使用します（[接続先を変更する](#接続先を変更する)）。
 
 ## 保存先の設定
 
@@ -30,6 +31,8 @@ image_generation:
   output_dir: /path/to/your/obsidian-ai-hub/media
   # 相対 source_path（画像編集の入力）を解決する基準。既定は Vault。
   # input_dir: /path/to/your/input-images
+  # 接続先。未設定なら OpenAI API。詳細は「接続先を変更する」を参照。
+  # base_url: http://127.0.0.1:57189
   model: gpt-image-2.5-sunburst
   default_size: 1024x1024
   default_quality: low
@@ -45,10 +48,44 @@ image_generation:
 
 - `IMAGE_GENERATION_OUTPUT_DIR`: 保存先ディレクトリ
 - `IMAGE_GENERATION_INPUT_DIR`: 画像編集の相対パス入力の基準ディレクトリ
+- `IMAGE_GENERATION_BASE_URL`: 接続先（OpenAI 互換 API）
 - `IMAGE_GENERATION_MODEL`: 使用する画像モデル
 - `IMAGE_GENERATION_DEFAULT_SIZE` / `IMAGE_GENERATION_DEFAULT_QUALITY`
 - `IMAGE_GENERATION_MAX_COUNT` / `IMAGE_GENERATION_MAX_INPUT_BYTES`
 - `IMAGE_GENERATION_LOCK_LLM_QUALITY` / `IMAGE_GENERATION_LLM_QUALITY`
+
+`IMAGE_GENERATION_API_KEY` は `.env` にだけ置きます（YAML には書きません）。
+
+## 接続先を変更する
+
+既定では OpenAI の Images API（`https://api.openai.com/v1`）へ接続します。
+`image_generation.base_url` に OpenAI 互換のエンドポイントを指定すると、
+ローカルサーバーやプロキシへ切り替えられます。
+
+```yaml
+image_generation:
+  # パスを省略すると /v1 が補われる（下の /v1 付きと同じ）
+  base_url: http://127.0.0.1:57189
+  model: gpt-image-2.5-sunburst
+```
+
+- パスを書かない場合（`http://127.0.0.1:57189`）は `/v1` が補われ、
+  `http://127.0.0.1:57189/v1` として扱われます。`/v1` まで書いても同じです。
+  それ以外のパス（`https://example.com/openai` など）はそのまま使われます。
+- アプリは `base_url` の後ろに `/images/generations`（画像編集は `/images/edits`）を付けます。
+  接続先がそのパスを提供している必要があります。
+- `base_url` を指定した場合の API キーは `IMAGE_GENERATION_API_KEY`（`.env`）です。
+  未設定ならダミーキーを送るため、認証のないローカルサーバーはそのまま使えます。
+  既定の OpenAI 接続には `OPENAI_API_KEY` を使い、`OPENAI_API_KEY` が
+  カスタム接続先へ送られることはありません。
+- リモートの接続先は HTTPS が必須です。ループバック（`127.0.0.1` / `localhost` / `::1`）
+  に限り HTTP を使えます。資格情報入りの URL やクエリ・フラグメント付きの URL は
+  実行時に拒否されます。
+
+```bash
+# .env（認証が必要なカスタム接続先を使う場合のみ）
+IMAGE_GENERATION_API_KEY=...
+```
 
 ## ツールの入力
 

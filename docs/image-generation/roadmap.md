@@ -25,7 +25,7 @@
 | 作成元 | `generated_media.session_id` / `run_id` / `task_id` / `workflow_run_id` と、ギャラリー詳細からのリンク |
 | 表示 | Agent チャット / Task 詳細 / Workflow 実行の各ツール結果・イベント・Node 出力にインライン表示 + ダウンロード。Markdown の `![...](/api/v1/media/<id>)` にも対応 |
 | 実行ログ | `image_generate` / `image_edit` を `command_runs` に記録（prompt / model / size / quality / count / media_id / 成否） |
-| 設定 | `image_generation.{output_dir,input_dir,model,default_size,default_quality,max_count,timeout_seconds,max_input_bytes}` + 環境変数 |
+| 設定 | `image_generation.{output_dir,input_dir,base_url,model,default_size,default_quality,max_count,timeout_seconds,max_input_bytes}` + 環境変数（`base_url` 未設定時は OpenAI API。認証は `.env` の `IMAGE_GENERATION_API_KEY`） |
 | ポリシー | Task Capability の既定承認は `plan_required` |
 
 ### 既知の制約（現行版）
@@ -336,8 +336,9 @@ user guide（`image-generation.md` / `agents.md`）。
 **設計案**
 - 許可モデル allowlist `image_generation.allowed_models` と、呼び出しごとの
   `model` 上書き（allowlist 外は拒否）。`quality`/`size` のモデル別許容値も検証。
-- provider 抽象化（OpenAI 直・OpenAI 互換 `base_url`・将来の別ベンダ）。`media/generation.py` に
-  クライアントファクトリを集約（既にテスト用注入済み）。
+- provider 抽象化（OpenAI 直・OpenAI 互換 `base_url`・将来の別ベンダ）。OpenAI 互換
+  `base_url` は実装済み。`media/generation.py` にクライアントファクトリを集約
+  （既にテスト用注入済み）。
 - 予算ガード: 日次/月次の枚数・概算コスト上限、上限超過時は外部呼び出し前に明示失敗。
   使用量は `generated_media.metadata_json` と実行ログ（R8）に記録。
 - レート制限・同時実行数の制御（過負荷/連打対策）。

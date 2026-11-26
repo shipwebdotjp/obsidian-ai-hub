@@ -41,20 +41,24 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 - `VAULT_INDEX_SQLITE_PATH` / `VAULT_INDEX_CHROMA_PATH`: Vault インデックスの保存先の設定値。実体は `sqlite_path` の親ディレクトリを基準に、Vault ごとの `<基準>/<vault_id>/` へ置かれます。
 - `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` / `EMBEDDING_BATCH_SIZE` / `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_SERVER_DEVICE` / `EMBEDDING_SERVER_BATCH_SIZE` / `EMBEDDING_LOCAL_FILES_ONLY` / `EMBEDDING_IDLE_UNLOAD_SECONDS` / `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX`: 埋め込みモデル（`config.yml` の `embedding` を上書き）。
 - `IMAGE_GENERATION_OUTPUT_DIR`: 生成画像の保存先（`config.yml` の `image_generation.output_dir` を上書き。既定は Vault 外）。
+- `IMAGE_GENERATION_BASE_URL`: 画像生成の接続先（`config.yml` の `image_generation.base_url` を上書き。未設定は OpenAI API）。
 
 ### 画像生成（任意）
 
 `IMAGE_GENERATION_INPUT_DIR`（画像編集の相対パス入力の基準。既定は Vault）、
-`IMAGE_GENERATION_MODEL`、`IMAGE_GENERATION_DEFAULT_SIZE`、`IMAGE_GENERATION_DEFAULT_QUALITY`、
-`IMAGE_GENERATION_MAX_COUNT`、`IMAGE_GENERATION_MAX_INPUT_BYTES`、
-`IMAGE_GENERATION_LOCK_LLM_QUALITY`、`IMAGE_GENERATION_LLM_QUALITY`。
+`IMAGE_GENERATION_BASE_URL`、`IMAGE_GENERATION_MODEL`、`IMAGE_GENERATION_DEFAULT_SIZE`、
+`IMAGE_GENERATION_DEFAULT_QUALITY`、`IMAGE_GENERATION_MAX_COUNT`、
+`IMAGE_GENERATION_MAX_INPUT_BYTES`、`IMAGE_GENERATION_LOCK_LLM_QUALITY`、
+`IMAGE_GENERATION_LLM_QUALITY`。
 設定すると YAML より優先されます（[画像生成](../features/image-generation.md)）。
+接続先を変更する場合の `IMAGE_GENERATION_API_KEY` だけは YAML に書かず、`.env` に置きます。
 
 ### 資格情報
 
 - Gmail: `GMAIL_CLIENT_SECRET_PATH`（既定 `~/.config/obsidian-ai-hub/gmail/client_secret.json`）、`GMAIL_TOKEN_PATH`（既定 `~/.config/obsidian-ai-hub/gmail/token.json`）
 - LLM: `OPENAI_API_KEY`、`GEMINI_API_KEY`、`OPENCODE_API_KEY`
 - 検索 / 調査: `TAVILY_API_KEY`、`HUGGINGFACE_API_KEY`
+- 画像生成: カスタム接続先を使う場合の `IMAGE_GENERATION_API_KEY`
 - Open WebUI: `OPEN_WEB_UI_API_KEY`、`OPEN_WEB_UI_BASE_URL`
 - NEWS / トレンド: `POSTGRES_DB_URL`（外部ニュース DB の読み取り専用ロール `ai_news_reader` の DSN。[NEWS](../features/news.md)、[トレンド](../features/trends.md)）
 - LINE: `LINE_MESSAGING_TOKEN`、`LINE_CHANNEL_SECRET`、`LINE_ALLOWED_USER_IDS`、`LINE_TARGET_ID`
@@ -190,7 +194,7 @@ STT_API_KEY=...
 | `retrieval` | 汎用 Retrieval 検索（長期記憶）の Chroma 保存先 / collection（埋め込みモデルは `embedding.model` を流用） |
 | `review_draft` | 週次レビュー下書きでの Coach Goal / Focus 上限数（`max_goals`: 既定 5、`max_focuses_per_goal`: 既定 3、最新順） |
 | `coding` | コーディングのオーケストレーターと OpenCode ACP 設定（[コーディング設定](coding.md)） |
-| `image_generation` | 画像生成の保存先・モデル・既定サイズ/品質（[画像生成](../features/image-generation.md)） |
+| `image_generation` | 画像生成の接続先・保存先・モデル・既定サイズ/品質（[画像生成](../features/image-generation.md)） |
 | `tts` | メッセージの読み上げ（[読み上げ](#読み上げ任意)） |
 | `stt` | 音声入力（[音声入力](#音声入力任意)） |
 | `system_maintenance` | システムメンテナンス診断のモデル・収集期間・stale 実行の猶予（[システムメンテナンス診断](../features/system-maintenance.md)） |
