@@ -123,7 +123,7 @@ def test_fallback_category_cannot_be_archived_or_disabled():
 
 
 def test_unknown_category_id_is_rejected():
-    with pytest.raises(ValueError, match="Unknown category_id"):
+    with pytest.raises(ValueError, match="Unknown category"):
         time_entries.create_manual_entry(
             title="不正",
             start_at="2026-11-22T09:00:00+09:00",

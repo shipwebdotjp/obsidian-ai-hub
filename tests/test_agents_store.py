@@ -66,6 +66,27 @@ def test_agent_crud_and_validation():
     assert store.get_agent(agent["agent_id"]) is None
 
 
+def test_saved_tool_ids_include_read_only_companions():
+    agent = store.create_agent(
+        name="Planner Agent",
+        system_prompt="Test prompt",
+        tool_ids=["planner_add_time_entry"],
+    )
+    assert agent["tool_ids"] == [
+        "planner_add_time_entry",
+        "planner_list_categories",
+    ]
+
+    updated = store.update_agent(
+        agent["agent_id"],
+        tool_ids=["planner_add_time_entry"],
+    )
+    assert updated["tool_ids"] == [
+        "planner_add_time_entry",
+        "planner_list_categories",
+    ]
+
+
 def test_session_and_message_run_lifecycle():
     agent = store.create_agent(
         name="Lifecycle Agent",

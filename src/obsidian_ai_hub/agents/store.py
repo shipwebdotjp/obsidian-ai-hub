@@ -87,7 +87,7 @@ def _notify_agent_status_change(run: dict[str, Any]) -> None:
 
 
 def _validate_tool_ids(tool_ids: Sequence[str]) -> list[str]:
-    from obsidian_ai_hub.agents.registry import TOOL_DEFINITIONS
+    from obsidian_ai_hub.agents.registry import TOOL_COMPANIONS, TOOL_DEFINITIONS
 
     valid = []
     for tid in tool_ids:
@@ -95,6 +95,11 @@ def _validate_tool_ids(tool_ids: Sequence[str]) -> list[str]:
             raise ValueError(f"Unknown tool ID: '{tid}'")
         if tid not in valid:
             valid.append(tid)
+        # Persist read-only companions so the saved selection matches what
+        # resolution actually grants at run time.
+        for companion in TOOL_COMPANIONS.get(tid, ()):
+            if companion not in valid:
+                valid.append(companion)
     return valid
 
 

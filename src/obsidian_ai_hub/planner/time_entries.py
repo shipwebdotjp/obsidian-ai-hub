@@ -140,7 +140,11 @@ def _resolve_category(
         return None, None
     row = category_store.get_category(text, conn=conn)
     if row is None:
-        raise ValueError(f"Unknown category_id: {category_id}")
+        # Accept a category name as well as an ID so callers (and LLM tools)
+        # can pass what the user actually said instead of looking up the ID.
+        row = category_store.find_by_stable_key_or_name(text, conn=conn)
+    if row is None:
+        raise ValueError(f"Unknown category: {category_id}")
     return row["category_id"], row["name"]
 
 

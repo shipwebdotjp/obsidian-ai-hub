@@ -56,6 +56,8 @@ def test_list_available_tools():
     # Order is not contractual; assert membership instead.
     assert set(tool_ids) == expected_ids
     assert "ask_user" not in tool_ids
+    # Companions are granted with their primary tool, not selected directly.
+    assert "planner_list_categories" not in tool_ids
 
 
 def test_resolve_tools():
@@ -123,7 +125,11 @@ def test_reminder_create_proposal():
 
 def test_planner_add_time_entry_creates_record_and_reports_overlaps():
     tools = registry.resolve_tools(["planner_add_time_entry"])
-    assert [tool.name for tool in tools] == ["planner_add_time_entry"]
+    # The catalog is a companion tool: enabling the recorder is enough.
+    assert [tool.name for tool in tools] == [
+        "planner_add_time_entry",
+        "planner_list_categories",
+    ]
     tool = tools[0]
 
     first = json.loads(
@@ -183,6 +189,68 @@ def test_planner_add_time_entry_rejects_future_and_unknown_category():
         )
     )
     assert "error" in unknown
+
+
+def test_planner_list_categories_returns_selectable_catalog():
+    # Enabling only the catalog tool is enough to read it.
+    tools = registry.resolve_tools(["planner_list_categories"])
+    assert [tool.name for tool in tools] == ["planner_list_categories"]
+
+    res = json.loads(tools[0].invoke({}))
+    assert res["status"] == "ok"
+    assert res["count"] == len(res["categories"])
+    assert all(
+        set(item) == {"category_id", "name", "is_fallback"}
+        for item in res["categories"]
+    )
+    assert [item["category_id"] for item in res["categories"] if item["is_fallback"]] == [
+        "c13"
+    ]
+
+    # Archived categories are not offered for new records.
+    from obsidian_ai_hub.planner import categories as category_store
+
+    category_store.archive_category("c02")
+    listed_again = json.loads(tools[0].invoke({}))
+    assert "c02" not in [item["category_id"] for item in listed_again["categories"]]
+
+
+def test_planner_add_time_entry_accepts_category_name():
+    tool = registry.resolve_tools(["planner_add_time_entry"])[0]
+
+    res = json.loads(
+        tool.invoke(
+            {
+                "title": "朝食",
+                "start_at": "2020-01-01T08:00:00+09:00",
+                "end_at": "2020-01-01T08:30:00+09:00",
+                "category_id": "食事",
+            }
+        )
+    )
+    assert res["status"] == "created"
+    assert res["entry"]["category_id"] == "c10"
+    assert res["entry"]["category"] == "食事"
+
+
+def test_tool_companions_are_read_only_registry_tools():
+    companions = {
+        companion
+        for companions in registry.TOOL_COMPANIONS.values()
+        for companion in companions
+    }
+    # Companions are granted implicitly, so they must stay read-only.
+    assert companions <= registry.READ_ONLY_COMPANION_TOOL_IDS
+    assert companions <= set(registry.TOOL_DEFINITIONS)
+
+    # Keep the registry-side read-only declaration aligned with the Task Agent
+    # capability catalog so a companion never gains write semantics there.
+    from obsidian_ai_hub.tasks import capabilities as task_capabilities
+
+    assert (
+        registry.READ_ONLY_COMPANION_TOOL_IDS
+        <= task_capabilities.READ_ONLY_TOOL_IDS
+    )
 
 
 def test_vault_read_file_error():

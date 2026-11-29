@@ -150,6 +150,24 @@ def list_activity_categories(
     )
 
 
+def list_selectable_categories(
+    *, conn: Optional[sqlite3.Connection] = None
+) -> list[dict]:
+    """Return the compact catalog of categories a new record may use.
+
+    Archived categories are excluded because the planner UI does not offer
+    them for new records. The compact shape keeps an LLM-facing catalog small.
+    """
+    return [
+        {
+            "category_id": item["category_id"],
+            "name": item["name"],
+            "is_fallback": item["is_fallback"],
+        }
+        for item in list_categories(include_archived=False, conn=conn)
+    ]
+
+
 def get_category(
     category_id: str, *, conn: Optional[sqlite3.Connection] = None
 ) -> Optional[dict]:

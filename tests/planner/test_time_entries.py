@@ -171,7 +171,7 @@ def test_manual_entry_validation(monkeypatch):
             end_at="2026-11-22T14:00:00+09:00",
             now=NOW,
         )
-    with pytest.raises(ValueError, match="Unknown category_id"):
+    with pytest.raises(ValueError, match="Unknown category"):
         time_entries.create_manual_entry(
             title="カテゴリ",
             start_at="2026-11-22T09:00:00+09:00",
@@ -179,6 +179,16 @@ def test_manual_entry_validation(monkeypatch):
             category_id="c99",
             now=NOW,
         )
+    # A category name resolves to its ID, so callers can pass what the user said.
+    named, _ = time_entries.create_manual_entry(
+        title="朝食",
+        start_at="2026-11-22T09:00:00+09:00",
+        end_at="2026-11-22T10:00:00+09:00",
+        category_id="食事",
+        now=NOW,
+    )
+    assert named["category_id"] == "c10"
+    assert named["category"] == "食事"
     # Cross-midnight records are allowed within 24 hours.
     entry, _ = time_entries.create_manual_entry(
         title="日またぎ",

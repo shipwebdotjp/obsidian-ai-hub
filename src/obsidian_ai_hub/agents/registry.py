@@ -11,6 +11,11 @@ an agent-tool catalog: never expose a handler merely because it is decorated
 with ``@tool``.  Fixed internal workflows, such as web research, may import a
 small, compile-time read-only tool set directly when that narrower contract is
 part of the workflow.
+
+Resolution adds the declared read-only companions in ``TOOL_COMPANIONS``
+(for example the category catalog a recorder needs) so a primary tool is never
+unusable on its own. Companions are constrained to read-only tools at import
+time and are also persisted with an agent's saved tool selection.
 """
 
 from __future__ import annotations
@@ -49,6 +54,7 @@ from obsidian_ai_hub.planner.apple import (
     fetch_calendar_events,
     fetch_incomplete_reminders,
 )
+from obsidian_ai_hub.planner import categories as planner_categories
 from obsidian_ai_hub.planner import time_entries as planner_time_entries
 from obsidian_ai_hub.reminders.hitl import register_reminder_approval
 from obsidian_ai_hub.utils import execution_logger
@@ -420,12 +426,20 @@ class PlannerAddTimeEntryInput(BaseModel):
     )
     category_id: Optional[str] = Field(
         default=None,
-        description="プランナーのカテゴリID（例: 'c01'）。不明なら省略する。",
+        description=(
+            "カテゴリID（例: 'c10'）またはカテゴリ名（例: '食事'）。"
+            "planner_list_categories の一覧から最も近いものを選ぶ。"
+            "該当がなければ省略する。"
+        ),
     )
     note: Optional[str] = Field(
         default=None,
         description="任意のメモ（最大2000文字）。",
     )
+
+
+class PlannerListCategoriesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 class PeopleSearchInput(BaseModel):
@@ -988,6 +1002,9 @@ def _make_planner_add_time_entry_tool() -> BaseTool:
         ユーザーが記録の追加を依頼したときだけ呼び出してください。5分以上24時間以内の
         時間帯で、終了は現在時刻+5分以内に限ります。未来の予定は記録できないため、
         そのような依頼にはこのツールを使わず、その旨をユーザーに伝えてください。
+        カテゴリを付ける場合は、先に planner_list_categories で一覧を取得し、
+        内容に最も近い category_id を選んでください。どれにも合わない場合は
+        is_fallback が true のカテゴリを使うか、省略してください。
         呼び出しごとに1件作成します。同じ時間帯に既存記録がある場合は overlaps に返る
         ので、必要ならユーザーに確認してください。
         """
@@ -1013,6 +1030,36 @@ def _make_planner_add_time_entry_tool() -> BaseTool:
             )
 
     return planner_add_time_entry
+
+
+def _make_planner_list_categories_tool() -> BaseTool:
+    """Build the ``planner_list_categories`` tool.
+
+    Categories are user-managed rows, so the catalog is read at call time
+    instead of being embedded in ``planner_add_time_entry``'s description.
+    """
+
+    @tool("planner_list_categories", args_schema=PlannerListCategoriesInput)
+    def planner_list_categories() -> str:
+        """プランナーの記録に付けられるカテゴリを一覧取得します。
+
+        planner_add_time_entry でカテゴリを付ける前に呼び出し、返った
+        category_id を指定してください。非表示のカテゴリは含まれません。
+        is_fallback が true のカテゴリは、どれにも当てはまらない記録用です。
+        """
+        try:
+            items = planner_categories.list_selectable_categories()
+            return json.dumps(
+                {"status": "ok", "count": len(items), "categories": items},
+                ensure_ascii=False,
+            )
+        except Exception as exc:
+            logger.exception("planner_list_categories failed")
+            return json.dumps(
+                {"error": _sanitize_unexpected_error(exc)}, ensure_ascii=False
+            )
+
+    return planner_list_categories
 
 
 # --- People vault-note helper ---
@@ -2843,6 +2890,12 @@ _BUILTIN_TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "description": "プランナーの時間ログに実績を1件追加します。5分以上24時間以内で、終了は現在時刻+5分以内に限ります。未来の予定は追加できません。呼び出しごとに1件作成し、重複は overlaps で返します。",
         "get_tool": lambda: _make_planner_add_time_entry_tool(),
     },
+    "planner_list_categories": {
+        "tool_id": "planner_list_categories",
+        "name": "プランナーカテゴリ一覧",
+        "description": "プランナーの記録に付けられるカテゴリ（ID・名前）を一覧取得します。",
+        "get_tool": lambda: _make_planner_list_categories_tool(),
+    },
     "periodic_note_read": {
         "tool_id": "periodic_note_read",
         "name": "定期ノート読取",
@@ -2945,6 +2998,57 @@ _BUILTIN_TOOL_IDS = set(_BUILTIN_TOOL_DEFINITIONS.keys())
 # tools (``custom:*``) are merged in place.  Mutated in place on reload so
 # existing ``from ... import TOOL_DEFINITIONS`` references stay valid.
 TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = dict(_BUILTIN_TOOL_DEFINITIONS)
+
+# Tools that are only useful together with a companion catalog. Resolving the
+# primary tool id also resolves these, so agents saved before the companion
+# existed keep working without the user re-saving their tool selection.
+TOOL_COMPANIONS: Dict[str, tuple[str, ...]] = {
+    "planner_add_time_entry": ("planner_list_categories",),
+}
+
+# Companions are granted implicitly (they are not opt-in per agent), so only
+# read-only tools may appear here. Listing them explicitly makes a future
+# mutating companion fail at import instead of silently widening permissions.
+READ_ONLY_COMPANION_TOOL_IDS: frozenset[str] = frozenset(
+    {"planner_list_categories"}
+)
+
+_NON_READ_ONLY_COMPANIONS = {
+    companion
+    for companions in TOOL_COMPANIONS.values()
+    for companion in companions
+    if companion not in READ_ONLY_COMPANION_TOOL_IDS
+}
+if _NON_READ_ONLY_COMPANIONS:
+    raise RuntimeError(
+        "TOOL_COMPANIONS may only contain read-only tools; unlisted: "
+        f"{sorted(_NON_READ_ONLY_COMPANIONS)}"
+    )
+
+
+def _expand_tool_ids(tool_ids: Sequence[str]) -> List[str]:
+    """Append companion tool ids for known primary ids (deduped by caller)."""
+    expanded: List[str] = []
+    for tid in tool_ids:
+        if not tid:
+            continue
+        expanded.append(tid)
+        if tid in TOOL_DEFINITIONS:
+            expanded.extend(TOOL_COMPANIONS.get(tid, ()))
+    return expanded
+
+
+# Tools that are never offered as an independent checkbox: ask_user is always
+# granted, and companions are granted with their primary tool (a checkbox that
+# cannot be turned off would be misleading).
+EXCLUDED_CATALOG_TOOL_IDS: frozenset[str] = frozenset(
+    {"ask_user"}
+    | {
+        companion
+        for companions in TOOL_COMPANIONS.values()
+        for companion in companions
+    }
+)
 
 
 def _normalize_plugin_tool_id(raw_id: str) -> str:
@@ -3145,7 +3249,7 @@ def list_available_tools() -> List[Dict[str, Any]]:
     """Return catalog metadata for user-configurable tools (excluding system tools like ask_user)."""
     catalog = []
     for tool_id, meta in TOOL_DEFINITIONS.items():
-        if tool_id == "ask_user":
+        if tool_id in EXCLUDED_CATALOG_TOOL_IDS:
             continue
         catalog.append(
             {
@@ -3161,7 +3265,7 @@ def resolve_tools(tool_ids: Sequence[str]) -> List[BaseTool]:
     """Validate tool_ids, deduplicate, and return active LangChain BaseTool objects."""
     tools: List[BaseTool] = []
     seen = set()
-    for tid in tool_ids:
+    for tid in _expand_tool_ids(tool_ids):
         if not tid or tid in seen:
             continue
         seen.add(tid)
@@ -3196,7 +3300,7 @@ def resolve_tools_with_context(
     """
     tools: List[BaseTool] = []
     seen = set()
-    for tid in tool_ids:
+    for tid in _expand_tool_ids(tool_ids):
         if not tid or tid in seen:
             continue
         seen.add(tid)
