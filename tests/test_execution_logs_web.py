@@ -349,3 +349,43 @@ def test_execution_logs_q_combines_with_filters_and(loopback_client, test_memory
     # q + legacy command param is AND
     assert _q_ids(loopback_client, "beta-summary-token", command="qsearch_cmd") == {ids["run_args"]}
     assert _q_ids(loopback_client, "beta-summary-token", command="qsearch_fail_cmd") == set()
+
+
+def test_execution_logs_date_filter_covers_the_jst_calendar_day(
+    loopback_client, test_memory_db_path
+):
+    from obsidian_ai_hub.database import get_db_connection
+
+    rows = {
+        "before-day": ("command", "2026-06-30T14:59:59.999999+00:00"),
+        "day-start": ("command", "2026-06-30T15:00:00+00:00"),
+        "day-end": ("llm", "2026-07-01T14:59:59.999999+00:00"),
+        "after-day": ("llm", "2026-07-01T15:00:00+00:00"),
+    }
+    conn = get_db_connection()
+    try:
+        for row_id, (kind, started_at) in rows.items():
+            if kind == "command":
+                conn.execute(
+                    "INSERT INTO command_runs (run_id, command, args_json, started_at, status) "
+                    "VALUES (?, ?, '{}', ?, 'succeeded')",
+                    (row_id, f"cmd-{row_id}", started_at),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO llm_call_logs "
+                    "(call_id, provider, model, started_at, status) "
+                    "VALUES (?, 'test', 'test-model', ?, 'succeeded')",
+                    (row_id, started_at),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res = loopback_client.get(
+        "/api/v1/execution-logs", params={"from": "2026-07-01", "to": "2026-07-01"}
+    )
+    assert res.status_code == 200
+    ids = {item["id"] for item in res.json()["items"]}
+    # 2026-07-01 00:00-23:59:59.999999 JST, inclusive on both ends.
+    assert ids == {"day-start", "day-end"}

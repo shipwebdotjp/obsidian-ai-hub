@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -200,6 +200,28 @@ it("clear button removes the q param", async () => {
     const calls = listCalls();
     expect(calls.length).toBeGreaterThan(0);
     expect(calls[calls.length - 1]).not.toContain("q=");
+  });
+});
+
+it("sends date filters as bare JST calendar days", async () => {
+  const { container } = renderPage();
+
+  await waitFor(() => {
+    expect(screen.getByText("make_target")).toBeInTheDocument();
+  });
+
+  const dateInputs = container.querySelectorAll('input[type="date"]');
+  expect(dateInputs).toHaveLength(2);
+  fireEvent.change(dateInputs[0]!, { target: { value: "2026-07-01" } });
+  fireEvent.change(dateInputs[1]!, { target: { value: "2026-07-01" } });
+
+  await waitFor(() => {
+    const calls = listCalls();
+    expect(calls.length).toBeGreaterThan(0);
+    const last = calls[calls.length - 1]!;
+    expect(last).toContain("from=2026-07-01");
+    expect(last).toContain("to=2026-07-01");
+    expect(last).not.toContain("T00%3A00");
   });
 });
 

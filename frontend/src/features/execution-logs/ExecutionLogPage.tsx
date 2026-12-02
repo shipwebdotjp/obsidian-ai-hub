@@ -137,8 +137,9 @@ export default function ExecutionLogPage() {
       if (kind) sp.set("kind", kind);
       if (status) sp.set("status", status);
       if (q) sp.set("q", q);
-      if (fromDate) sp.set("from", new Date(fromDate).toISOString());
-      if (toDate) sp.set("to", new Date(toDate).toISOString());
+      // Send bare YYYY-MM-DD; the API expands them to JST calendar-day bounds.
+      if (fromDate) sp.set("from", fromDate);
+      if (toDate) sp.set("to", toDate);
       sp.set("limit", String(limit));
       sp.set("offset", String(offset));
 
