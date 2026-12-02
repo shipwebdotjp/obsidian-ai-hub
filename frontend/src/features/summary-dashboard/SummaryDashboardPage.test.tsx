@@ -47,7 +47,7 @@ const mockGenerateSummary = vi.mocked(generateSummary);
 const mockListPeople = vi.mocked(listPeople);
 
 const sampleHomeResponse = {
-  this_month_summary: null,
+  previous_month_summary: null,
   latest_week_summary: null,
   yesterday_summary: null,
   today_activity: {

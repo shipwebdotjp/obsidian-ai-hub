@@ -407,7 +407,7 @@ export interface TodayActivity {
 }
 
 export interface DashboardHomeResponse {
-  this_month_summary: SummaryDetail | null;
+  previous_month_summary: SummaryDetail | null;
   latest_week_summary: SummaryDetail | null;
   yesterday_summary: SummaryDetail | null;
   today_activity: TodayActivity;

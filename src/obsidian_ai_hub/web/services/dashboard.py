@@ -178,10 +178,13 @@ def get_dashboard_home(now: Optional[datetime] = None) -> dict:
         now = datetime.now()
     today_str = now.strftime("%Y-%m-%d")
     yesterday_str = (now - timedelta(days=1)).strftime("%Y-%m-%d")
-    this_month_str = now.strftime("%Y-%m")
-
-    # This month summary
-    this_month_summary = summary_store.get_summary_by_period("month", this_month_str)
+    # Monthly summaries are generated for the previous month by default, so the
+    # home card follows the same target as the weekly (latest) and daily
+    # (yesterday) cards instead of an always-missing current month.
+    previous_month_str = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    previous_month_summary = summary_store.get_summary_by_period(
+        "month", previous_month_str
+    )
 
     # Latest weekly summary
     conn = get_db_connection()
@@ -223,7 +226,7 @@ def get_dashboard_home(now: Optional[datetime] = None) -> dict:
     active_mins, inactive_mins = get_day_activity_times(today_logs, today_str, now)
 
     return {
-        "this_month_summary": this_month_summary,
+        "previous_month_summary": previous_month_summary,
         "latest_week_summary": latest_week_summary,
         "yesterday_summary": yesterday_summary,
         "today_activity": {

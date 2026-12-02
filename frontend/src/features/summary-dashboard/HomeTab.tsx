@@ -25,11 +25,11 @@ export function HomeTab({
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full">
-                  今月の月次サマリ
+                  前月の月次サマリ
                 </span>
-                {data.this_month_summary && (
+                {data.previous_month_summary && (
                   <button
-                    onClick={() => onGoToSummary(data.this_month_summary!)}
+                    onClick={() => onGoToSummary(data.previous_month_summary!)}
                     className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
                   >
                     詳細
@@ -37,12 +37,12 @@ export function HomeTab({
                 )}
               </div>
               <h3 className="mt-3 text-sm font-bold text-slate-700">
-                {data.this_month_summary
-                  ? formatPeriodKey(data.this_month_summary.period_key, "month")
+                {data.previous_month_summary
+                  ? formatPeriodKey(data.previous_month_summary.period_key, "month")
                   : "月次未生成"}
               </h3>
               <p className="mt-2 text-xs text-slate-600 line-clamp-3">
-                {data.this_month_summary?.summary || "今月のサマリはまだ生成されていません。"}
+                {data.previous_month_summary?.summary || "前月のサマリはまだ生成されていません。"}
               </p>
             </div>
 

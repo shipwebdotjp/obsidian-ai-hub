@@ -694,7 +694,7 @@ class TodayActivity(BaseModel):
 
 
 class DashboardHomeResponse(BaseModel):
-    this_month_summary: Optional[SummaryDetail] = None
+    previous_month_summary: Optional[SummaryDetail] = None
     latest_week_summary: Optional[SummaryDetail] = None
     yesterday_summary: Optional[SummaryDetail] = None
     today_activity: TodayActivity

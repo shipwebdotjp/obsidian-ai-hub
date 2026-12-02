@@ -121,6 +121,7 @@ def test_dashboard_home(loopback_client, clean_summary_env, monkeypatch):
     fake_now = datetime(2026, 7, 17, 10, 15, 0)
 
     # Seed data
+    _seed_month("2026-06", "Monthly June")
     _seed_month("2026-07", "Monthly July")
     _seed_week("2026-W29", "2026-07-13", "2026-07-19", "Weekly 29")
     _seed_day("2026-07-16", "Yesterday Daily")
@@ -149,7 +150,8 @@ def test_dashboard_home(loopback_client, clean_summary_env, monkeypatch):
     assert res.status_code == 200
     data = res.json()
 
-    assert data["this_month_summary"]["summary"] == "Monthly July"
+    assert data["previous_month_summary"]["summary"] == "Monthly June"
+    assert data["previous_month_summary"]["period_key"] == "2026-06"
     assert data["latest_week_summary"]["summary"] == "Weekly 29"
     assert data["yesterday_summary"]["summary"] == "Yesterday Daily"
 
