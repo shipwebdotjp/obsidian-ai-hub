@@ -493,3 +493,54 @@ LLMによる自動抽出を即時DB書き込みにすると、推測や誤認識
 ### 理由
 
 手動でしか得られない人物の重要事実（死亡など）を、抽出候補を経由せず明示的に承認済みとして残す必要がある。一方で、失効した事実を同じ ID のまま書き換えると、旧事実と新事実の区別が event だけになる。`successor` を別操作として用意し、旧を `superseded` として残すことで、失効一覧から外しつつ系譜を辿れる。`review_policy=permanent` を明示することで、`review_due_at=null` を「未設定」と「恒久」に読み替える曖昧さをなくす。person スコープを許可するため、既存 ADR の公開境界（人物文脈のみ）を投影・索引にも適用する。
+
+## 2026-12-03: LINE会話を人物候補・人物メモリの根拠ソースに接続する
+
+### 決定
+
+- **取り込み**: line-bridge の SQLite（`line.db`）を AI Hub の DB へ取り込む。設定は `config/config.yml` の `line.bridge_db_path`。部屋・エクスポート・メッセージ・取り込み実行を `line_rooms` / `line_exports` / `line_messages` / `line_import_runs` に保存する。生本文は無期限保持する。
+- **メッセージ同一性**: `message_key` は `room_key`・`side`・送信者・正規化本文・`sent_at`・`occurrence` のハッシュ。line-bridge の自動採番 ID は再エクスポートで変わるため使わない。
+- **メッセージ種別**: `message_kind` に `text / image / video / audio / sticker / album / call / file / link / other` を保存する。本文は従来どおりプレースホルダまたはファイル名を持つ。
+- **削除の判定**: `deleted_at` は、新しいエクスポートの coverage（`first_ts`〜`last_ts`）内でメッセージが消えた場合だけ立てる。coverage 外に落ちただけのメッセージは変更しない。フラグは可逆とし、再登場時に解除する。`sent_at` が無いメッセージは自動判定しない。
+- **人物同定**: `line_person_identities`（person_id, room_key, sender_name, status）で対応を管理する。自動確定はせず、完全一致の提案を `unresolved` として作り、人間が `confirmed` にする。抽出対象は確定済みの対応だけ。
+- **入力単位**: `line_bundles`（person × room × 期間）と `line_bundle_messages` に会話束を保存する。期間は既定6か月。内容ハッシュが変化した処理済みの束は `stale` に戻す。候補抽出と記憶抽出は別ステージとして処理済みハッシュ（`candidates_hash` / `memories_hash`）を分けて持ち、片方の実行が他方を隠さない。`line_bundle_messages` により、候補の根拠から会話束を辿れる。
+- **属性・関係の候補**: 既存の `summary/person_candidates.py` の検証・候補形式・HITL 適用を再利用する。根拠は `source_ref="line://<room_key>/<message_key>"`、`observed_at` は発言日時。HITL の `display_type` は `line_person_changes`、ハンドラは `line.apply_person_candidates`（実装は日次サマリと共通）。属性の根拠は HITL の `context_json` にのみ残し、人物DBには保存しない。
+- **長期記憶**: 現行のメモリレビュー（`memories.status='candidate'`）に載せる。保存先スコープは `claim_type` から機械的に決め、モデルには選ばせない。
+  - `self_fact` / `relational_fact` / `environment_fact` → `user`
+  - `other_person_fact` → `person`
+  - `self_fact` は `side='me'` の根拠を必須とし、他者発言だけなら棄却する。
+  - `relational_fact` は発言者名を本文に含む帰属付きの主張に限る。
+  - 他者発言だけを根拠にする `user` スコープ候補は `extraction_confidence` を 0.85 以下に制限する。
+  - `kind=pattern` は異なる日付の根拠2件以上を必須とする。
+- **Copilot 投影**: `user` スコープの LINE 由来記憶は投影対象に含める。ただし `line://` の evidence は逐語引用を書かず、出所と観測日だけを書く。第三者の発言本文を vault の Markdown に転記しない。
+- **エージェントツール**: 読み取り専用の `line_search` と `line_message_context` を追加し、Task Capability は `auto` とする。全 room を対象にでき、削除済みは既定で除外する。結果は最大20件、本文は300字までに切り詰める。グローバル検索索引には載せず、ツール経由を唯一の入口とする。
+- **バックアップ**: AI Hub の DB をバックアップ対象に追加する。取り込み元の line-bridge も再取り込み可能な原本として維持する。
+
+### 理由
+
+LINE は1対1では個人的な事情、グループでは役割や他者との関係が現れ、日次サマリより長い時間軸の人物理解に適する。既存のサマリ由来候補と同じ HITL 承認・再検証・根拠追跡の枠組みへ接続することで、LINE 専用の人物DBを増やさずに正本性を保てる。
+
+削除判定を coverage 内に限定するのは、「エクスポート範囲が狭くなっただけ」を送信取り消しと誤認すると、後から根拠が消えたように見えて追跡が壊れるため。可逆なフラグにすることで誤検知のコストを下げる。
+
+スコープを主張の主語で決めるのは、「他者からどう評価されているか」「何を頼まれたか」が相手の発言なしには成立しない一方、伝聞を本人の性質として固定すると人物像が推測で固まるため。`self_fact` に本人発言を要求し、他者発言のみの主張は帰属付き・低確信度に留めることで、両方を扱える。
+
+全 room・auto のツール公開は、過去会話を必要なときに引く用途を優先したもの。件数・文字数の上限、削除済みの既定除外、全体索引への非登録、呼び出しログで出力面を有界化する。
+
+### 操作シナリオ契約
+
+| 段階 | 入力と正本 | 識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 取り込み | line-bridge DB（読み取り専用） | `room_key`, `message_key` | `line_messages` ほか | 会話束生成 | 取得元が無ければ何も書かない | なし（コピーの作成） |
+| 対応確定 | 人間の確認 | `identity_id` | `line_person_identities` | 会話束生成 | 未確定は抽出対象外 | なし |
+| 候補抽出 | 確定済み対応 + 既存属性・関係 | `bundle_id` | `line_bundles`, HITL Run | HITL レビュー | 根拠の逐語一致が無ければ候補を捨てる | なし |
+| 承認適用 | HITL の回答 | `bundle_id`, `question_key` | 人物属性・関係・Evidence | 人物文脈 | スナップショット不一致は候補単位でスキップ | 人物DBへの書込み |
+| 記憶候補 | 会話束 | `bundle_id` | `memories`, `memory_people` | メモリレビュー | `claim_type` 違反は捨てる | なし（候補作成） |
+| 記憶承認 | メモリレビュー | `memory_id` | `memories.status` | 人物文脈・全体文脈 | 却下は status のみ | 承認状態の変更 |
+| 検索 | エージェントのツール呼び出し | `message_ref` | なし（読み取り） | エージェント | 引数不正はエラーを返す | なし |
+
+### トレードオフ
+
+- LINE 本文のコピーを AI Hub に持つため、DB サイズとバックアップ対象が増える。特定人物のデータ削除時は、AI Hub DB とバックアップ側の両方を消す手順が必要になる。
+- `message_key` に `sent_at` を含めるため、再エクスポートで時刻が補正されると別メッセージとして扱われ、旧行が coverage 内なら削除済みになる。行は消さないので追跡はできる。
+- グループ会話の第三者発言を根拠にできるため、同名人物や文脈の取り違えリスクは残る。人物対応の確定と、`relational_fact` の帰属必須化で抑える。
+- 初回棚卸しは全期間・1人ずつで、候補レビューの量が大きくなりうる。会話束の期間分割と候補上限で有界化する。

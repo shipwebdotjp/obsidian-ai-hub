@@ -193,10 +193,13 @@ def _apply_relation_candidate(cursor: Any, cand: Dict[str, Any], summary_id: str
     # Evidence データ準備
     ev_item = {
         "source_type": "manual",
-        "source_ref": f"summary:{summary_id}" if summary_id else "summary",
+        "source_ref": cand.get("source_ref")
+        or (f"summary:{summary_id}" if summary_id else "summary"),
         "quote": quote,
         "note": cand.get("reason") or None,
-        "observed_at": None,
+        "observed_at": (
+            str(cand["observed_at"])[:10] if cand.get("observed_at") else None
+        ),
     }
 
     if op == "create":

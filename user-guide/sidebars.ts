@@ -66,6 +66,7 @@ const sidebars: SidebarsConfig = {
         'features/vault-search',
         'features/summary-dashboard',
         'features/people',
+        'features/line',
         'features/projects',
         'features/coach',
         'features/healthcare',

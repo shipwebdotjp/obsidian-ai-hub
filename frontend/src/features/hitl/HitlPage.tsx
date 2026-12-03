@@ -139,6 +139,7 @@ function displayTypeLabel(dt: string | null | undefined): string {
   if (dt === "in_conversation_question") return "ASK";
   if (dt === "weekly_checkin") return "週次チェックイン";
   if (dt === "daily_person_changes") return "日次人物変更候補";
+  if (dt === "line_person_changes") return "LINE人物変更候補";
   return dt;
 }
 

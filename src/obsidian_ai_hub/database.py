@@ -828,6 +828,12 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 88:
         run_migration_v89(conn)
 
+    if current_version <= 89:
+        run_migration_v90(conn)
+
+    if current_version <= 90:
+        run_migration_v91(conn)
+
     return conn
 
 
@@ -2394,6 +2400,189 @@ def run_migration_v89(conn: sqlite3.Connection) -> None:
         "ON activity_logs(category_id);"
     )
     conn.execute("PRAGMA user_version = 89;")
+    conn.commit()
+
+
+def run_migration_v90(conn: sqlite3.Connection) -> None:
+    """Run migration for version 90 (LINE conversation store).
+
+    LINE exports are ingested as a durable copy in the AI Hub database so that
+    person candidates and long-term memory can cite a stable message key even
+    after the source export is replaced. ``deleted_at`` is only set when a
+    message disappears from inside the coverage range of a newer export.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_rooms (
+            room_key TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            kind TEXT,
+            coverage_start TEXT,
+            coverage_end TEXT,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_exports (
+            export_id TEXT PRIMARY KEY,
+            room_key TEXT NOT NULL REFERENCES line_rooms(room_key) ON DELETE CASCADE,
+            sha256 TEXT NOT NULL,
+            exported_at TEXT NOT NULL,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            coverage_start TEXT,
+            coverage_end TEXT,
+            header TEXT,
+            imported_at TEXT NOT NULL,
+            UNIQUE(room_key, sha256)
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_messages (
+            message_key TEXT PRIMARY KEY,
+            room_key TEXT NOT NULL REFERENCES line_rooms(room_key) ON DELETE CASCADE,
+            side TEXT NOT NULL CHECK (side IN ('me', 'them', 'unknown')),
+            sender_name TEXT,
+            body TEXT NOT NULL DEFAULT '',
+            message_kind TEXT NOT NULL DEFAULT 'text'
+                CHECK (message_kind IN (
+                    'text', 'image', 'video', 'audio', 'sticker',
+                    'album', 'call', 'file', 'link', 'other'
+                )),
+            source_kind TEXT NOT NULL DEFAULT 'export'
+                CHECK (source_kind IN ('export', 'ocr')),
+            sent_at TEXT,
+            sent_at_precision TEXT,
+            order_key REAL,
+            first_seen_export_id TEXT,
+            last_seen_export_id TEXT,
+            absent_since_export_id TEXT,
+            absence_count INTEGER NOT NULL DEFAULT 0,
+            deleted_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_messages_room_time "
+        "ON line_messages(room_key, sent_at);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_messages_sender "
+        "ON line_messages(room_key, sender_name);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_messages_deleted "
+        "ON line_messages(deleted_at);"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_import_runs (
+            run_id TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            source_db TEXT,
+            rooms_imported INTEGER NOT NULL DEFAULT 0,
+            messages_added INTEGER NOT NULL DEFAULT 0,
+            messages_restored INTEGER NOT NULL DEFAULT 0,
+            messages_tombstoned INTEGER NOT NULL DEFAULT 0,
+            notes TEXT
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_person_identities (
+            identity_id TEXT PRIMARY KEY,
+            person_id TEXT NOT NULL REFERENCES people(person_id) ON DELETE CASCADE,
+            room_key TEXT NOT NULL REFERENCES line_rooms(room_key) ON DELETE CASCADE,
+            sender_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'unresolved'
+                CHECK (status IN ('unresolved', 'confirmed')),
+            note TEXT,
+            created_at TEXT NOT NULL,
+            confirmed_at TEXT,
+            UNIQUE(person_id, room_key, sender_name)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_identities_lookup "
+        "ON line_person_identities(room_key, sender_name);"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_bundles (
+            bundle_id TEXT PRIMARY KEY,
+            person_id TEXT NOT NULL REFERENCES people(person_id) ON DELETE CASCADE,
+            room_key TEXT NOT NULL REFERENCES line_rooms(room_key) ON DELETE CASCADE,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            covered_start TEXT,
+            covered_end TEXT,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'processed', 'stale', 'incomplete')),
+            processed_hash TEXT,
+            processed_at TEXT,
+            last_run_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(person_id, room_key, period_start, period_end)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_bundles_person "
+        "ON line_bundles(person_id, status);"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_bundle_messages (
+            bundle_id TEXT NOT NULL REFERENCES line_bundles(bundle_id) ON DELETE CASCADE,
+            message_key TEXT NOT NULL REFERENCES line_messages(message_key) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            PRIMARY KEY(bundle_id, message_key)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_bundle_messages_message "
+        "ON line_bundle_messages(message_key);"
+    )
+    conn.execute("PRAGMA user_version = 90;")
+    conn.commit()
+
+
+def run_migration_v91(conn: sqlite3.Connection) -> None:
+    """Run migration for version 91 (per-stage LINE bundle processing).
+
+    Candidate extraction and memory extraction have separate lifetimes: the
+    first may produce a HITL run while the second produces memory candidates.
+    Each stage now records the content hash it consumed, so running one stage
+    does not hide the bundle from the other.
+    """
+    for column in ("candidates_hash", "memories_hash"):
+        try:
+            conn.execute(f"ALTER TABLE line_bundles ADD COLUMN {column} TEXT;")
+        except sqlite3.OperationalError as e:
+            _ignore_duplicate_schema_object(e)
+    conn.execute(
+        "UPDATE line_bundles SET candidates_hash = processed_hash "
+        "WHERE status = 'processed' AND candidates_hash IS NULL;"
+    )
+    conn.execute(
+        "UPDATE line_bundles SET memories_hash = processed_hash "
+        "WHERE status = 'processed' AND memories_hash IS NULL;"
+    )
+    conn.execute("PRAGMA user_version = 91;")
     conn.commit()
 
 

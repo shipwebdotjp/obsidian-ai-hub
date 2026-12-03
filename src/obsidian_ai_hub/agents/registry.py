@@ -373,6 +373,46 @@ class MemorySearchInput(BaseModel):
     )
 
 
+class LineSearchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: Optional[str] = Field(
+        default=None,
+        description="本文の部分一致キーワード。人物や部屋だけを指定する場合は省略可。",
+    )
+    person_id: Optional[str] = Field(
+        default=None,
+        description="この人物が確定対応している部屋に絞り込む（people_search / people_get の person_id）。",
+    )
+    room: Optional[str] = Field(
+        default=None,
+        description="部屋のキーまたは表示名の部分一致。",
+    )
+    since: Optional[str] = Field(
+        default=None, description="この日以降（YYYY-MM-DD）。"
+    )
+    until: Optional[str] = Field(
+        default=None, description="この日以前（YYYY-MM-DD）。"
+    )
+    limit: int = Field(
+        default=10, ge=1, le=20, description="最大返却件数 (1-20)。省略時は10。"
+    )
+    include_deleted: bool = Field(
+        default=False,
+        description="送信取り消し・削除済みの発言も含める。通常は false。",
+    )
+
+
+class LineContextInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_ref: str = Field(
+        description="line_search が返した message_ref。"
+    )
+    before: int = Field(default=10, ge=0, le=15, description="前の件数 (0-15)。")
+    after: int = Field(default=10, ge=0, le=15, description="後の件数 (0-15)。")
+
+
 class MemoryProposeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -879,6 +919,66 @@ def _make_memory_search_tool(trusted_ctx: Optional[Dict[str, Any]] = None) -> Ba
     # Give stable name for LLM tool calling (overrides function name)
     memory_search.name = "memory_search"  # type: ignore[attr-defined]
     return memory_search
+
+
+def _make_line_search_tool() -> BaseTool:
+    """Create a read-only LINE message search tool."""
+
+    @tool(args_schema=LineSearchInput)
+    def line_search(
+        query: Optional[str] = None,
+        person_id: Optional[str] = None,
+        room: Optional[str] = None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        limit: int = 10,
+        include_deleted: bool = False,
+    ) -> str:
+        """取り込んだLINE会話を検索します。過去の会話を確認して人物理解や経緯の確認に使います。返る発言は当時の記録であり、現在の状態や関係を保証しません。推測の根拠に単独で使わないでください。"""
+        try:
+            from obsidian_ai_hub.line.tools import search_messages
+
+            res = search_messages(
+                query=query,
+                person_id=person_id,
+                room=room,
+                since=since,
+                until=until,
+                limit=limit,
+                include_deleted=include_deleted,
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("line_search failed")
+            return json.dumps({"error": "LINE検索に失敗しました"}, ensure_ascii=False)
+
+    line_search.name = "line_search"  # type: ignore[attr-defined]
+    return line_search
+
+
+def _make_line_context_tool() -> BaseTool:
+    """Create a read-only LINE message context tool."""
+
+    @tool(args_schema=LineContextInput)
+    def line_message_context(
+        message_ref: str, before: int = 10, after: int = 10
+    ) -> str:
+        """line_search が返した message_ref の前後の発言を取得します。会話の流れを読む用途に使います。"""
+        try:
+            from obsidian_ai_hub.line.tools import message_context
+
+            res = message_context(message_ref, before=before, after=after)
+            return json.dumps(res, ensure_ascii=False)
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+        except Exception:
+            logger.exception("line_message_context failed")
+            return json.dumps({"error": "LINE文脈の取得に失敗しました"}, ensure_ascii=False)
+
+    line_message_context.name = "line_message_context"  # type: ignore[attr-defined]
+    return line_message_context
 
 
 def _make_agent_delegate_tool(
@@ -2827,6 +2927,18 @@ _BUILTIN_TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "name": "人物リレーション探索",
         "description": "起点人物から人物間リレーションを最大3ホップ（既定2）まで双方向に辿り、到達人物(nodes)と辺(edges)のグラフを返します。relation_type_slugs/statuses/direction で絞り込み可能。note/evidence/内部IDは公開しません。",
         "get_tool": lambda: people_relations_walk,
+    },
+    "line_search": {
+        "tool_id": "line_search",
+        "name": "LINE会話検索",
+        "description": "取り込んだLINE会話を本文・人物・部屋・期間で検索します。過去の会話の経緯確認や人物理解に使います。発言は当時の記録であり、現在の状態を保証しません。",
+        "get_tool": lambda: _make_line_search_tool(),
+    },
+    "line_message_context": {
+        "tool_id": "line_message_context",
+        "name": "LINE会話文脈",
+        "description": "line_search が返した message_ref の前後の発言を取得します。会話の流れを読む用途に使います。",
+        "get_tool": lambda: _make_line_context_tool(),
     },
     "project_search": {
         "tool_id": "project_search",

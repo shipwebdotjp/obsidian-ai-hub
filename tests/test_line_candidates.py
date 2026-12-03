@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import json
+from unittest.mock import patch
+
+import pytest
+
+from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.hitl import dispatcher
+from obsidian_ai_hub.hitl import store as hitl_store
+from obsidian_ai_hub.line import bundles as bundle_store
+from obsidian_ai_hub.line.candidates import (
+    extract_candidates_for_bundle,
+    get_deterministic_run_id,
+)
+from obsidian_ai_hub.line.identity import add_identity
+from obsidian_ai_hub.line.ingest import sync_from_bridge
+from obsidian_ai_hub.summary.person_candidates_handler import (
+    apply_person_candidates_handler,
+)
+from obsidian_ai_hub.web.services import person_properties
+from tests.line_fixtures import (
+    add_export_and_messages,
+    seed_person,
+    seed_relation_type,
+    write_source_db,
+)
+
+ROOM = {"id": 1, "stable_key": "room_group_1", "display_name": "地域イベント運営", "kind": "group"}
+
+
+def _messages() -> list[dict]:
+    return [
+        {
+            "room_id": 1,
+            "side": "them",
+            "sender": "山田太郎",
+            "body": "今年の会計は私が引き受けます",
+            "ts": "2026-02-10T19:22:00+09:00",
+            "order_key": 1,
+        },
+        {
+            "room_id": 1,
+            "side": "me",
+            "sender": "山下慎平",
+            "body": "ありがとうございます。よろしくお願いします",
+            "ts": "2026-02-10T19:25:00+09:00",
+            "order_key": 2,
+        },
+        {
+            "room_id": 1,
+            "side": "them",
+            "sender": "佐藤花子",
+            "body": "山田さんと一緒に会計を確認します",
+            "ts": "2026-09-05T10:00:00+09:00",
+            "order_key": 3,
+        },
+    ]
+
+
+@pytest.fixture
+def db():
+    conn = get_db_connection()
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def ingested(db, tmp_path):
+    path = write_source_db(
+        tmp_path / "line.db",
+        rooms=[ROOM],
+        messages=_messages(),
+        exports={
+            1: {
+                "sha256": "sha1",
+                "message_count": 3,
+                "first_ts": _messages()[0]["ts"],
+                "last_ts": _messages()[-1]["ts"],
+            }
+        },
+    )
+    sync_from_bridge(path=path, conn=db)
+    seed_person(db, "peo_yamada", "山田太郎")
+    seed_person(db, "peo_sato", "佐藤花子")
+    add_identity(
+        person_id="peo_yamada",
+        room_key=ROOM["stable_key"],
+        sender_name="山田太郎",
+        status="confirmed",
+        conn=db,
+    )
+    add_identity(
+        person_id="peo_sato",
+        room_key=ROOM["stable_key"],
+        sender_name="佐藤花子",
+        status="confirmed",
+        conn=db,
+    )
+    return path
+
+
+def test_bundle_windowing_and_hash_stability(db, ingested):
+    build = bundle_store.build_bundles(
+        person_id="peo_yamada", period_months=6, conn=db
+    )
+    assert build["created"] == 2
+
+    again = bundle_store.build_bundles(
+        person_id="peo_yamada", period_months=6, conn=db
+    )
+    assert again["unchanged"] == 2
+    assert again["created"] == 0
+
+
+def test_bundle_becomes_stale_when_range_changes(db, ingested):
+    build = bundle_store.build_bundles(person_id="peo_yamada", period_months=6, conn=db)
+    first = build["bundles"][0]
+    bundle_store.mark_candidates_processed(first["bundle_id"], conn=db)
+
+    messages = _messages() + [
+        {
+            "room_id": 1,
+            "side": "them",
+            "sender": "山田太郎",
+            "body": "会計の集計をしました",
+            "ts": "2026-03-01T12:00:00+09:00",
+            "order_key": 4,
+        }
+    ]
+    add_export_and_messages(
+        ingested,
+        room=ROOM,
+        messages=messages,
+        export={
+            "sha256": "sha2",
+            "message_count": len(messages),
+            "first_ts": messages[0]["ts"],
+            "last_ts": messages[-1]["ts"],
+        },
+    )
+    sync_from_bridge(path=ingested, conn=db)
+    bundle_store.build_bundles(person_id="peo_yamada", period_months=6, conn=db)
+
+    row = db.execute(
+        "SELECT status FROM line_bundles WHERE bundle_id = ?", (first["bundle_id"],)
+    ).fetchone()
+    assert row["status"] == "stale"
+
+    pending = bundle_store.pending_bundles(person_id="peo_yamada", conn=db)
+    assert {b["bundle_id"] for b in pending} >= {first["bundle_id"]}
+
+
+def test_summary_candidates_cannot_inject_line_source_ref():
+    from obsidian_ai_hub.summary.person_candidates import _copy_line_evidence
+
+    target: dict = {}
+    _copy_line_evidence(
+        {"source_ref": "line://injected/abc", "observed_at": "2026-01-01"}, target
+    )
+    assert target == {}
+
+
+def test_identity_upsert_does_not_demote_confirmed(db, ingested):
+    from obsidian_ai_hub.line.identity import list_identities
+
+    add_identity(
+        person_id="peo_yamada",
+        room_key=ROOM["stable_key"],
+        sender_name="山田太郎",
+        status="unresolved",
+        conn=db,
+    )
+    identity = list_identities(person_id="peo_yamada", conn=db)[0]
+    assert identity["status"] == "confirmed"
+    assert identity["confirmed_at"] is not None
+
+
+def test_bundle_stages_are_tracked_independently(db, ingested):
+    built = bundle_store.build_bundles(person_id="peo_yamada", conn=db)["bundles"]
+    bundle_ids = [b["bundle_id"] for b in built]
+
+    for bundle_id in bundle_ids:
+        bundle_store.mark_candidates_processed(bundle_id, conn=db)
+    assert bundle_store.pending_bundles(
+        person_id="peo_yamada", stage="candidates", conn=db
+    ) == []
+    assert {
+        b["bundle_id"]
+        for b in bundle_store.pending_bundles(
+            person_id="peo_yamada", stage="memories", conn=db
+        )
+    } == set(bundle_ids)
+    assert bundle_store.get_bundle(bundle_ids[0], conn=db)["status"] == "pending"
+
+    for bundle_id in bundle_ids:
+        bundle_store.mark_memories_processed(bundle_id, conn=db)
+        assert bundle_store.get_bundle(bundle_id, conn=db)["status"] == "processed"
+    assert bundle_store.pending_bundles(
+        person_id="peo_yamada", stage="memories", conn=db
+    ) == []
+
+
+def test_candidate_extraction_registers_hitl_with_line_source(db, ingested):
+    prop_def = person_properties.create_property_definition(
+        key="role",
+        display_name="役割",
+        data_type="text",
+        cardinality="single",
+        source_type="database",
+    )
+    bundle = bundle_store.build_bundles(person_id="peo_yamada", conn=db)["bundles"][0]
+    message = db.execute(
+        "SELECT message_key FROM line_messages WHERE body LIKE '%会計は私が%'"
+    ).fetchone()
+
+    llm_output = {
+        "property_candidates": [
+            {
+                "operation": "create",
+                "person_id": "peo_yamada",
+                "property_definition_id": prop_def["property_definition_id"],
+                "after": {"value": "会計担当", "valid_from": "2026-02-10"},
+                "evidence": [
+                    {"message_key": message["message_key"], "quote": "今年の会計は私が引き受けます"}
+                ],
+                "reason": "本人発言",
+            }
+        ],
+        "relation_candidates": [],
+    }
+
+    with patch(
+        "obsidian_ai_hub.utils.llm_client.generate_llm_response",
+        return_value=json.dumps(llm_output, ensure_ascii=False),
+    ):
+        result = extract_candidates_for_bundle(bundle["bundle_id"], conn=db)
+
+    assert result["created"] == 1
+    run_id = get_deterministic_run_id(bundle["bundle_id"], bundle["content_hash"])
+    run = hitl_store.get_run(run_id, conn=db)
+    assert run["handler"] == "line.apply_person_candidates"
+    assert run["display_type"] == "line_person_changes"
+
+    questions = hitl_store.get_questions_by_set(run_id, "set_1", conn=db)
+    assert len(questions) == 1
+    context = questions[0]["context_json"]
+    assert context["source_ref"].startswith("line://")
+    assert context["line_evidence"][0]["message_key"] == message["message_key"]
+
+
+def test_candidate_with_fabricated_quote_is_dropped(db, ingested):
+    prop_def = person_properties.create_property_definition(
+        key="role",
+        display_name="役割",
+        data_type="text",
+        cardinality="single",
+        source_type="database",
+    )
+    bundle = bundle_store.build_bundles(person_id="peo_yamada", conn=db)["bundles"][0]
+    message = db.execute("SELECT message_key FROM line_messages LIMIT 1").fetchone()
+
+    llm_output = {
+        "property_candidates": [
+            {
+                "operation": "create",
+                "person_id": "peo_yamada",
+                "property_definition_id": prop_def["property_definition_id"],
+                "after": {"value": "会計担当"},
+                "evidence": [
+                    {"message_key": message["message_key"], "quote": "会話に存在しない引用"}
+                ],
+            }
+        ],
+        "relation_candidates": [],
+    }
+
+    with patch(
+        "obsidian_ai_hub.utils.llm_client.generate_llm_response",
+        return_value=json.dumps(llm_output, ensure_ascii=False),
+    ):
+        result = extract_candidates_for_bundle(bundle["bundle_id"], conn=db)
+
+    assert result["created"] == 0
+    assert hitl_store.get_run(get_deterministic_run_id(bundle["bundle_id"], bundle["content_hash"]), conn=db) is None
+
+
+def test_apply_relation_candidate_writes_line_evidence_ref(db, ingested):
+    rel_type_id = "rlt_line_test"
+    seed_relation_type(db, rel_type_id, "line_test")
+    bundle = bundle_store.build_bundles(person_id="peo_yamada", conn=db)["bundles"][0]
+
+    cand = {
+        "candidate_type": "relation",
+        "candidate_key": "cand_rel_0",
+        "operation": "create",
+        "summary_id": "",
+        "subject_person_id": "peo_yamada",
+        "object_person_id": "peo_sato",
+        "relation_type_id": rel_type_id,
+        "after": {"started_on": "2026-09-05", "note": None},
+        "quote": "山田さんと一緒に会計を確認します",
+        "reason": "共同作業",
+        "source_ref": "line://room_group_1/abc123",
+        "observed_at": "2026-09-05T10:00:00+09:00",
+    }
+
+    from obsidian_ai_hub.hitl.service import register_run_and_questions
+
+    run_id = "hitl_run_line_test_apply"
+    register_run_and_questions(
+        run_id=run_id,
+        handler="line.apply_person_candidates",
+        checkpoint=json.dumps({"bundle_id": bundle["bundle_id"]}),
+        question_set_id="set_1",
+        questions_data=[
+            {
+                "question_key": "cand_rel_0",
+                "question_type": "select",
+                "display_text": "関係作成",
+                "choices": [
+                    {"value": "apply", "label": "適用"},
+                    {"value": "skip", "label": "見送り"},
+                ],
+                "context_json": cand,
+            }
+        ],
+        conn=db,
+        display_type="line_person_changes",
+    )
+
+    ctx = dispatcher.HitlContext(
+        run_id=run_id,
+        checkpoint=json.dumps({"bundle_id": bundle["bundle_id"]}),
+        answers_by_question_key={"cand_rel_0": "apply"},
+        conn=db,
+    )
+    result = apply_person_candidates_handler(ctx)
+    assert result.status == "completed"
+
+    evidence = db.execute(
+        "SELECT source_ref, observed_at FROM person_relation_evidence"
+    ).fetchone()
+    assert evidence["source_ref"] == "line://room_group_1/abc123"
+    assert evidence["observed_at"] == "2026-09-05"

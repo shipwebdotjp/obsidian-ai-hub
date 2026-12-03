@@ -23,6 +23,7 @@ EXPECTED_HANDLERS = {
     "agents.ask_user",
     "coding.ask_user",
     "summary.apply_person_candidates",
+    "line.apply_person_candidates",
     "tasks.resolve_target",
     "workflow.hitl_wait",
     "system_maintenance.create_coding_tasks",

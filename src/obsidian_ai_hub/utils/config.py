@@ -77,6 +77,7 @@ _APP_ENV_VARS = [
     "HEALTHCARE_SQLITE_PATH",
     "HEALTHCARE_EXPORT_DIR",
     "HEALTHCARE_IMPORT_STAGING_DIR",
+    "LINE_BRIDGE_DB_PATH",
     "POSTGRES_DB_URL",
     "CODING_ORCHESTRATOR_PROVIDER",
     "CODING_ORCHESTRATOR_MODEL",
@@ -1628,6 +1629,20 @@ else:
     else:
         HEALTHCARE_IMPORT_STAGING_DIR = Path(
             "~/.config/obsidian-ai-hub/healthcare/staging"
+        ).expanduser()
+
+# LINE conversation store (ingested copy of the line-bridge SQLite database)
+_LINE_BRIDGE_DB_PATH_RAW = _optional_path(
+    "LINE_BRIDGE_DB_PATH", "line", "bridge_db_path"
+)
+if IS_TEST_ENV:
+    LINE_BRIDGE_DB_PATH = TEST_WORKSPACE / "line_bridge" / "line.db"
+else:
+    if _LINE_BRIDGE_DB_PATH_RAW is not None:
+        LINE_BRIDGE_DB_PATH = _LINE_BRIDGE_DB_PATH_RAW
+    else:
+        LINE_BRIDGE_DB_PATH = Path(
+            "~/.config/obsidian-ai-hub/line/bridge.db"
         ).expanduser()
 
 if IS_TEST_ENV:

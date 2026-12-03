@@ -323,6 +323,7 @@ def _validate_and_build_property_candidates(
             "reason": str(reason),
             "snapshot": snapshot,
         }
+        _copy_line_evidence(c, cand_obj)
         valid_cands.append(cand_obj)
 
     return valid_cands
@@ -421,6 +422,24 @@ def _validate_and_build_relation_candidates(
             "reason": str(reason),
             "snapshot": snapshot,
         }
+        _copy_line_evidence(c, cand_obj)
         valid_cands.append(cand_obj)
 
     return valid_cands
+
+
+def _copy_line_evidence(source: dict[str, Any], target: dict[str, Any]) -> None:
+    """Carry LINE-specific evidence through the shared validators.
+
+    Only candidates that already carry validated ``line_evidence`` may set a
+    LINE source ref. The daily summary flow shares these validators and must
+    keep its canonical ``summary:{summary_id}`` provenance even if the model
+    emits a stray ``source_ref``.
+    """
+    if not source.get("line_evidence"):
+        return
+    target["line_evidence"] = source["line_evidence"]
+    if source.get("source_ref"):
+        target["source_ref"] = source["source_ref"]
+    if source.get("observed_at"):
+        target["observed_at"] = source["observed_at"]

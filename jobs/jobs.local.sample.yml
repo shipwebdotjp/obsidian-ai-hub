@@ -144,3 +144,13 @@
     hour: 3
     minute: 20
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --cleanup-execution-logs'
+
+# LINE conversation store: copy the latest line-bridge exports into the AI Hub
+# database. Run this after `linebridge daily --source export` finishes.
+- id: line_sync
+  enabled: false
+  schedule:
+    type: daily
+    hour: 4
+    minute: 30
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.cli sync'

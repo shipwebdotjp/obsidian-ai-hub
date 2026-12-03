@@ -70,6 +70,13 @@ def project_approved_memories():
             for ev in m.get("evidence") or []:
                 path = ev.get("path", "")
                 quote = ev.get("quote", "")
+                if path.startswith("line://"):
+                    # LINE evidence quotes are third-party conversation text.
+                    # Keep the provenance pointer, never the verbatim quote.
+                    observed_at = ev.get("observed_at") or ""
+                    suffix = f"（{observed_at}）" if observed_at else ""
+                    evidence_lines.append(f"{path}{suffix}")
+                    continue
                 if "://" in path:
                     evidence_lines.append(f"{path} — 「{quote}」")
                     continue

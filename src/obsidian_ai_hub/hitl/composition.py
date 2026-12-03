@@ -59,6 +59,10 @@ HANDLER_TARGETS: Dict[str, Tuple[str, str]] = {
         "obsidian_ai_hub.summary.person_candidates_handler",
         "apply_person_candidates_handler",
     ),
+    "line.apply_person_candidates": (
+        "obsidian_ai_hub.summary.person_candidates_handler",
+        "apply_person_candidates_handler",
+    ),
     "tasks.resolve_target": ("obsidian_ai_hub.tasks.hitl", "resolve_task_target"),
     "workflow.hitl_wait": ("obsidian_ai_hub.workflow.hitl", "resolve_workflow_hitl"),
     "system_maintenance.create_coding_tasks": (

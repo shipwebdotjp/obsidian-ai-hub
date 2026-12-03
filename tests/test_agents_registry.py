@@ -37,6 +37,8 @@ def test_list_available_tools():
         "research_context_snapshot",
         "research_theme_history_search",
         "activity_search",
+        "line_search",
+        "line_message_context",
         "planner_add_time_entry",
         "periodic_note_read",
         "agent_conversation_search",
