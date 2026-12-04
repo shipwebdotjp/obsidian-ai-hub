@@ -16,6 +16,132 @@ logger = logging.getLogger(__name__)
 PROMPT_PATH = config.BASE_DIR / "config" / "prompts" / "extract_person_candidates.md"
 
 
+# --- Prompt payload projection -------------------------------------------------
+#
+# The extraction prompts only need identity, labels and current values. The
+# service payloads also carry timestamps, nested relation type objects and
+# evidence rows, which are pure noise for the model. Projection happens here so
+# both the daily summary flow and the LINE flow send the same shape, while
+# validation and HITL application keep using the full rows
+# (``_validate_and_build_*``).
+
+
+def build_candidate_prompt_payload(
+    *,
+    db_defs: List[Dict[str, Any]],
+    active_rel_types: List[Dict[str, Any]],
+    existing_properties: List[Dict[str, Any]],
+    existing_relations: List[Dict[str, Any]],
+) -> Dict[str, str]:
+    """Render-ready JSON blocks for the shared person change prompts.
+
+    ``existing_relations`` is expected to be pre-filtered with
+    ``filter_relations_within_confirmed_people``. The returned mapping keeps a
+    fixed key order so the stable blocks can sit at the start of the prompt.
+    """
+    return {
+        "DB_PROPERTY_DEFINITIONS": _dump_prompt_json(
+            [_project_property_definition(d) for d in db_defs]
+        ),
+        "ACTIVE_RELATION_TYPES": _dump_prompt_json(
+            [_project_relation_type(t) for t in active_rel_types]
+        ),
+        "EXISTING_PERSON_PROPERTIES": _dump_prompt_json(
+            [_project_person_property(p) for p in existing_properties]
+        ),
+        "EXISTING_PERSON_RELATIONS": _dump_prompt_json(
+            [_project_person_relation(r) for r in existing_relations]
+        ),
+    }
+
+
+def filter_relations_within_confirmed_people(
+    relations: List[Dict[str, Any]], confirmed_person_ids: set[str]
+) -> List[Dict[str, Any]]:
+    """Drop relations whose other endpoint is not a confirmed person.
+
+    ``_validate_and_build_relation_candidates`` requires both endpoints to be
+    confirmed, so these relations can never become candidates. Filtering them
+    only shrinks the prompt.
+    """
+    return [
+        rel
+        for rel in relations
+        if rel.get("subject_person_id") in confirmed_person_ids
+        and rel.get("object_person_id") in confirmed_person_ids
+    ]
+
+
+def _project_property_definition(defn: Dict[str, Any]) -> Dict[str, Any]:
+    payload = {
+        "property_definition_id": defn["property_definition_id"],
+        "key": defn["key"],
+        "display_name": defn["display_name"],
+        "data_type": defn["data_type"],
+        "cardinality": defn["cardinality"],
+    }
+    if defn.get("aliases"):
+        payload["aliases"] = list(defn["aliases"])
+    if defn.get("options"):
+        payload["options"] = [_project_property_option(o) for o in defn["options"]]
+    return payload
+
+
+def _project_property_option(option: Dict[str, Any]) -> Dict[str, Any]:
+    payload = {
+        "option_key": option["option_key"],
+        "display_name": option["display_name"],
+    }
+    if option.get("aliases"):
+        payload["aliases"] = list(option["aliases"])
+    return payload
+
+
+def _project_relation_type(rel_type: Dict[str, Any]) -> Dict[str, Any]:
+    payload = {
+        "relation_type_id": rel_type["relation_type_id"],
+        "forward_label": rel_type["forward_label"],
+        "reverse_label": rel_type["reverse_label"],
+        "directionality": rel_type["directionality"],
+    }
+    if rel_type.get("description"):
+        payload["description"] = rel_type["description"]
+    return payload
+
+
+def _project_person_property(prop: Dict[str, Any]) -> Dict[str, Any]:
+    # ``value`` already holds the typed value (text/date/number/boolean/select
+    # option key), so the per-type columns are dropped.
+    return {
+        "property_value_id": prop["property_value_id"],
+        "person_id": prop["person_id"],
+        "property_definition_id": prop["property_definition_id"],
+        "property_key": prop["property_key"],
+        "value": prop["value"],
+        "valid_from": prop["valid_from"],
+        "valid_until": prop["valid_until"],
+        "note": prop["note"],
+    }
+
+
+def _project_person_relation(rel: Dict[str, Any]) -> Dict[str, Any]:
+    # The nested ``relation_type`` duplicates ACTIVE_RELATION_TYPES; evidence,
+    # status and timestamps are not used by the prompt.
+    return {
+        "relation_id": rel["relation_id"],
+        "subject_person_id": rel["subject_person_id"],
+        "object_person_id": rel["object_person_id"],
+        "relation_type_id": rel["relation_type_id"],
+        "started_on": rel["started_on"],
+        "ended_on": rel["ended_on"],
+        "note": rel["note"],
+    }
+
+
+def _dump_prompt_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
 def run_person_candidate_extraction_for_summary(
     summary_res: Dict[str, Any],
     target_date: datetime,
@@ -114,16 +240,23 @@ def extract_and_register_person_candidates(
             seen_rel_ids.add(rid)
             existing_relations.append(rel)
 
+    # 両端が確定人物のリレーションのみに絞る（他は候補になり得ない）
+    existing_relations = filter_relations_within_confirmed_people(
+        existing_relations, confirmed_person_ids
+    )
+
     # プロンプトレンダリング
     rendered_prompt = prompt.render_prompt(
         PROMPT_PATH,
         {
-            "GROUND_TRUTH_TEXT": ground_truth_text or "",
+            **build_candidate_prompt_payload(
+                db_defs=db_defs,
+                active_rel_types=active_rel_types,
+                existing_properties=existing_properties,
+                existing_relations=existing_relations,
+            ),
             "CONFIRMED_PEOPLE": json.dumps(confirmed_people, ensure_ascii=False, indent=2),
-            "DB_PROPERTY_DEFINITIONS": json.dumps(db_defs, ensure_ascii=False, indent=2),
-            "EXISTING_PERSON_PROPERTIES": json.dumps(existing_properties, ensure_ascii=False, indent=2),
-            "ACTIVE_RELATION_TYPES": json.dumps(active_rel_types, ensure_ascii=False, indent=2),
-            "EXISTING_PERSON_RELATIONS": json.dumps(existing_relations, ensure_ascii=False, indent=2),
+            "GROUND_TRUTH_TEXT": ground_truth_text or "",
         },
     )
 

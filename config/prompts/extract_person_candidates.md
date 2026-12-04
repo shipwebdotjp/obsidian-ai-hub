@@ -22,36 +22,16 @@
 
 ---
 
-## 入力データ
+## 利用可能なDB専用属性定義（DB_PROPERTY_DEFINITIONS）
 
-### 当日の根拠テキスト（ログ・デイリーノート・要約）
-```text
-$GROUND_TRUTH_TEXT
-```
-
-### 対象日確定人物（CONFIRMED_PEOPLE）
-```json
-$CONFIRMED_PEOPLE
-```
-
-### 利用可能なDB専用属性定義（DB_PROPERTY_DEFINITIONS）
 ```json
 $DB_PROPERTY_DEFINITIONS
 ```
 
-### 対象人物の現在の属性値（EXISTING_PERSON_PROPERTIES）
-```json
-$EXISTING_PERSON_PROPERTIES
-```
+## 利用可能な有効リレーションタイプ（ACTIVE_RELATION_TYPES）
 
-### 利用可能な有効リレーションタイプ（ACTIVE_RELATION_TYPES）
 ```json
 $ACTIVE_RELATION_TYPES
-```
-
-### 対象人物の現在の直接リレーション（EXISTING_PERSON_RELATIONS）
-```json
-$EXISTING_PERSON_RELATIONS
 ```
 
 ---
@@ -166,4 +146,32 @@ $EXISTING_PERSON_RELATIONS
     }
   ]
 }
+```
+
+---
+
+## 入力データ
+
+### 対象日確定人物（CONFIRMED_PEOPLE）
+
+```json
+$CONFIRMED_PEOPLE
+```
+
+### 対象人物の現在の属性値（EXISTING_PERSON_PROPERTIES）
+
+```json
+$EXISTING_PERSON_PROPERTIES
+```
+
+### 対象人物の現在の直接リレーション（EXISTING_PERSON_RELATIONS）
+
+```json
+$EXISTING_PERSON_RELATIONS
+```
+
+### 当日の根拠テキスト（ログ・デイリーノート・要約）
+
+```text
+$GROUND_TRUTH_TEXT
 ```

@@ -22,6 +22,8 @@ from obsidian_ai_hub.line.identity import confirmed_people_in_room
 from obsidian_ai_hub.summary.person_candidates import (
     _validate_and_build_property_candidates,
     _validate_and_build_relation_candidates,
+    build_candidate_prompt_payload,
+    filter_relations_within_confirmed_people,
 )
 from obsidian_ai_hub.utils import config, llm_client, prompt
 from obsidian_ai_hub.web.services import person_properties, person_relations
@@ -197,26 +199,27 @@ def extract_candidates_for_bundle(
                     seen_rel.add(rid)
                     existing_relations.append(rel)
 
+        # 両端が確定人物のリレーションのみに絞る（他は候補になり得ない）
+        existing_relations = filter_relations_within_confirmed_people(
+            existing_relations, confirmed_person_ids
+        )
+
         coverage_note = _coverage_note(bundle)
 
         rendered = prompt.render_prompt(
             PROMPT_PATH,
             {
+                **build_candidate_prompt_payload(
+                    db_defs=db_defs,
+                    active_rel_types=active_rel_types,
+                    existing_properties=existing_properties,
+                    existing_relations=existing_relations,
+                ),
                 "CONFIRMED_PEOPLE": json.dumps(room_people, ensure_ascii=False, indent=2),
                 "ROOM_NAME": bundle["room_display_name"],
                 "PERIOD_START": bundle["period_start"],
                 "PERIOD_END": bundle["period_end"],
                 "COVERAGE_NOTE": coverage_note,
-                "DB_PROPERTY_DEFINITIONS": json.dumps(db_defs, ensure_ascii=False, indent=2),
-                "EXISTING_PERSON_PROPERTIES": json.dumps(
-                    existing_properties, ensure_ascii=False, indent=2
-                ),
-                "ACTIVE_RELATION_TYPES": json.dumps(
-                    active_rel_types, ensure_ascii=False, indent=2
-                ),
-                "EXISTING_PERSON_RELATIONS": json.dumps(
-                    existing_relations, ensure_ascii=False, indent=2
-                ),
                 "MAX_PROPERTY_CANDIDATES": str(MAX_PROPERTY_CANDIDATES),
                 "MAX_RELATION_CANDIDATES": str(MAX_RELATION_CANDIDATES),
                 "CONVERSATION": format_conversation(messages),

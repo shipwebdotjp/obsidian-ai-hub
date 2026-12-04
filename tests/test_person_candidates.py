@@ -324,3 +324,114 @@ def test_candidate_application_handler_skip_on_conflict(test_db, setup_people_an
     cp = json.loads(result.checkpoint)
     assert "cand_attr_invalid" in cp["skipped_candidate_keys"]
     assert "cand_attr_invalid" not in cp["applied_candidate_keys"]
+
+
+def test_prompt_payload_projects_fields_and_drops_unconfirmed_relations():
+    from obsidian_ai_hub.summary.person_candidates import (
+        build_candidate_prompt_payload,
+        filter_relations_within_confirmed_people,
+    )
+
+    relation = {
+        "relation_id": "rel_keep",
+        "subject_person_id": "peo_p1",
+        "object_person_id": "peo_p2",
+        "relation_type_id": "rlt_test_colleague",
+        "started_on": "2026-01-01",
+        "ended_on": None,
+        "note": None,
+        "status": "active",
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+        "relation_type": {"slug": "test_colleague", "is_builtin": False},
+        "evidence": [{"quote": "既存の根拠"}],
+    }
+    unconfirmed = dict(relation, relation_id="rel_drop", object_person_id="peo_x")
+
+    kept = filter_relations_within_confirmed_people(
+        [relation, unconfirmed], {"peo_p1", "peo_p2"}
+    )
+    assert [r["relation_id"] for r in kept] == ["rel_keep"]
+
+    payload = build_candidate_prompt_payload(
+        db_defs=[
+            {
+                "property_definition_id": "propdef_1",
+                "key": "role",
+                "display_name": "役職",
+                "data_type": "text",
+                "cardinality": "single",
+                "source_type": "database",
+                "created_at": "2026-01-01T00:00:00",
+                "updated_at": "2026-01-01T00:00:00",
+                "aliases": [],
+                "options": [],
+            }
+        ],
+        active_rel_types=[
+            {
+                "relation_type_id": "rlt_test_colleague",
+                "slug": "test_colleague",
+                "forward_label": "同僚",
+                "reverse_label": "同僚",
+                "directionality": "symmetric",
+                "description": None,
+                "is_builtin": False,
+                "is_active": True,
+                "created_at": "2026-01-01T00:00:00",
+                "updated_at": "2026-01-01T00:00:00",
+            }
+        ],
+        existing_properties=[
+            {
+                "property_value_id": "propval_1",
+                "person_id": "peo_p1",
+                "property_definition_id": "propdef_1",
+                "property_key": "role",
+                "property_display_name": "役職",
+                "data_type": "text",
+                "cardinality": "single",
+                "source_type": "database",
+                "value": "部長",
+                "value_text": "部長",
+                "value_date": None,
+                "value_number": None,
+                "value_boolean": None,
+                "option_id": None,
+                "option_key": None,
+                "option_display_name": None,
+                "valid_from": None,
+                "valid_until": None,
+                "note": None,
+                "created_at": "2026-01-01T00:00:00",
+                "updated_at": "2026-01-01T00:00:00",
+            }
+        ],
+        existing_relations=kept,
+    )
+
+    prop = json.loads(payload["EXISTING_PERSON_PROPERTIES"])[0]
+    assert prop == {
+        "property_value_id": "propval_1",
+        "person_id": "peo_p1",
+        "property_definition_id": "propdef_1",
+        "property_key": "role",
+        "value": "部長",
+        "valid_from": None,
+        "valid_until": None,
+        "note": None,
+    }
+
+    rel = json.loads(payload["EXISTING_PERSON_RELATIONS"])[0]
+    assert rel["relation_id"] == "rel_keep"
+    assert "relation_type" not in rel
+    assert "evidence" not in rel
+    assert "status" not in rel
+
+    definition = json.loads(payload["DB_PROPERTY_DEFINITIONS"])[0]
+    assert "source_type" not in definition
+    assert "created_at" not in definition
+
+    rel_type = json.loads(payload["ACTIVE_RELATION_TYPES"])[0]
+    assert "is_active" not in rel_type
+

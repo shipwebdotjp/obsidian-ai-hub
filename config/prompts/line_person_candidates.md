@@ -29,43 +29,16 @@
 
 ---
 
-## 入力データ
+## 利用可能なDB専用属性定義（DB_PROPERTY_DEFINITIONS）
 
-### 対象人物
-```json
-$CONFIRMED_PEOPLE
-```
-
-### 対象の部屋と期間
-- 部屋: $ROOM_NAME
-- 期間: $PERIOD_START 〜 $PERIOD_END
-- 観測範囲: $COVERAGE_NOTE
-
-### 利用可能なDB専用属性定義
 ```json
 $DB_PROPERTY_DEFINITIONS
 ```
 
-### 対象人物の現在の属性値
-```json
-$EXISTING_PERSON_PROPERTIES
-```
+## 利用可能な有効リレーションタイプ（ACTIVE_RELATION_TYPES）
 
-### 利用可能な有効リレーションタイプ
 ```json
 $ACTIVE_RELATION_TYPES
-```
-
-### 対象人物の現在の直接リレーション
-```json
-$EXISTING_PERSON_RELATIONS
-```
-
-### 会話ログ
-各行は `[mk=<message_key>] <日時> <発言者> (<side>): <本文>` の形式です。`side=me` は本人の発言です。
-
-```text
-$CONVERSATION
 ```
 
 ---
@@ -120,3 +93,39 @@ $CONVERSATION
 - `update` / `delete` の場合は `property_value_id` または `relation_id` に対象を指定し、`before` に現在値を入れてください。
 - リレーションの相手や種類を変える場合は、既存の `delete` と新しい `create` の2件に分けてください。
 - 自己関係（同じ人物どうし）は作らないでください。
+
+---
+
+## 入力データ
+
+### 対象の部屋と期間
+
+- 部屋: $ROOM_NAME
+- 期間: $PERIOD_START 〜 $PERIOD_END
+- 観測範囲: $COVERAGE_NOTE
+
+### 対象人物（CONFIRMED_PEOPLE）
+
+```json
+$CONFIRMED_PEOPLE
+```
+
+### 対象人物の現在の属性値（EXISTING_PERSON_PROPERTIES）
+
+```json
+$EXISTING_PERSON_PROPERTIES
+```
+
+### 対象人物の現在の直接リレーション（EXISTING_PERSON_RELATIONS）
+
+```json
+$EXISTING_PERSON_RELATIONS
+```
+
+### 会話ログ
+
+各行は `[mk=<message_key>] <日時> <発言者> (<side>): <本文>` の形式です。`side=me` は本人の発言です。
+
+```text
+$CONVERSATION
+```
