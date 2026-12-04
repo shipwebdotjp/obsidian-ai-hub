@@ -133,6 +133,69 @@ describe("LineIdentitiesTab", () => {
     expect(peopleApi.reopenLineIdentity).toHaveBeenCalledWith("lid_1");
   });
 
+  it("ヘッダーのチェックで表示中をすべて選択・解除し、まとめて確定できる", async () => {
+    const user = userEvent.setup();
+    const unresolved2: LineIdentity = {
+      ...unresolved,
+      identity_id: "lid_4",
+      person_id: "peo_dave",
+      person_display_name: "Dave",
+      sender_name: "Dave",
+    };
+    vi.mocked(peopleApi.fetchLineIdentities).mockResolvedValue([
+      unresolved,
+      unresolved2,
+      confirmed,
+      ignored,
+    ]);
+    vi.mocked(peopleApi.confirmLineIdentity).mockImplementation(async (identityId) => {
+      const base = identityId === "lid_1" ? unresolved : unresolved2;
+      return {
+        ...base,
+        status: "confirmed",
+        confirmed_at: "2026-12-04T14:00:00+09:00",
+      };
+    });
+    renderTab();
+
+    await screen.findAllByText("Alice");
+    const header = screen.getByRole("checkbox", {
+      name: "表示中をすべて選択",
+    }) as HTMLInputElement;
+    await user.click(header);
+    let rowCheckboxes = screen
+      .getAllByRole("checkbox")
+      .filter((checkbox) => checkbox !== header) as HTMLInputElement[];
+    expect(rowCheckboxes).toHaveLength(2);
+    expect(rowCheckboxes.every((checkbox) => checkbox.checked)).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "チェックしたものを確定（2）" })
+    ).toBeEnabled();
+
+    await user.click(header);
+    rowCheckboxes = screen
+      .getAllByRole("checkbox")
+      .filter((checkbox) => checkbox !== header) as HTMLInputElement[];
+    expect(rowCheckboxes.every((checkbox) => !checkbox.checked)).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "チェックしたものを確定（0）" })
+    ).toBeDisabled();
+
+    await user.click(header);
+    await user.click(
+      screen.getByRole("button", { name: "チェックしたものを確定（2）" })
+    );
+    await waitFor(() => {
+      expect(peopleApi.confirmLineIdentity).toHaveBeenCalledTimes(2);
+    });
+    expect(peopleApi.confirmLineIdentity).toHaveBeenCalledWith("lid_1");
+    expect(peopleApi.confirmLineIdentity).toHaveBeenCalledWith("lid_4");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "未確定（0）" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "確定済み（3）" })).toBeInTheDocument();
+    });
+  });
+
   it("人物・ルーム・送信者を選んで手動対応を追加できる", async () => {
     const user = userEvent.setup();
     vi.mocked(peopleApi.createLineIdentity).mockResolvedValue({

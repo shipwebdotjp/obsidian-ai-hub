@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Person } from "../../api/types";
 import { getErrorMessage } from "../../utils/error";
 import {
@@ -70,6 +70,9 @@ export default function LineIdentitiesTab({ people }: LineIdentitiesTabProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [suggesting, setSuggesting] = useState(false);
   const [actionId, setActionId] = useState<string | null>(null);
+  const [bulkConfirming, setBulkConfirming] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const headerCheckboxRef = useRef<HTMLInputElement>(null);
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [personId, setPersonId] = useState("");
@@ -92,8 +95,30 @@ export default function LineIdentitiesTab({ people }: LineIdentitiesTabProps) {
   const visibleIdentities = identities.filter(
     (identity) => identity.status === statusFilter
   );
+  const selectableVisible = visibleIdentities.filter(
+    (identity) => identity.status !== "confirmed"
+  );
+  const selectedVisible = selectableVisible.filter((identity) =>
+    selectedIds.has(identity.identity_id)
+  );
+  const confirmableSelected = selectedVisible;
+  const allVisibleSelected =
+    selectableVisible.length > 0 &&
+    selectableVisible.every((identity) => selectedIds.has(identity.identity_id));
+  const someVisibleSelected = selectedVisible.length > 0;
 
   const selectedSender = senders.find((sender) => sender.sender_name === senderName);
+
+  useEffect(() => {
+    if (headerCheckboxRef.current) {
+      headerCheckboxRef.current.indeterminate =
+        someVisibleSelected && !allVisibleSelected;
+    }
+  }, [someVisibleSelected, allVisibleSelected]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [statusFilter]);
 
   const loadIdentities = useCallback(async () => {
     setLoading(true);
@@ -101,6 +126,7 @@ export default function LineIdentitiesTab({ people }: LineIdentitiesTabProps) {
     setIdentitiesError(null);
     try {
       setIdentities(await peopleApi.fetchLineIdentities());
+      setSelectedIds(new Set());
     } catch (e) {
       setIdentitiesLoadFailed(true);
       setIdentitiesError(getErrorMessage(e, "LINE対応の読み込みに失敗しました。"));
@@ -201,12 +227,74 @@ export default function LineIdentitiesTab({ people }: LineIdentitiesTabProps) {
       setIdentities((current) =>
         current.map((item) => (item.identity_id === updated.identity_id ? updated : item))
       );
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        next.delete(identity.identity_id);
+        return next;
+      });
       void refreshSenders(roomKey);
       setNotice(`${updated.person_display_name} さんの対応を「${STATUS_LABELS[updated.status]}」にしました。`);
     } catch (e) {
       setError(getErrorMessage(e, "対応の更新に失敗しました。"));
     } finally {
       setActionId(null);
+    }
+  };
+
+  const handleToggleAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+      return;
+    }
+    setSelectedIds(
+      new Set(selectableVisible.map((identity) => identity.identity_id))
+    );
+  };
+
+  const handleToggleOne = (identityId: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(identityId)) {
+        next.delete(identityId);
+      } else {
+        next.add(identityId);
+      }
+      return next;
+    });
+  };
+
+  const handleBulkConfirm = async () => {
+    if (confirmableSelected.length === 0 || bulkConfirming) return;
+    setBulkConfirming(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const targets = confirmableSelected;
+      const results = await Promise.allSettled(
+        targets.map((identity) => peopleApi.confirmLineIdentity(identity.identity_id))
+      );
+      const updatedById = new Map<string, LineIdentity>();
+      const failedIds: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") {
+          updatedById.set(result.value.identity_id, result.value);
+        } else {
+          failedIds.push(targets[index].identity_id);
+        }
+      });
+      setIdentities((current) =>
+        current.map((item) => updatedById.get(item.identity_id) ?? item)
+      );
+      setSelectedIds(new Set(failedIds));
+      if (updatedById.size > 0) {
+        setNotice(`${updatedById.size}件の対応を確定しました。`);
+      }
+      if (failedIds.length > 0) {
+        setError(`${failedIds.length}件の確定に失敗しました。選び直して再実行してください。`);
+      }
+      void refreshSenders(roomKey);
+    } finally {
+      setBulkConfirming(false);
     }
   };
 
@@ -353,23 +441,34 @@ export default function LineIdentitiesTab({ people }: LineIdentitiesTabProps) {
         </form>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
-        {STATUS_ORDER.map((status) => {
-          const active = statusFilter === status;
-          return (
-            <button
-              key={status}
-              onClick={() => setStatusFilter(status)}
-              className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
-                active
-                  ? "bg-slate-800 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {STATUS_LABELS[status]}（{counts[status]}）
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {STATUS_ORDER.map((status) => {
+            const active = statusFilter === status;
+            return (
+              <button
+                key={status}
+                onClick={() => setStatusFilter(status)}
+                className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
+                  active
+                    ? "bg-slate-800 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {STATUS_LABELS[status]}（{counts[status]}）
+              </button>
+            );
+          })}
+        </div>
+        <button
+          onClick={() => void handleBulkConfirm()}
+          disabled={confirmableSelected.length === 0 || bulkConfirming}
+          className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        >
+          {bulkConfirming
+            ? "確定中..."
+            : `チェックしたものを確定（${confirmableSelected.length}）`}
+        </button>
       </div>
 
       {loading ? (
@@ -393,6 +492,17 @@ export default function LineIdentitiesTab({ people }: LineIdentitiesTabProps) {
           <table className="min-w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-500">
               <tr>
+                <th className="w-10 px-3 py-2 font-medium">
+                  <input
+                    ref={headerCheckboxRef}
+                    type="checkbox"
+                    aria-label="表示中をすべて選択"
+                    checked={allVisibleSelected}
+                    onChange={handleToggleAll}
+                    disabled={bulkConfirming || selectableVisible.length === 0}
+                    className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 disabled:cursor-not-allowed"
+                  />
+                </th>
                 <th className="px-3 py-2 font-medium">AI Hub の人物</th>
                 <th className="px-3 py-2 font-medium">LINE送信者名</th>
                 <th className="px-3 py-2 font-medium">トークルーム</th>
@@ -404,9 +514,19 @@ export default function LineIdentitiesTab({ people }: LineIdentitiesTabProps) {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleIdentities.map((identity) => {
-                const busy = actionId === identity.identity_id;
+                const busy = actionId === identity.identity_id || bulkConfirming;
                 return (
                   <tr key={identity.identity_id} className="align-middle">
+                    <td className="px-3 py-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`${identity.person_display_name} と ${identity.sender_name} を選択`}
+                        checked={selectedIds.has(identity.identity_id)}
+                        onChange={() => handleToggleOne(identity.identity_id)}
+                        disabled={bulkConfirming || identity.status === "confirmed"}
+                        className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 disabled:cursor-not-allowed"
+                      />
+                    </td>
                     <td className="px-3 py-2 font-medium text-slate-800">
                       {identity.person_display_name}
                     </td>
