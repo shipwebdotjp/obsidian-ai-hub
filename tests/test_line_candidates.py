@@ -143,7 +143,7 @@ def test_bundle_becomes_stale_when_range_changes(db, ingested):
     bundle_store.build_bundles(person_id="peo_yamada", period_months=6, conn=db)
 
     row = db.execute(
-        "SELECT status FROM line_bundles WHERE bundle_id = ?", (first["bundle_id"],)
+        "SELECT status FROM line_room_bundles WHERE bundle_id = ?", (first["bundle_id"],)
     ).fetchone()
     assert row["status"] == "stale"
 
@@ -201,6 +201,142 @@ def test_bundle_stages_are_tracked_independently(db, ingested):
     ) == []
 
 
+def test_shared_room_bundle_is_reused_by_confirmed_people(db, ingested):
+    first = bundle_store.build_bundles(
+        person_id="peo_yamada", period_months=6, conn=db
+    )
+    assert first["created"] == 2
+
+    second = bundle_store.build_bundles(
+        person_id="peo_sato", period_months=6, conn=db
+    )
+    assert second["created"] == 0
+    assert second["updated"] == 0
+    assert second["unchanged"] == 2
+    assert {b["bundle_id"] for b in first["bundles"]} == {
+        b["bundle_id"] for b in second["bundles"]
+    }
+
+    yamada_pending = {
+        b["bundle_id"]
+        for b in bundle_store.pending_bundles(
+            person_id="peo_yamada", stage="candidates", conn=db
+        )
+    }
+    sato_pending = {
+        b["bundle_id"]
+        for b in bundle_store.pending_bundles(
+            person_id="peo_sato", stage="candidates", conn=db
+        )
+    }
+    assert yamada_pending == sato_pending
+    assert len(yamada_pending) == 2
+
+
+def test_new_confirmed_person_restages_room_bundle_once(db, ingested):
+    build = bundle_store.build_bundles(
+        person_id="peo_yamada", period_months=6, conn=db
+    )
+    first_stage_keys = {
+        b["bundle_id"]: b["stage_key"] for b in build["bundles"]
+    }
+    for bundle_id in first_stage_keys:
+        bundle_store.mark_candidates_processed(bundle_id, conn=db)
+        bundle_store.mark_memories_processed(bundle_id, conn=db)
+
+    seed_person(db, "peo_suzuki", "鈴木一郎")
+    add_identity(
+        person_id="peo_suzuki",
+        room_key=ROOM["stable_key"],
+        sender_name="佐藤花子",
+        status="confirmed",
+        conn=db,
+    )
+
+    rebuilt = bundle_store.build_bundles(
+        person_id="peo_yamada", period_months=6, conn=db
+    )
+    assert rebuilt["updated"] == 2
+    for bundle in rebuilt["bundles"]:
+        assert bundle["stage_key"] != first_stage_keys[bundle["bundle_id"]]
+        row = db.execute(
+            "SELECT status FROM line_room_bundles WHERE bundle_id = ?",
+            (bundle["bundle_id"],),
+        ).fetchone()
+        assert row["status"] == "stale"
+
+    pending = bundle_store.pending_bundles(
+        person_id="peo_suzuki", stage="candidates", conn=db
+    )
+    assert {b["bundle_id"] for b in pending} == set(first_stage_keys)
+
+
+def test_extraction_refreshes_people_when_confirmed_set_changed(db, ingested):
+    person_properties.create_property_definition(
+        key="role",
+        display_name="役割",
+        data_type="text",
+        cardinality="single",
+        source_type="database",
+    )
+    bundle = bundle_store.build_bundles(
+        person_id="peo_yamada", period_months=6, conn=db
+    )["bundles"][0]
+    bundle_store.mark_candidates_processed(bundle["bundle_id"], conn=db)
+    bundle_store.mark_memories_processed(bundle["bundle_id"], conn=db)
+
+    seed_person(db, "peo_suzuki", "鈴木一郎")
+    add_identity(
+        person_id="peo_suzuki",
+        room_key=ROOM["stable_key"],
+        sender_name="佐藤花子",
+        status="confirmed",
+        conn=db,
+    )
+
+    with patch(
+        "obsidian_ai_hub.utils.llm_client.generate_llm_response",
+        return_value=json.dumps(
+            {"property_candidates": [], "relation_candidates": []},
+            ensure_ascii=False,
+        ),
+    ) as generate:
+        result = extract_candidates_for_bundle(bundle["bundle_id"], conn=db)
+
+    assert generate.call_count == 1
+    assert result["created"] == 0
+    refreshed = bundle_store.get_bundle(bundle["bundle_id"], conn=db)
+    assert "peo_suzuki" in refreshed["person_ids"]
+    pending_ids = {
+        b["bundle_id"]
+        for b in bundle_store.pending_bundles(
+            stage="candidates", room_keys=[ROOM["stable_key"]], conn=db
+        )
+    }
+    assert bundle["bundle_id"] not in pending_ids
+
+
+def test_empty_room_filter_returns_no_pending_bundles(db, ingested):
+    bundle_store.build_bundles(person_id="peo_yamada", conn=db)
+    assert (
+        bundle_store.pending_bundles(
+            stage="candidates", room_keys=[], conn=db
+        )
+        == []
+    )
+
+
+def test_build_bundles_for_rooms_needs_no_person(db, ingested):
+    build = bundle_store.build_bundles_for_rooms(
+        room_keys=[ROOM["stable_key"]], period_months=6, conn=db
+    )
+    assert build["created"] == 2
+    assert all(
+        set(b["person_ids"]) == {"peo_sato", "peo_yamada"}
+        for b in build["bundles"]
+    )
+
+
 def test_candidate_extraction_registers_hitl_with_line_source(db, ingested):
     prop_def = person_properties.create_property_definition(
         key="role",
@@ -237,7 +373,7 @@ def test_candidate_extraction_registers_hitl_with_line_source(db, ingested):
         result = extract_candidates_for_bundle(bundle["bundle_id"], conn=db)
 
     assert result["created"] == 1
-    run_id = get_deterministic_run_id(bundle["bundle_id"], bundle["content_hash"])
+    run_id = get_deterministic_run_id(bundle["bundle_id"], bundle["stage_key"])
     run = hitl_store.get_run(run_id, conn=db)
     assert run["handler"] == "line.apply_person_candidates"
     assert run["display_type"] == "line_person_changes"
@@ -327,7 +463,7 @@ def test_candidate_with_fabricated_quote_is_dropped(db, ingested):
         result = extract_candidates_for_bundle(bundle["bundle_id"], conn=db)
 
     assert result["created"] == 0
-    assert hitl_store.get_run(get_deterministic_run_id(bundle["bundle_id"], bundle["content_hash"]), conn=db) is None
+    assert hitl_store.get_run(get_deterministic_run_id(bundle["bundle_id"], bundle["stage_key"]), conn=db) is None
 
 
 def test_apply_relation_candidate_writes_line_evidence_ref(db, ingested):

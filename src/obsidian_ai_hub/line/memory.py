@@ -74,10 +74,22 @@ def extract_memories_for_bundle(
 
         room_people = confirmed_people_in_room(bundle["room_key"], conn=conn)
         confirmed_ids = {p["person_id"] for p in room_people}
-        if bundle["person_id"] not in confirmed_ids:
+        if not confirmed_ids:
             if not dry_run:
                 bundle_store.mark_incomplete(bundle_id, conn=conn)
-            return {"bundle_id": bundle_id, "created": 0, "skipped": "unconfirmed_person"}
+            return {"bundle_id": bundle_id, "created": 0, "skipped": "no_confirmed_people"}
+        if bundle_store.make_person_set_hash(
+            confirmed_ids
+        ) != bundle["person_set_hash"]:
+            if dry_run:
+                return {
+                    "bundle_id": bundle_id,
+                    "created": 0,
+                    "skipped": "people_changed",
+                }
+            bundle = bundle_store.update_bundle_people(
+                bundle_id, room_people, conn=conn
+            )
 
         messages_by_key = {m["message_key"]: m for m in messages}
         existing = (
@@ -194,9 +206,45 @@ def extract_memories_for_bundle(
             conn.close()
 
 
+def _extract_memories_for_pending(
+    pending: list[dict[str, Any]],
+    *,
+    conn: sqlite3.Connection,
+    dry_run: bool,
+) -> dict[str, Any]:
+    existing = _load_existing_memories(conn)
+    results: list[dict[str, Any]] = []
+    for bundle in pending:
+        result = extract_memories_for_bundle(
+            bundle["bundle_id"],
+            conn=conn,
+            dry_run=dry_run,
+            existing_memories=existing,
+        )
+        results.append(result)
+        if not dry_run:
+            existing.extend(result.get("created_items") or [])
+    created = sum(r.get("created", 0) for r in results)
+    if created and not dry_run:
+        try:
+            from obsidian_ai_hub.memory.consolidation import (
+                consolidate_candidate_proposals,
+            )
+
+            consolidate_candidate_proposals()
+        except Exception:
+            logger.exception("Candidate consolidation failed after LINE extraction")
+    return {
+        "bundles": len(pending),
+        "created": created,
+        "dry_run": dry_run,
+    }
+
+
 def extract_memories_for_person(
     person_id: str,
     *,
+    room_keys: Optional[list[str]] = None,
     limit: Optional[int] = None,
     dry_run: bool = False,
     conn: Optional[sqlite3.Connection] = None,
@@ -208,36 +256,49 @@ def extract_memories_for_person(
         close_conn = True
     try:
         pending = bundle_store.pending_bundles(
-            person_id=person_id, stage="memories", limit=limit, conn=conn
+            person_id=person_id,
+            room_keys=room_keys,
+            stage="memories",
+            limit=limit,
+            conn=conn,
         )
-        existing = _load_existing_memories(conn)
-        results: list[dict[str, Any]] = []
-        for bundle in pending:
-            result = extract_memories_for_bundle(
-                bundle["bundle_id"],
-                conn=conn,
-                dry_run=dry_run,
-                existing_memories=existing,
-            )
-            results.append(result)
-            if not dry_run:
-                existing.extend(result.get("created_items") or [])
-        created = sum(r.get("created", 0) for r in results)
-        if created and not dry_run:
-            try:
-                from obsidian_ai_hub.memory.consolidation import (
-                    consolidate_candidate_proposals,
-                )
+        result = _extract_memories_for_pending(
+            pending, conn=conn, dry_run=dry_run
+        )
+        return {"person_id": person_id, **result}
+    finally:
+        if close_conn:
+            conn.close()
 
-                consolidate_candidate_proposals()
-            except Exception:
-                logger.exception("Candidate consolidation failed after LINE extraction")
-        return {
-            "person_id": person_id,
-            "bundles": len(pending),
-            "created": created,
-            "dry_run": dry_run,
-        }
+
+def extract_memories_for_rooms(
+    room_keys: list[str],
+    *,
+    limit: Optional[int] = None,
+    dry_run: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
+) -> dict[str, Any]:
+    """Process every memory-pending room bundle, then consolidate once."""
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
+    try:
+        rooms = sorted(set(room_keys))
+        if not rooms:
+            return {
+                "room_keys": [],
+                "bundles": 0,
+                "created": 0,
+                "dry_run": dry_run,
+            }
+        pending = bundle_store.pending_bundles(
+            room_keys=rooms, stage="memories", limit=limit, conn=conn
+        )
+        result = _extract_memories_for_pending(
+            pending, conn=conn, dry_run=dry_run
+        )
+        return {"room_keys": rooms, **result}
     finally:
         if close_conn:
             conn.close()

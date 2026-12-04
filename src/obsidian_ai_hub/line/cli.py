@@ -8,6 +8,7 @@ Run from the repository root:
     uv run -m obsidian_ai_hub.line.cli identities add --person-id peo_x \
         --room-key <room_key> --sender "山田太郎"
     uv run -m obsidian_ai_hub.line.cli inventory --person-id peo_x
+    uv run -m obsidian_ai_hub.line.cli inventory --room <room_key>
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from typing import Any, Optional
 from obsidian_ai_hub.line import bundles as bundle_store
 from obsidian_ai_hub.line import ingest as ingest_store
 from obsidian_ai_hub.line import memory as memory_store
+from obsidian_ai_hub.line.bundles import build_bundles_for_rooms
 from obsidian_ai_hub.line.candidates import extract_candidates_for_bundle
 from obsidian_ai_hub.line.identity import (
     add_identity,
@@ -28,6 +30,7 @@ from obsidian_ai_hub.line.identity import (
     set_status,
     suggest_identities,
 )
+from obsidian_ai_hub.line.memory import extract_memories_for_rooms
 from obsidian_ai_hub.line.tools import message_context, search_messages
 
 
@@ -88,14 +91,25 @@ def _cmd_identities(args: argparse.Namespace) -> int:
 
 
 def _cmd_bundles(args: argparse.Namespace) -> int:
-    _print(
-        bundle_store.build_bundles(
-            person_id=args.person_id,
-            period_months=args.months,
-            room_keys=args.room or None,
-            rebuild=args.rebuild,
+    if args.person_id:
+        _print(
+            bundle_store.build_bundles(
+                person_id=args.person_id,
+                period_months=args.months,
+                room_keys=args.room or None,
+                rebuild=args.rebuild,
+            )
         )
-    )
+    elif args.room:
+        _print(
+            build_bundles_for_rooms(
+                room_keys=args.room,
+                period_months=args.months,
+                rebuild=args.rebuild,
+            )
+        )
+    else:
+        raise SystemExit("--person-id または --room が必要です")
     return 0
 
 
@@ -105,17 +119,27 @@ def _cmd_extract(args: argparse.Namespace) -> int:
             extract_candidates_for_bundle(args.bundle_id, dry_run=args.dry_run)
         )
         return 0
-    if not args.person_id:
-        raise SystemExit("--bundle-id または --person-id が必要です")
+    if not args.person_id and not args.room:
+        raise SystemExit("--bundle-id、--person-id、--room のいずれかが必要です")
 
     pending = bundle_store.pending_bundles(
-        person_id=args.person_id, stage="candidates", limit=args.limit
+        person_id=args.person_id,
+        room_keys=args.room or None,
+        stage="candidates",
+        limit=args.limit,
     )
     results = [
         extract_candidates_for_bundle(b["bundle_id"], dry_run=args.dry_run)
         for b in pending
     ]
-    _print({"person_id": args.person_id, "bundles": len(pending), "results": results})
+    _print(
+        {
+            "person_id": args.person_id,
+            "room_keys": args.room or [],
+            "bundles": len(pending),
+            "results": results,
+        }
+    )
     return 0
 
 
@@ -127,33 +151,70 @@ def _cmd_memory(args: argparse.Namespace) -> int:
             )
         )
         return 0
-    if not args.person_id:
-        raise SystemExit("--bundle-id または --person-id が必要です")
-    _print(
-        memory_store.extract_memories_for_person(
-            args.person_id, limit=args.limit, dry_run=args.dry_run
+    if not args.person_id and not args.room:
+        raise SystemExit("--bundle-id、--person-id、--room のいずれかが必要です")
+    if args.person_id:
+        _print(
+            memory_store.extract_memories_for_person(
+                args.person_id,
+                room_keys=args.room or None,
+                limit=args.limit,
+                dry_run=args.dry_run,
+            )
         )
-    )
+    else:
+        _print(
+            extract_memories_for_rooms(
+                args.room, limit=args.limit, dry_run=args.dry_run
+            )
+        )
     return 0
 
 
 def _cmd_inventory(args: argparse.Namespace) -> int:
-    built = bundle_store.build_bundles(
-        person_id=args.person_id,
-        period_months=args.months,
-    )
-    candidate_bundles = bundle_store.pending_bundles(
-        person_id=args.person_id, stage="candidates", limit=args.limit
-    )
+    if not args.person_id and not args.room:
+        raise SystemExit("--person-id または --room が必要です")
+
+    if args.person_id:
+        built = bundle_store.build_bundles(
+            person_id=args.person_id,
+            period_months=args.months,
+            room_keys=args.room or None,
+        )
+        candidate_bundles = bundle_store.pending_bundles(
+            person_id=args.person_id,
+            room_keys=args.room or None,
+            stage="candidates",
+            limit=args.limit,
+        )
+    else:
+        built = build_bundles_for_rooms(
+            room_keys=args.room,
+            period_months=args.months,
+        )
+        candidate_bundles = bundle_store.pending_bundles(
+            room_keys=args.room, stage="candidates", limit=args.limit
+        )
+
     candidate_results = [
         extract_candidates_for_bundle(bundle["bundle_id"], dry_run=args.dry_run)
         for bundle in candidate_bundles
     ]
-    memory_result = memory_store.extract_memories_for_person(
-        args.person_id, limit=args.limit, dry_run=args.dry_run
-    )
+    if args.person_id:
+        memory_result = memory_store.extract_memories_for_person(
+            args.person_id,
+            room_keys=args.room or None,
+            limit=args.limit,
+            dry_run=args.dry_run,
+        )
+    else:
+        memory_result = extract_memories_for_rooms(
+            args.room, limit=args.limit, dry_run=args.dry_run
+        )
     _print(
         {
+            "person_id": args.person_id,
+            "room_keys": args.room or [],
             "build": built,
             "candidates": {
                 "bundles": len(candidate_bundles),
@@ -215,7 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
     identities.set_defaults(func=_cmd_identities)
 
     bundles = sub.add_parser("bundles", help="会話束を作る")
-    bundles.add_argument("--person-id", required=True)
+    bundles.add_argument("--person-id")
     bundles.add_argument("--months", type=int, default=6)
     bundles.add_argument("--room", action="append")
     bundles.add_argument("--rebuild", action="store_true")
@@ -224,6 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract = sub.add_parser("extract", help="人物属性・関係の候補を抽出")
     extract.add_argument("--bundle-id")
     extract.add_argument("--person-id")
+    extract.add_argument("--room", action="append")
     extract.add_argument("--limit", type=int)
     extract.add_argument("--dry-run", action="store_true")
     extract.set_defaults(func=_cmd_extract)
@@ -231,12 +293,14 @@ def build_parser() -> argparse.ArgumentParser:
     memory = sub.add_parser("memory", help="長期記憶の候補を抽出")
     memory.add_argument("--bundle-id")
     memory.add_argument("--person-id")
+    memory.add_argument("--room", action="append")
     memory.add_argument("--limit", type=int)
     memory.add_argument("--dry-run", action="store_true")
     memory.set_defaults(func=_cmd_memory)
 
-    inventory = sub.add_parser("inventory", help="1人ぶんの棚卸しを実行")
-    inventory.add_argument("--person-id", required=True)
+    inventory = sub.add_parser("inventory", help="1人または1部屋ぶんの棚卸しを実行")
+    inventory.add_argument("--person-id")
+    inventory.add_argument("--room", action="append")
     inventory.add_argument("--months", type=int, default=6)
     inventory.add_argument("--limit", type=int)
     inventory.add_argument("--dry-run", action="store_true")

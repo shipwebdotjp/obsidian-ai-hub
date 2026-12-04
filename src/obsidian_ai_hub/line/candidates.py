@@ -40,13 +40,14 @@ def line_ref(room_key: str, message_key: str) -> str:
     return f"line://{room_key}/{message_key}"
 
 
-def get_deterministic_run_id(bundle_id: str, content_hash: str) -> str:
-    """One HITL run per bundle content snapshot.
+def get_deterministic_run_id(bundle_id: str, stage_key: str) -> str:
+    """One HITL run per room bundle stage snapshot.
 
-    Including the content hash means a stale bundle (the export changed the
-    conversation) gets a new review run instead of silently reusing the old one.
+    The stage key covers both the message content and the confirmed people in
+    the room. A new export or a newly confirmed person therefore gets a new
+    review run instead of silently reusing an old one.
     """
-    return f"hitl_run_line_person_{bundle_id}_{content_hash[:10]}"
+    return f"hitl_run_line_person_{bundle_id}_{stage_key[:10]}"
 
 
 def format_conversation(messages: list[dict[str, Any]]) -> str:
@@ -139,14 +140,6 @@ def extract_candidates_for_bundle(
 
     try:
         bundle = bundle_store.get_bundle(bundle_id, conn=conn)
-        run_id = get_deterministic_run_id(bundle_id, bundle["content_hash"])
-
-        existing_run = get_run(run_id, conn=conn)
-        if existing_run is not None:
-            if not dry_run:
-                bundle_store.mark_candidates_processed(bundle_id, run_id=run_id, conn=conn)
-            return {"bundle_id": bundle_id, "run_id": run_id, "skipped": "existing_run"}
-
         messages = load_bundle_messages(bundle_id, conn=conn)
         if not messages:
             if not dry_run:
@@ -155,10 +148,27 @@ def extract_candidates_for_bundle(
 
         room_people = confirmed_people_in_room(bundle["room_key"], conn=conn)
         confirmed_person_ids = {p["person_id"] for p in room_people}
-        if bundle["person_id"] not in confirmed_person_ids:
+        if not confirmed_person_ids:
             if not dry_run:
                 bundle_store.mark_incomplete(bundle_id, conn=conn)
-            return {"bundle_id": bundle_id, "skipped": "unconfirmed_person"}
+            return {"bundle_id": bundle_id, "skipped": "no_confirmed_people"}
+        if bundle_store.make_person_set_hash(
+            confirmed_person_ids
+        ) != bundle["person_set_hash"]:
+            if dry_run:
+                return {"bundle_id": bundle_id, "skipped": "people_changed"}
+            bundle = bundle_store.update_bundle_people(
+                bundle_id, room_people, conn=conn
+            )
+
+        run_id = get_deterministic_run_id(bundle_id, bundle["stage_key"])
+        existing_run = get_run(run_id, conn=conn)
+        if existing_run is not None:
+            if not dry_run:
+                bundle_store.mark_candidates_processed(
+                    bundle_id, run_id=run_id, conn=conn
+                )
+            return {"bundle_id": bundle_id, "run_id": run_id, "skipped": "existing_run"}
 
         people_map = {p["person_id"]: p["display_name"] for p in room_people}
 
@@ -269,10 +279,10 @@ def extract_candidates_for_bundle(
             checkpoint=json.dumps(
                 {
                     "bundle_id": bundle_id,
-                    "person_id": bundle["person_id"],
                     "room_key": bundle["room_key"],
                     "period_start": bundle["period_start"],
                     "period_end": bundle["period_end"],
+                    "person_ids": sorted(confirmed_person_ids),
                     "applied_candidate_keys": [],
                     "skipped_candidate_keys": [],
                 },
@@ -283,8 +293,9 @@ def extract_candidates_for_bundle(
             conn=conn,
             title=f"{bundle['room_display_name']} {bundle['period_start']}〜{bundle['period_end']} 人物変更候補",
             description=(
-                f"LINE会話（{bundle['person_display_name']} / "
-                f"{bundle['room_display_name']}）から抽出された人物属性・関係の変更候補です。"
+                f"LINE会話（{bundle['room_display_name']} / "
+                f"確定人物 {len(confirmed_person_ids)}名）から抽出された"
+                "人物属性・関係の変更候補です。"
             ),
             display_type=DISPLAY_TYPE,
         )

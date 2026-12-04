@@ -837,6 +837,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 91:
         run_migration_v92(conn)
 
+    if current_version <= 92:
+        run_migration_v93(conn)
+
     return conn
 
 
@@ -2641,6 +2644,217 @@ def run_migration_v92(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 92;")
     conn.commit()
     conn.execute("PRAGMA foreign_keys = ON;")
+
+
+def run_migration_v93(conn: sqlite3.Connection) -> None:
+    """Run migration for version 93 (room-period LINE extraction bundles).
+
+    Candidate and memory extraction already target every confirmed person in
+    the room. Keying bundles by ``(room, period)`` instead of
+    ``(person, room, period)`` makes that one extraction shared by everyone in
+    the room. Existing person bundles are backfilled into the new tables and
+    left in place as legacy history for HITL runs and memory provenance.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_room_bundles (
+            bundle_id TEXT PRIMARY KEY,
+            room_key TEXT NOT NULL REFERENCES line_rooms(room_key) ON DELETE CASCADE,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            person_set_hash TEXT NOT NULL,
+            stage_key TEXT NOT NULL,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            covered_start TEXT,
+            covered_end TEXT,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'processed', 'stale', 'incomplete')),
+            candidates_hash TEXT,
+            memories_hash TEXT,
+            processed_at TEXT,
+            last_run_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(room_key, period_start, period_end)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_room_bundles_room "
+        "ON line_room_bundles(room_key, status);"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_room_bundle_messages (
+            bundle_id TEXT NOT NULL
+                REFERENCES line_room_bundles(bundle_id) ON DELETE CASCADE,
+            message_key TEXT NOT NULL
+                REFERENCES line_messages(message_key) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            PRIMARY KEY(bundle_id, message_key)
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_room_bundle_messages_message "
+        "ON line_room_bundle_messages(message_key);"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_room_bundle_people (
+            bundle_id TEXT NOT NULL
+                REFERENCES line_room_bundles(bundle_id) ON DELETE CASCADE,
+            person_id TEXT NOT NULL
+                REFERENCES people(person_id) ON DELETE CASCADE,
+            display_name TEXT NOT NULL,
+            PRIMARY KEY(bundle_id, person_id)
+        );
+        """
+    )
+
+    rows = conn.execute(
+        """
+        SELECT bundle_id, person_id, room_key, period_start, period_end,
+               content_hash, covered_start, covered_end,
+               candidates_hash, memories_hash, status
+        FROM line_bundles
+        ORDER BY room_key, period_start, period_end, person_id
+        """
+    ).fetchall()
+    groups: dict[tuple[str, str, str], list[sqlite3.Row]] = {}
+    for row in rows:
+        key = (row["room_key"], row["period_start"], row["period_end"])
+        groups.setdefault(key, []).append(row)
+
+    timestamp = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    from obsidian_ai_hub.line.bundles import (
+        make_content_hash,
+        make_person_set_hash,
+        make_room_bundle_id,
+        make_stage_key,
+    )
+
+    bundle_inserts: list[tuple] = []
+    message_inserts: list[tuple] = []
+    people_inserts: list[tuple] = []
+    for (room_key, period_start, period_end), group in groups.items():
+        confirmed_map = {
+            row["person_id"]: row["display_name"]
+            for row in conn.execute(
+                """
+                SELECT i.person_id, p.display_name
+                FROM line_person_identities i
+                JOIN people p ON p.person_id = i.person_id
+                WHERE i.room_key = ? AND i.status = 'confirmed'
+                """,
+                (room_key,),
+            )
+        }
+        person_ids = sorted(confirmed_map)
+        if not person_ids:
+            continue
+        legacy_ids = [row["bundle_id"] for row in group]
+        placeholders = ", ".join("?" for _ in legacy_ids)
+        key_rows = conn.execute(
+            f"""
+            SELECT m.message_key
+            FROM line_bundle_messages bm
+            JOIN line_messages m ON m.message_key = bm.message_key
+            WHERE bm.bundle_id IN ({placeholders})
+              AND m.deleted_at IS NULL
+              AND m.source_kind = 'export'
+              AND m.sent_at IS NOT NULL
+            GROUP BY m.message_key
+            ORDER BY m.sent_at, m.order_key
+            """,
+            legacy_ids,
+        ).fetchall()
+        message_keys = [row["message_key"] for row in key_rows]
+        if not message_keys:
+            continue
+        content_hash = make_content_hash(message_keys)
+        person_set_hash = make_person_set_hash(person_ids)
+        stage_key = make_stage_key(content_hash, person_set_hash)
+
+        legacy_person_ids = {row["person_id"] for row in group}
+        people_unchanged = legacy_person_ids == set(person_ids)
+        candidates_done = people_unchanged and all(
+            row["candidates_hash"] == row["content_hash"] for row in group
+        )
+        memories_done = people_unchanged and all(
+            row["memories_hash"] == row["content_hash"] for row in group
+        )
+        status = "processed" if candidates_done and memories_done else "pending"
+        covered_start = max(
+            (row["covered_start"] for row in group if row["covered_start"]),
+            default=None,
+        )
+        covered_end = min(
+            (row["covered_end"] for row in group if row["covered_end"]),
+            default=None,
+        )
+        bundle_id = make_room_bundle_id(room_key, period_start, period_end)
+
+        bundle_inserts.append(
+            (
+                bundle_id,
+                room_key,
+                period_start,
+                period_end,
+                content_hash,
+                person_set_hash,
+                stage_key,
+                len(message_keys),
+                covered_start,
+                covered_end,
+                status,
+                stage_key if candidates_done else None,
+                stage_key if memories_done else None,
+                timestamp if status == "processed" else None,
+                timestamp,
+                timestamp,
+            )
+        )
+        message_inserts.extend(
+            (bundle_id, message_key, position)
+            for position, message_key in enumerate(message_keys)
+        )
+        people_inserts.extend(
+            (bundle_id, person_id, confirmed_map[person_id])
+            for person_id in person_ids
+        )
+
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO line_room_bundles (
+            bundle_id, room_key, period_start, period_end, content_hash,
+            person_set_hash, stage_key, message_count, covered_start,
+            covered_end, status, candidates_hash, memories_hash,
+            processed_at, last_run_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        """,
+        bundle_inserts,
+    )
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO line_room_bundle_messages (
+            bundle_id, message_key, position
+        ) VALUES (?, ?, ?)
+        """,
+        message_inserts,
+    )
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO line_room_bundle_people (
+            bundle_id, person_id, display_name
+        ) VALUES (?, ?, ?)
+        """,
+        people_inserts,
+    )
+
+    conn.execute("PRAGMA user_version = 93;")
+    conn.commit()
 
 
 def run_migration_v72(conn: sqlite3.Connection) -> None:

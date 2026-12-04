@@ -55,27 +55,34 @@ uv run -m obsidian_ai_hub.line.cli identities ignore --identity-id lid_xxx
 uv run -m obsidian_ai_hub.line.cli identities reopen --identity-id lid_xxx
 ```
 
-## 人物の棚卸し
+## 人物・部屋の棚卸し
 
-対象人物を指定して、全期間の会話を 6 か月ずつの「会話束」に分けて処理します。
+対象人物または対象の LINE ルームを指定して、全期間の会話を 6 か月ずつの「会話束」に分けて処理します。会話束は**部屋×期間**単位で作られ、その部屋の確定人物全員で共有されます。
 
 ```bash
-# 会話束を作る
+# 人物が関係する部屋の会話束を作る
 uv run -m obsidian_ai_hub.line.cli bundles --person-id peo_xxx
+
+# 部屋を直接指定して会話束を作る
+uv run -m obsidian_ai_hub.line.cli bundles --room "list-name:グループ名"
 
 # 属性・関係の候補を抽出（HITL の「LINE人物変更候補」に登録）
 uv run -m obsidian_ai_hub.line.cli extract --person-id peo_xxx
+uv run -m obsidian_ai_hub.line.cli extract --room "list-name:グループ名"
 
 # 長期記憶の候補を抽出（メモリ画面の候補一覧に入る）
 uv run -m obsidian_ai_hub.line.cli memory --person-id peo_xxx
+uv run -m obsidian_ai_hub.line.cli memory --room "list-name:グループ名"
 
 # まとめて実行
 uv run -m obsidian_ai_hub.line.cli inventory --person-id peo_xxx
+uv run -m obsidian_ai_hub.line.cli inventory --room "list-name:グループ名"
 ```
 
-- 会話束は内容ハッシュで管理します。会話が変わっていなければ再処理しません。
+- 会話束は部屋×期間と、その時点の確定人物集合のハッシュで管理します。会話も確定人物も変わっていなければ再処理しません。
+- 共有グループでも、同じ部屋・同じ期間の抽出は1回だけです。別の確定人物を棚卸ししても、処理済みの会話束は LLM に再投入されません。
+- 新しい人物を確定すると、その部屋の会話束は一度だけ再抽出対象になります。
 - 1回の会話束あたり、属性・関係の候補はそれぞれ最大15件、長期記憶の候補は最大10件を目安に抽出します。
-- 共有グループでは、確定人物ごとに同じ会話束を作るため、代表者1人を棚卸しすると同じ会話の重複処理を避けられます。他の確定人物の候補も同じ抽出結果に含まれます。
 - 属性・関係の候補は、通常の人物変更候補と同じく **適用 / 見送り** で承認します。承認された関係には `line://<room>/<message_key>` の根拠が付きます。属性の根拠は承認時の引用として HITL に残り、人物DBには保存しません。
 - 長期記憶の候補はメモリ画面で承認します。保存先スコープは主張の種類で決まります。
   - 本人の性質・好み・約束 → `user`（本人の発言の根拠が必要）
@@ -107,4 +114,4 @@ uv run -m obsidian_ai_hub.line.cli search --context <message_ref> --before 5 --a
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.cli sync'
 ```
 
-棚卸しと候補レビューは量が大きいため、最初は人物を指定して手動で実行することを推奨します。
+棚卸しと候補レビューは量が大きいため、最初は人物または部屋を指定して手動で実行することを推奨します。

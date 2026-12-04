@@ -541,7 +541,7 @@ def load_bundle_messages(
             """
             SELECT m.message_key, m.room_key, m.side, m.sender_name, m.body,
                    m.message_kind, m.sent_at, m.deleted_at, bm.position
-            FROM line_bundle_messages bm
+            FROM line_room_bundle_messages bm
             JOIN line_messages m ON m.message_key = bm.message_key
             WHERE bm.bundle_id = ?
               AND m.deleted_at IS NULL
@@ -662,9 +662,10 @@ def stats_snapshot(conn: Optional[sqlite3.Connection] = None) -> dict[str, Any]:
             "identities_confirmed": scalar(
                 "SELECT COUNT(*) FROM line_person_identities WHERE status = 'confirmed'"
             ),
-            "bundles": scalar("SELECT COUNT(*) FROM line_bundles"),
+            "bundles": scalar("SELECT COUNT(*) FROM line_room_bundles"),
             "bundles_pending": scalar(
-                "SELECT COUNT(*) FROM line_bundles WHERE status IN ('pending', 'stale')"
+                "SELECT COUNT(*) FROM line_room_bundles "
+                "WHERE status IN ('pending', 'stale')"
             ),
         }
     finally:

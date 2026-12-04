@@ -9,7 +9,10 @@ from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.line import bundles as bundle_store
 from obsidian_ai_hub.line.identity import add_identity
 from obsidian_ai_hub.line.ingest import sync_from_bridge
-from obsidian_ai_hub.line.memory import extract_memories_for_bundle
+from obsidian_ai_hub.line.memory import (
+    extract_memories_for_bundle,
+    extract_memories_for_rooms,
+)
 from obsidian_ai_hub.memory.models import get_approved_memories_path
 from obsidian_ai_hub.memory.projection import project_approved_memories
 from tests.line_fixtures import seed_person, write_source_db
@@ -92,6 +95,24 @@ def _keys(db):
     return {
         r["body"]: r["message_key"] for r in db.execute("SELECT body, message_key FROM line_messages")
     }
+
+
+def test_extract_memories_for_rooms_uses_shared_bundle(db, bundle):
+    with patch(
+        "obsidian_ai_hub.utils.llm_client.generate_llm_response",
+        return_value=json.dumps([], ensure_ascii=False),
+    ) as generate:
+        result = extract_memories_for_rooms([ROOM["stable_key"]], conn=db)
+
+    assert generate.call_count == 1
+    assert result["bundles"] == 1
+    assert result["created"] == 0
+    assert (
+        bundle_store.pending_bundles(
+            room_keys=[ROOM["stable_key"]], stage="memories", conn=db
+        )
+        == []
+    )
 
 
 def test_claim_type_controls_scope_and_evidence(db, bundle):
@@ -253,7 +274,7 @@ def test_person_dry_run_does_not_write(db, bundle):
     assert result["created"] == 1
     assert db.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 0
     row = db.execute(
-        "SELECT memories_hash, status FROM line_bundles WHERE bundle_id = ?",
+        "SELECT memories_hash, status FROM line_room_bundles WHERE bundle_id = ?",
         (bundle["bundle_id"],),
     ).fetchone()
     assert row["memories_hash"] is None

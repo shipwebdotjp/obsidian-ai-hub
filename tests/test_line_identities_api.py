@@ -129,14 +129,14 @@ def test_ignore_is_reversible_and_stops_future_extraction(seeded, client):
     conn = memory.get_db_connection()
     try:
         assert (
-            conn.execute("SELECT COUNT(*) FROM line_bundles").fetchone()[0] == 1
+            conn.execute("SELECT COUNT(*) FROM line_room_bundles").fetchone()[0] == 1
         )
         assert (
             bundle_store.build_bundles(person_id="peo_alice", conn=conn)["bundles"]
             == []
         )
         result = line_memory.extract_memories_for_bundle(bundle_id, conn=conn)
-        assert result["skipped"] == "unconfirmed_person"
+        assert result["skipped"] == "no_confirmed_people"
     finally:
         conn.close()
 
