@@ -178,10 +178,86 @@ def test_inventory_defaults_to_monthly_completed_periods():
     args = build_parser().parse_args(["inventory", "--person-id", "peo_x"])
     assert args.months == 1
     assert args.include_current is False
+    assert args.all_rooms is False
 
     args = build_parser().parse_args(["bundles", "--person-id", "peo_x"])
     assert args.months == 1
     assert args.include_current is False
+    assert args.all_rooms is False
+
+    args = build_parser().parse_args(["inventory", "--all-rooms"])
+    assert args.all_rooms is True
+
+
+def test_confirmed_room_keys_returns_rooms_with_confirmed_people(db, ingested):
+    from obsidian_ai_hub.line.identity import confirmed_room_keys
+
+    assert confirmed_room_keys(conn=db) == [ROOM["stable_key"]]
+
+
+def test_bundles_all_rooms_uses_confirmed_rooms(monkeypatch):
+    from obsidian_ai_hub.line import cli
+
+    monkeypatch.setattr(cli, "confirmed_room_keys", lambda: ["room_a", "room_b"])
+    captured = {}
+
+    def fake_build(**kwargs):
+        captured.update(kwargs)
+        return {"room_keys": kwargs["room_keys"], "created": 0}
+
+    monkeypatch.setattr(cli, "build_bundles_for_rooms", fake_build)
+
+    args = cli.build_parser().parse_args(["bundles", "--all-rooms"])
+    assert cli._cmd_bundles(args) == 0
+    assert captured["room_keys"] == ["room_a", "room_b"]
+    assert captured["closed_before"] == dt.date.today()
+
+
+def test_inventory_all_rooms_uses_confirmed_rooms(monkeypatch, capsys):
+    from obsidian_ai_hub.line import cli
+
+    monkeypatch.setattr(cli, "confirmed_room_keys", lambda: ["room_a", "room_b"])
+    build_calls = {}
+    pending_calls = {}
+    memory_calls = {}
+
+    def fake_build(**kwargs):
+        build_calls.update(kwargs)
+        return {"room_keys": kwargs["room_keys"], "created": 0}
+
+    def fake_pending(**kwargs):
+        pending_calls.update(kwargs)
+        return []
+
+    def fake_memories(room_keys, **kwargs):
+        memory_calls["room_keys"] = room_keys
+        memory_calls.update(kwargs)
+        return {"room_keys": room_keys, "bundles": 0, "created": 0}
+
+    monkeypatch.setattr(cli, "build_bundles_for_rooms", fake_build)
+    monkeypatch.setattr(cli.bundle_store, "pending_bundles", fake_pending)
+    monkeypatch.setattr(cli, "extract_memories_for_rooms", fake_memories)
+
+    args = cli.build_parser().parse_args(["inventory", "--all-rooms", "--dry-run"])
+    assert cli._cmd_inventory(args) == 0
+    assert build_calls["room_keys"] == ["room_a", "room_b"]
+    assert pending_calls["room_keys"] == ["room_a", "room_b"]
+    assert memory_calls["room_keys"] == ["room_a", "room_b"]
+    assert memory_calls["dry_run"] is True
+    assert json.loads(capsys.readouterr().out)["room_keys"] == [
+        "room_a",
+        "room_b",
+    ]
+
+
+def test_all_rooms_rejects_explicit_target():
+    from obsidian_ai_hub.line import cli
+
+    args = cli.build_parser().parse_args(
+        ["inventory", "--all-rooms", "--room", "room_a"]
+    )
+    with pytest.raises(SystemExit):
+        cli._cmd_inventory(args)
 
 
 def test_bundle_becomes_stale_when_range_changes(db, ingested):

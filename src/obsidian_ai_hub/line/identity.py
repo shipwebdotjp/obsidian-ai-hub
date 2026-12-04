@@ -166,6 +166,26 @@ def confirmed_identities(
     return list_identities(person_id=person_id, status="confirmed", conn=conn)
 
 
+def confirmed_room_keys(
+    conn: Optional[sqlite3.Connection] = None,
+) -> list[str]:
+    """Return every room that has at least one confirmed identity."""
+    conn, close_conn = _connection(conn)
+    try:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT room_key
+            FROM line_person_identities
+            WHERE status = 'confirmed'
+            ORDER BY room_key
+            """
+        ).fetchall()
+        return [row["room_key"] for row in rows]
+    finally:
+        if close_conn:
+            conn.close()
+
+
 def confirmed_people_in_room(
     room_key: str, conn: Optional[sqlite3.Connection] = None
 ) -> list[dict[str, Any]]:

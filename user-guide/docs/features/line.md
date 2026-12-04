@@ -80,10 +80,14 @@ uv run -m obsidian_ai_hub.line.cli memory --room "list-name:グループ名"
 uv run -m obsidian_ai_hub.line.cli inventory --person-id peo_xxx
 uv run -m obsidian_ai_hub.line.cli inventory --room "list-name:グループ名"
 
+# 確定人物がいる全部屋をまとめて実行
+uv run -m obsidian_ai_hub.line.cli inventory --all-rooms
+
 # 進行中の月も含める
 uv run -m obsidian_ai_hub.line.cli inventory --person-id peo_xxx --include-current
 ```
 
+- `--all-rooms` は、確定人物が1人以上いる全部屋を対象にします。`--person-id` / `--room` とは併用できません。
 - `--months` で会話束の期間幅を変更できます（既定は 1）。以前の 6 か月単位に戻す場合は `--months 6` を指定します。
 - 6 か月単位から 1 か月単位に切り替えると、同じ期間が月単位で作り直されるため、初回だけ再抽出が発生します。
 - 会話束は部屋×期間と、その時点の確定人物集合のハッシュで管理します。会話も確定人物も変わっていなければ再処理しません。
@@ -119,6 +123,15 @@ uv run -m obsidian_ai_hub.line.cli search --context <message_ref> --before 5 --a
     hour: 4
     minute: 30
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.cli sync'
+
+- id: line_inventory_monthly
+  enabled: true
+  schedule:
+    type: monthly
+    day: 1
+    hour: 5
+    minute: 0
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.cli inventory --all-rooms'
 ```
 
-棚卸しと候補レビューは量が大きいため、最初は人物または部屋を指定して手動で実行することを推奨します。定期実行する場合も、`inventory --person-id ...` または `inventory --room ...` を対象ごとに指定してください。既定では完了した月だけを処理するため、毎月 1 回実行すれば前月分が追加されます。
+棚卸しと候補レビューは量が大きいため、最初は人物または部屋を指定して手動で実行することを推奨します。定期実行する場合は `inventory --all-rooms` で、確定人物がいる全部屋をまとめて処理できます。既定では完了した月だけを処理するため、毎月 1 回実行すれば前月分が追加されます。

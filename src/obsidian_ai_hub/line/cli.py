@@ -26,6 +26,7 @@ from obsidian_ai_hub.line.bundles import build_bundles_for_rooms
 from obsidian_ai_hub.line.candidates import extract_candidates_for_bundle
 from obsidian_ai_hub.line.identity import (
     add_identity,
+    confirmed_room_keys,
     delete_identity,
     list_identities,
     set_status,
@@ -92,8 +93,20 @@ def _cmd_identities(args: argparse.Namespace) -> int:
 
 
 def _cmd_bundles(args: argparse.Namespace) -> int:
+    if args.all_rooms and (args.person_id or args.room):
+        raise SystemExit("--all-rooms は --person-id / --room と併用できません")
+
     closed_before = None if args.include_current else dt.date.today()
-    if args.person_id:
+    if args.all_rooms:
+        _print(
+            build_bundles_for_rooms(
+                room_keys=confirmed_room_keys(),
+                period_months=args.months,
+                rebuild=args.rebuild,
+                closed_before=closed_before,
+            )
+        )
+    elif args.person_id:
         _print(
             bundle_store.build_bundles(
                 person_id=args.person_id,
@@ -113,7 +126,7 @@ def _cmd_bundles(args: argparse.Namespace) -> int:
             )
         )
     else:
-        raise SystemExit("--person-id または --room が必要です")
+        raise SystemExit("--all-rooms、--person-id、--room のいずれかが必要です")
     return 0
 
 
@@ -176,12 +189,29 @@ def _cmd_memory(args: argparse.Namespace) -> int:
 
 
 def _cmd_inventory(args: argparse.Namespace) -> int:
-    if not args.person_id and not args.room:
-        raise SystemExit("--person-id または --room が必要です")
+    if args.all_rooms and (args.person_id or args.room):
+        raise SystemExit("--all-rooms は --person-id / --room と併用できません")
+    if not args.all_rooms and not args.person_id and not args.room:
+        raise SystemExit("--all-rooms、--person-id、--room のいずれかが必要です")
 
     closed_before = None if args.include_current else dt.date.today()
 
-    if args.person_id:
+    resolved_room_keys: list[str] = []
+    if args.all_rooms:
+        room_keys = confirmed_room_keys()
+        resolved_room_keys = room_keys
+        built = build_bundles_for_rooms(
+            room_keys=room_keys,
+            period_months=args.months,
+            closed_before=closed_before,
+        )
+        candidate_bundles = bundle_store.pending_bundles(
+            room_keys=room_keys,
+            stage="candidates",
+            limit=args.limit,
+            closed_before=closed_before,
+        )
+    elif args.person_id:
         built = bundle_store.build_bundles(
             person_id=args.person_id,
             period_months=args.months,
@@ -212,7 +242,14 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
         extract_candidates_for_bundle(bundle["bundle_id"], dry_run=args.dry_run)
         for bundle in candidate_bundles
     ]
-    if args.person_id:
+    if args.all_rooms:
+        memory_result = extract_memories_for_rooms(
+            room_keys,
+            limit=args.limit,
+            dry_run=args.dry_run,
+            closed_before=closed_before,
+        )
+    elif args.person_id:
         memory_result = memory_store.extract_memories_for_person(
             args.person_id,
             room_keys=args.room or None,
@@ -230,7 +267,8 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
     _print(
         {
             "person_id": args.person_id,
-            "room_keys": args.room or [],
+            "all_rooms": args.all_rooms,
+            "room_keys": args.room or resolved_room_keys,
             "build": built,
             "candidates": {
                 "bundles": len(candidate_bundles),
@@ -295,6 +333,11 @@ def build_parser() -> argparse.ArgumentParser:
     bundles.add_argument("--person-id")
     bundles.add_argument("--months", type=int, default=1)
     bundles.add_argument("--room", action="append")
+    bundles.add_argument(
+        "--all-rooms",
+        action="store_true",
+        help="確定人物がいる全部屋を対象にする",
+    )
     bundles.add_argument("--rebuild", action="store_true")
     bundles.add_argument(
         "--include-current",
@@ -320,10 +363,15 @@ def build_parser() -> argparse.ArgumentParser:
     memory.set_defaults(func=_cmd_memory)
 
     inventory = sub.add_parser(
-        "inventory", help="1人または1部屋ぶんの棚卸しを実行（既定は完了月のみ）"
+        "inventory", help="1人・1部屋・全部屋の棚卸しを実行（既定は完了月のみ）"
     )
     inventory.add_argument("--person-id")
     inventory.add_argument("--room", action="append")
+    inventory.add_argument(
+        "--all-rooms",
+        action="store_true",
+        help="確定人物がいる全部屋を対象にする",
+    )
     inventory.add_argument("--months", type=int, default=1)
     inventory.add_argument("--limit", type=int)
     inventory.add_argument("--dry-run", action="store_true")
