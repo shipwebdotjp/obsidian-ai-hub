@@ -249,6 +249,51 @@ def test_candidate_extraction_registers_hitl_with_line_source(db, ingested):
     assert context["line_evidence"][0]["message_key"] == message["message_key"]
 
 
+def test_candidate_extraction_allows_more_than_five_property_candidates(db, ingested):
+    property_definitions = [
+        person_properties.create_property_definition(
+            key=f"field_{index}",
+            display_name=f"項目{index}",
+            data_type="text",
+            cardinality="single",
+            source_type="database",
+        )
+        for index in range(6)
+    ]
+    bundle = bundle_store.build_bundles(person_id="peo_yamada", conn=db)["bundles"][0]
+    message = db.execute(
+        "SELECT message_key FROM line_messages WHERE body LIKE '%会計は私が%'"
+    ).fetchone()
+
+    llm_output = {
+        "property_candidates": [
+            {
+                "operation": "create",
+                "person_id": "peo_yamada",
+                "property_definition_id": definition["property_definition_id"],
+                "after": {"value": f"値{index}", "valid_from": "2026-02-10"},
+                "evidence": [
+                    {
+                        "message_key": message["message_key"],
+                        "quote": "今年の会計は私が引き受けます",
+                    }
+                ],
+                "reason": "本人発言",
+            }
+            for index, definition in enumerate(property_definitions)
+        ],
+        "relation_candidates": [],
+    }
+
+    with patch(
+        "obsidian_ai_hub.utils.llm_client.generate_llm_response",
+        return_value=json.dumps(llm_output, ensure_ascii=False),
+    ):
+        result = extract_candidates_for_bundle(bundle["bundle_id"], conn=db)
+
+    assert result["created"] == 6
+
+
 def test_candidate_with_fabricated_quote_is_dropped(db, ingested):
     prop_def = person_properties.create_property_definition(
         key="role",

@@ -32,6 +32,8 @@ PROMPT_PATH = config.BASE_DIR / "config" / "prompts" / "line_person_candidates.m
 HANDLER_NAME = "line.apply_person_candidates"
 DISPLAY_TYPE = "line_person_changes"
 MAX_MESSAGES = 500
+MAX_PROPERTY_CANDIDATES = 15
+MAX_RELATION_CANDIDATES = 15
 
 
 def line_ref(room_key: str, message_key: str) -> str:
@@ -205,6 +207,8 @@ def extract_candidates_for_bundle(
                 "EXISTING_PERSON_RELATIONS": json.dumps(
                     existing_relations, ensure_ascii=False, indent=2
                 ),
+                "MAX_PROPERTY_CANDIDATES": str(MAX_PROPERTY_CANDIDATES),
+                "MAX_RELATION_CANDIDATES": str(MAX_RELATION_CANDIDATES),
                 "CONVERSATION": format_conversation(messages),
             },
         )
@@ -242,8 +246,8 @@ def extract_candidates_for_bundle(
             existing_relations,
         )
 
-        valid_props = valid_props[:5]
-        valid_rels = valid_rels[:5]
+        valid_props = valid_props[:MAX_PROPERTY_CANDIDATES]
+        valid_rels = valid_rels[:MAX_RELATION_CANDIDATES]
 
         questions_data = _build_questions(valid_props, valid_rels)
 
