@@ -62,19 +62,25 @@ def _windows(
     period_months: int,
     *,
     closed_before: Optional[dt.date] = None,
+    since: Optional[dt.date] = None,
+    until: Optional[dt.date] = None,
 ) -> list[tuple[dt.date, dt.date]]:
-    """Return period windows, optionally stopping before an unfinished period.
+    """Return period windows, optionally bounded and stopping before an open period.
 
-    ``closed_before`` is exclusive: a window is kept only when its last day is
-    strictly before that date. Monthly windows therefore exclude the current
-    month until it is over, and a six-month window excludes the current half.
+    ``since`` starts the first window at that month, so callers can begin a new
+    period grid without reprocessing earlier history. ``until`` is inclusive and
+    drops later windows. ``closed_before`` is exclusive: a window is kept only
+    when its last day is strictly before that date.
     """
     if period_months < 1:
         raise ValueError("period_months must be >= 1")
     windows: list[tuple[dt.date, dt.date]] = []
-    cursor = _month_start(first)
+    start_from = _month_start(since) if since is not None else _month_start(first)
+    cursor = start_from
     while cursor <= last:
         window_end = _month_end(_add_months(cursor, period_months - 1))
+        if until is not None and window_end > until:
+            break
         if closed_before is not None and window_end >= closed_before:
             break
         windows.append((cursor, window_end))
@@ -119,6 +125,8 @@ def _build_room_bundles(
     period_months: int = 1,
     rebuild: bool = False,
     closed_before: Optional[dt.date] = None,
+    since: Optional[dt.date] = None,
+    until: Optional[dt.date] = None,
     conn: sqlite3.Connection,
 ) -> dict[str, Any]:
     allowed_rooms = sorted(set(room_keys))
@@ -161,6 +169,8 @@ def _build_room_bundles(
             max(dates),
             period_months,
             closed_before=closed_before,
+            since=since,
+            until=until,
         ):
             start_str, end_str = start.isoformat(), end.isoformat()
             keys = [
@@ -328,6 +338,8 @@ def build_bundles(
     room_keys: Optional[Iterable[str]] = None,
     rebuild: bool = False,
     closed_before: Optional[dt.date] = None,
+    since: Optional[dt.date] = None,
+    until: Optional[dt.date] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, Any]:
     """Create or refresh the room bundles that involve one person.
@@ -359,6 +371,8 @@ def build_bundles(
             period_months=period_months,
             rebuild=rebuild,
             closed_before=closed_before,
+            since=since,
+            until=until,
             conn=conn,
         )
         return {"person_id": person_id, **result}
@@ -373,6 +387,8 @@ def build_bundles_for_rooms(
     period_months: int = 1,
     rebuild: bool = False,
     closed_before: Optional[dt.date] = None,
+    since: Optional[dt.date] = None,
+    until: Optional[dt.date] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, Any]:
     """Create or refresh room bundles directly, without a person filter."""
@@ -384,6 +400,8 @@ def build_bundles_for_rooms(
             period_months=period_months,
             rebuild=rebuild,
             closed_before=closed_before,
+            since=since,
+            until=until,
             conn=conn,
         )
         return {"room_keys": rooms, **result}
@@ -492,11 +510,16 @@ def pending_bundles(
     stage: str = "candidates",
     limit: Optional[int] = None,
     closed_before: Optional[dt.date] = None,
+    since: Optional[dt.date] = None,
+    until: Optional[dt.date] = None,
+    period_months: Optional[int] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> list[dict[str, Any]]:
     """Bundles whose selected stage has not consumed the current stage key."""
     if stage not in ("candidates", "memories"):
         raise ValueError(f"unknown stage: {stage}")
+    if period_months is not None and period_months < 1:
+        raise ValueError("period_months must be >= 1")
     conn, close_conn = _connection(conn)
     try:
         hash_column = "candidates_hash" if stage == "candidates" else "memories_hash"
@@ -526,6 +549,23 @@ def pending_bundles(
         if closed_before is not None:
             sql += " AND b.period_end < ?"
             params.append(closed_before.isoformat())
+        if since is not None:
+            sql += " AND b.period_start >= ?"
+            params.append(_month_start(since).isoformat())
+        if until is not None:
+            sql += " AND b.period_end <= ?"
+            params.append(until.isoformat())
+        if period_months is not None:
+            sql += """
+                AND (
+                    (CAST(substr(b.period_end, 1, 4) AS INTEGER) * 12
+                     + CAST(substr(b.period_end, 6, 2) AS INTEGER))
+                    - (CAST(substr(b.period_start, 1, 4) AS INTEGER) * 12
+                       + CAST(substr(b.period_start, 6, 2) AS INTEGER))
+                    + 1
+                ) = ?
+            """
+            params.append(int(period_months))
         sql += " ORDER BY b.period_start, b.room_key"
         if limit:
             sql += " LIMIT ?"

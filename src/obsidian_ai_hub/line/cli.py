@@ -104,6 +104,8 @@ def _cmd_bundles(args: argparse.Namespace) -> int:
                 period_months=args.months,
                 rebuild=args.rebuild,
                 closed_before=closed_before,
+                since=args.since,
+                until=args.until,
             )
         )
     elif args.person_id:
@@ -114,6 +116,8 @@ def _cmd_bundles(args: argparse.Namespace) -> int:
                 room_keys=args.room or None,
                 rebuild=args.rebuild,
                 closed_before=closed_before,
+                since=args.since,
+                until=args.until,
             )
         )
     elif args.room:
@@ -123,6 +127,8 @@ def _cmd_bundles(args: argparse.Namespace) -> int:
                 period_months=args.months,
                 rebuild=args.rebuild,
                 closed_before=closed_before,
+                since=args.since,
+                until=args.until,
             )
         )
     else:
@@ -204,12 +210,17 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             room_keys=room_keys,
             period_months=args.months,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
         )
         candidate_bundles = bundle_store.pending_bundles(
             room_keys=room_keys,
             stage="candidates",
             limit=args.limit,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
+            period_months=args.months,
         )
     elif args.person_id:
         built = bundle_store.build_bundles(
@@ -217,6 +228,8 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             period_months=args.months,
             room_keys=args.room or None,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
         )
         candidate_bundles = bundle_store.pending_bundles(
             person_id=args.person_id,
@@ -224,18 +237,26 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             stage="candidates",
             limit=args.limit,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
+            period_months=args.months,
         )
     else:
         built = build_bundles_for_rooms(
             room_keys=args.room,
             period_months=args.months,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
         )
         candidate_bundles = bundle_store.pending_bundles(
             room_keys=args.room,
             stage="candidates",
             limit=args.limit,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
+            period_months=args.months,
         )
 
     candidate_results = [
@@ -248,6 +269,9 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             limit=args.limit,
             dry_run=args.dry_run,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
+            period_months=args.months,
         )
     elif args.person_id:
         memory_result = memory_store.extract_memories_for_person(
@@ -256,6 +280,9 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             limit=args.limit,
             dry_run=args.dry_run,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
+            period_months=args.months,
         )
     else:
         memory_result = extract_memories_for_rooms(
@@ -263,6 +290,9 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             limit=args.limit,
             dry_run=args.dry_run,
             closed_before=closed_before,
+            since=args.since,
+            until=args.until,
+            period_months=args.months,
         )
     _print(
         {
@@ -340,6 +370,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bundles.add_argument("--rebuild", action="store_true")
     bundles.add_argument(
+        "--since",
+        type=dt.date.fromisoformat,
+        help="この日以降の期間だけを対象にする（YYYY-MM-DD）",
+    )
+    bundles.add_argument(
+        "--until",
+        type=dt.date.fromisoformat,
+        help="この日以前に終わる期間だけを対象にする（YYYY-MM-DD）",
+    )
+    bundles.add_argument(
         "--include-current",
         action="store_true",
         help="現在進行中の期間も対象にする（既定は完了した期間のみ）",
@@ -375,6 +415,16 @@ def build_parser() -> argparse.ArgumentParser:
     inventory.add_argument("--months", type=int, default=1)
     inventory.add_argument("--limit", type=int)
     inventory.add_argument("--dry-run", action="store_true")
+    inventory.add_argument(
+        "--since",
+        type=dt.date.fromisoformat,
+        help="この日以降の期間だけを対象にする（YYYY-MM-DD）",
+    )
+    inventory.add_argument(
+        "--until",
+        type=dt.date.fromisoformat,
+        help="この日以前に終わる期間だけを対象にする（YYYY-MM-DD）",
+    )
     inventory.add_argument(
         "--include-current",
         action="store_true",

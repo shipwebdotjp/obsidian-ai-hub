@@ -249,6 +249,9 @@ def extract_memories_for_person(
     limit: Optional[int] = None,
     dry_run: bool = False,
     closed_before: Optional[dt.date] = None,
+    since: Optional[dt.date] = None,
+    until: Optional[dt.date] = None,
+    period_months: Optional[int] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, Any]:
     """Process every memory-pending bundle for one person, then consolidate once."""
@@ -263,6 +266,9 @@ def extract_memories_for_person(
             stage="memories",
             limit=limit,
             closed_before=closed_before,
+            since=since,
+            until=until,
+            period_months=period_months,
             conn=conn,
         )
         result = _extract_memories_for_pending(
@@ -280,6 +286,9 @@ def extract_memories_for_rooms(
     limit: Optional[int] = None,
     dry_run: bool = False,
     closed_before: Optional[dt.date] = None,
+    since: Optional[dt.date] = None,
+    until: Optional[dt.date] = None,
+    period_months: Optional[int] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, Any]:
     """Process every memory-pending room bundle, then consolidate once."""
@@ -301,6 +310,9 @@ def extract_memories_for_rooms(
             stage="memories",
             limit=limit,
             closed_before=closed_before,
+            since=since,
+            until=until,
+            period_months=period_months,
             conn=conn,
         )
         result = _extract_memories_for_pending(

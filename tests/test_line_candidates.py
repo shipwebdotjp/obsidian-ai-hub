@@ -213,6 +213,121 @@ def test_bundles_all_rooms_uses_confirmed_rooms(monkeypatch):
     assert captured["closed_before"] == dt.date.today()
 
 
+def test_period_windows_can_be_bounded():
+    from obsidian_ai_hub.line.bundles import _windows
+
+    quarterly = _windows(
+        dt.date(2026, 1, 15),
+        dt.date(2026, 12, 31),
+        3,
+        closed_before=dt.date(2026, 12, 4),
+        since=dt.date(2026, 6, 1),
+    )
+    assert quarterly == [
+        (dt.date(2026, 6, 1), dt.date(2026, 8, 31)),
+        (dt.date(2026, 9, 1), dt.date(2026, 11, 30)),
+    ]
+
+    monthly = _windows(
+        dt.date(2026, 1, 15),
+        dt.date(2026, 12, 31),
+        1,
+        closed_before=dt.date(2026, 3, 1),
+        since=dt.date(2026, 2, 1),
+        until=dt.date(2026, 2, 28),
+    )
+    assert monthly == [(dt.date(2026, 2, 1), dt.date(2026, 2, 28))]
+
+
+def test_bundles_respect_since_and_until(db, ingested):
+    build = bundle_store.build_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        closed_before=dt.date(2026, 10, 1),
+        since=dt.date(2026, 9, 1),
+        until=dt.date(2026, 9, 30),
+        conn=db,
+    )
+    assert [b["period_start"] for b in build["bundles"]] == ["2026-09-01"]
+
+    build = bundle_store.build_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        closed_before=dt.date(2026, 3, 1),
+        until=dt.date(2026, 2, 28),
+        conn=db,
+    )
+    assert [b["period_start"] for b in build["bundles"]] == ["2026-02-01"]
+
+
+def test_pending_bundles_filter_by_width_and_range(db, ingested):
+    bundle_store.build_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        closed_before=dt.date(2026, 10, 1),
+        conn=db,
+    )
+    bundle_store.build_bundles(
+        person_id="peo_yamada",
+        period_months=3,
+        closed_before=dt.date(2026, 12, 4),
+        conn=db,
+    )
+
+    monthly = bundle_store.pending_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        conn=db,
+    )
+    assert [(b["period_start"], b["period_end"]) for b in monthly] == [
+        ("2026-02-01", "2026-02-28"),
+        ("2026-09-01", "2026-09-30"),
+    ]
+
+    quarterly = bundle_store.pending_bundles(
+        person_id="peo_yamada",
+        period_months=3,
+        conn=db,
+    )
+    assert [(b["period_start"], b["period_end"]) for b in quarterly] == [
+        ("2026-02-01", "2026-04-30"),
+        ("2026-08-01", "2026-10-31"),
+    ]
+
+    bounded = bundle_store.pending_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        since=dt.date(2026, 9, 1),
+        conn=db,
+    )
+    assert [b["period_start"] for b in bounded] == ["2026-09-01"]
+
+    bounded = bundle_store.pending_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        until=dt.date(2026, 2, 28),
+        conn=db,
+    )
+    assert [b["period_start"] for b in bounded] == ["2026-02-01"]
+
+
+def test_pending_bundles_since_normalizes_to_month_start(db, ingested):
+    bundle_store.build_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        closed_before=dt.date(2026, 10, 1),
+        since=dt.date(2026, 9, 15),
+        conn=db,
+    )
+    pending = bundle_store.pending_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        since=dt.date(2026, 9, 15),
+        conn=db,
+    )
+    assert [b["period_start"] for b in pending] == ["2026-09-01"]
+
+
 def test_inventory_all_rooms_uses_confirmed_rooms(monkeypatch, capsys):
     from obsidian_ai_hub.line import cli
 
@@ -238,11 +353,28 @@ def test_inventory_all_rooms_uses_confirmed_rooms(monkeypatch, capsys):
     monkeypatch.setattr(cli.bundle_store, "pending_bundles", fake_pending)
     monkeypatch.setattr(cli, "extract_memories_for_rooms", fake_memories)
 
-    args = cli.build_parser().parse_args(["inventory", "--all-rooms", "--dry-run"])
+    args = cli.build_parser().parse_args(
+        [
+            "inventory",
+            "--all-rooms",
+            "--months",
+            "3",
+            "--since",
+            "2026-06-01",
+            "--until",
+            "2026-11-30",
+            "--dry-run",
+        ]
+    )
     assert cli._cmd_inventory(args) == 0
     assert build_calls["room_keys"] == ["room_a", "room_b"]
+    assert build_calls["period_months"] == 3
+    assert build_calls["since"] == dt.date(2026, 6, 1)
+    assert build_calls["until"] == dt.date(2026, 11, 30)
     assert pending_calls["room_keys"] == ["room_a", "room_b"]
+    assert pending_calls["period_months"] == 3
     assert memory_calls["room_keys"] == ["room_a", "room_b"]
+    assert memory_calls["period_months"] == 3
     assert memory_calls["dry_run"] is True
     assert json.loads(capsys.readouterr().out)["room_keys"] == [
         "room_a",
