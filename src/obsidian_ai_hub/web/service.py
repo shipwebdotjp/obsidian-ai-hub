@@ -119,6 +119,14 @@ from obsidian_ai_hub.web.services.people_sync import (
     get_vault_report_dynamic,
     sync_people,
 )
+from obsidian_ai_hub.web.services.line_identities import (
+    create_manual_identity,
+    list_line_identities,
+    list_line_room_senders,
+    list_line_rooms,
+    set_line_identity_status,
+    suggest_line_identities,
+)
 from obsidian_ai_hub.web.services.person_relations import (
     InactiveRelationTypeError,
     InvalidDateError,

@@ -26,6 +26,17 @@ uv run -m obsidian_ai_hub.line.cli rooms
 
 LINE の表示名は人物の識別子ではありません。対応は自動確定せず、候補を確認して確定します。
 
+GUI では **人物管理 → LINE対応** タブで次の作業ができます。
+
+- **候補を再検出**: AI Hub の人物名・別名と完全一致する LINE 送信者名の候補を作ります。曖昧一致や自動確定は行いません。
+- **未確定**: 候補ごとに「確定」または「除外」を選びます。
+- **手動対応を追加**: AI Hub の人物 → LINE ルーム → そのルームの相手側送信者名、の順に選んで確定済みの対応を登録します。送信者名はそのルームの会話に実在するものだけ選べます。
+- **確定済み / 除外済み**: 状態で絞り込み、「未確定に戻す」または「除外」ができます。
+
+確定した対応だけが、人物候補・記憶の抽出対象になります。除外は削除ではありません。以後の抽出対象から外れますが、すでに作成済みの会話束・HITL 候補・メモリ候補・承認済みメモリは残ります。「未確定に戻す」で再確認できます。
+
+CLI からも同じ操作ができます。
+
 ```bash
 # 名前が完全一致する送信者の候補を作る
 uv run -m obsidian_ai_hub.line.cli identities suggest
@@ -36,9 +47,12 @@ uv run -m obsidian_ai_hub.line.cli identities list --status unresolved
 # 手動で追加して確定
 uv run -m obsidian_ai_hub.line.cli identities add \
   --person-id peo_xxx --room-key <room_key> --sender "山田太郎" --confirm
-```
 
-確定した対応だけが、人物候補・記憶の抽出対象になります。
+# 確定・除外・再確認
+uv run -m obsidian_ai_hub.line.cli identities confirm --identity-id lid_xxx
+uv run -m obsidian_ai_hub.line.cli identities ignore --identity-id lid_xxx
+uv run -m obsidian_ai_hub.line.cli identities reopen --identity-id lid_xxx
+```
 
 ## 人物の棚卸し
 

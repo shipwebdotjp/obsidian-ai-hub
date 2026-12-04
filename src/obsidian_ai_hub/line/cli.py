@@ -76,6 +76,10 @@ def _cmd_identities(args: argparse.Namespace) -> int:
         )
     elif args.action == "confirm":
         _print(set_status(args.identity_id, "confirmed"))
+    elif args.action == "ignore":
+        _print(set_status(args.identity_id, "ignored"))
+    elif args.action == "reopen":
+        _print(set_status(args.identity_id, "unresolved"))
     elif args.action == "delete":
         _print({"deleted": delete_identity(args.identity_id)})
     else:
@@ -196,13 +200,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     identities = sub.add_parser("identities", help="LINE送信者と人物の対応")
     identities.add_argument(
-        "action", choices=["list", "suggest", "add", "confirm", "delete"]
+        "action",
+        choices=["list", "suggest", "add", "confirm", "ignore", "reopen", "delete"],
     )
     identities.add_argument("--person-id")
     identities.add_argument("--room-key")
     identities.add_argument("--sender")
     identities.add_argument("--identity-id")
-    identities.add_argument("--status", choices=["unresolved", "confirmed"])
+    identities.add_argument(
+        "--status", choices=["unresolved", "confirmed", "ignored"]
+    )
     identities.add_argument("--note")
     identities.add_argument("--confirm", action="store_true", help="add 時に確定にする")
     identities.set_defaults(func=_cmd_identities)

@@ -44,8 +44,9 @@ import DeletePersonDialog from "./DeletePersonDialog";
 import RelationTypesTab from "./RelationTypesTab";
 import RelationFormModal from "./RelationFormModal";
 import PropertyDefinitionsTab from "./PropertyDefinitionsTab";
+import LineIdentitiesTab from "./LineIdentitiesTab";
 
-type Tab = "candidates" | "rejected_candidates" | "list" | "property_definitions" | "relation_types" | "duplicates" | "report";
+type Tab = "candidates" | "rejected_candidates" | "list" | "line_identities" | "property_definitions" | "relation_types" | "duplicates" | "report";
 
 interface TabDefinition {
   value: Tab;
@@ -75,6 +76,11 @@ const TABS_CONFIG: TabDefinition[] = [
     value: "list",
     label: "人物一覧",
     getCount: (_, __, people) => people,
+  },
+  {
+    value: "line_identities",
+    label: "LINE対応",
+    getCount: () => "",
   },
   {
     value: "property_definitions",
@@ -935,6 +941,12 @@ export default function PeoplePage() {
           style={containerStyle}
           className="min-h-0 flex-1 flex flex-col gap-4 overflow-hidden lg:flex-row"
         >
+          {activeTab === "line_identities" && (
+            <div className="w-full overflow-y-auto rounded-lg border border-slate-200 bg-white p-6">
+              <LineIdentitiesTab people={people} />
+            </div>
+          )}
+
           {activeTab === "property_definitions" && (
             <div className="w-full overflow-y-auto rounded-lg border border-slate-200 bg-white p-6">
               <PropertyDefinitionsTab

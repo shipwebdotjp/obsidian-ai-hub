@@ -137,6 +137,7 @@ export default function PersonCombobox({
         <input
           ref={inputRef}
           type="text"
+          name="person-combobox"
           role="combobox"
           aria-label={ariaLabel}
           aria-expanded={open}

@@ -834,6 +834,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 90:
         run_migration_v91(conn)
 
+    if current_version <= 91:
+        run_migration_v92(conn)
+
     return conn
 
 
@@ -2584,6 +2587,60 @@ def run_migration_v91(conn: sqlite3.Connection) -> None:
     )
     conn.execute("PRAGMA user_version = 91;")
     conn.commit()
+
+
+def run_migration_v92(conn: sqlite3.Connection) -> None:
+    """Run migration for version 92 (reversible ``ignored`` LINE identities).
+
+    ``ignored`` records "this sender is not that person" without deleting the
+    row. Keeping the row means suggestions are not recreated on every run, and
+    the decision can be reversed later. SQLite cannot alter an inline CHECK, so
+    the identity table is rebuilt while foreign keys are disabled.
+    """
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS line_person_identities_v92 (
+            identity_id TEXT PRIMARY KEY,
+            person_id TEXT NOT NULL REFERENCES people(person_id) ON DELETE CASCADE,
+            room_key TEXT NOT NULL REFERENCES line_rooms(room_key) ON DELETE CASCADE,
+            sender_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'unresolved'
+                CHECK (status IN ('unresolved', 'confirmed', 'ignored')),
+            note TEXT,
+            created_at TEXT NOT NULL,
+            confirmed_at TEXT,
+            UNIQUE(person_id, room_key, sender_name)
+        );
+        """
+    )
+    existing = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name='line_person_identities';"
+    ).fetchone()
+    if existing is not None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO line_person_identities_v92 (
+                identity_id, person_id, room_key, sender_name, status, note,
+                created_at, confirmed_at
+            )
+            SELECT identity_id, person_id, room_key, sender_name, status, note,
+                   created_at, confirmed_at
+            FROM line_person_identities;
+            """
+        )
+        conn.execute("DROP TABLE line_person_identities;")
+    conn.execute(
+        "ALTER TABLE line_person_identities_v92 RENAME TO line_person_identities;"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_line_identities_lookup "
+        "ON line_person_identities(room_key, sender_name);"
+    )
+    conn.execute("PRAGMA user_version = 92;")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON;")
 
 
 def run_migration_v72(conn: sqlite3.Connection) -> None:

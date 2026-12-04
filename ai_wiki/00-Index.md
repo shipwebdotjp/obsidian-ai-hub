@@ -11,6 +11,7 @@
 - [テスト・開発環境](10-Decisions-Testing.md)
 - [人物同定・人物管理](10-Decisions-People.md)
 - [LINE会話を人物候補・人物メモリの根拠ソースに接続する](10-Decisions-People.md#line会話を人物候補人物メモリの根拠ソースに接続する)（2026-12-03）
+- [LINE人物対応をGUIで確認し、除外を可逆な状態として持つ](10-Decisions-People.md#line人物対応をguiで確認し除外を可逆な状態として持つ)（2026-12-04）
 
 ## 用語集
 

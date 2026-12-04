@@ -9,6 +9,7 @@ from obsidian_ai_hub.web.routes import (
     healthcare,
     hitl,
     line,
+    line_identities,
     media,
     memory,
     news,
@@ -35,6 +36,7 @@ router.include_router(agents.router)
 router.include_router(notifications.router)
 router.include_router(coding.router)
 router.include_router(line.router)
+router.include_router(line_identities.router)
 router.include_router(memory.router)
 router.include_router(research.router)
 router.include_router(news.router)

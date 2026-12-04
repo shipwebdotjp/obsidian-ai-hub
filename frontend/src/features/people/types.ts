@@ -57,6 +57,68 @@ export interface PersonCandidateDetail extends PersonCandidate {
   assigned_summaries_count: number;
 }
 
+export type LineIdentityStatus = "unresolved" | "confirmed" | "ignored";
+
+export interface LineIdentity {
+  identity_id: string;
+  person_id: string;
+  person_display_name: string;
+  room_key: string;
+  room_display_name: string;
+  sender_name: string;
+  status: LineIdentityStatus;
+  note: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+}
+
+export interface LineIdentityListResponse {
+  identities: LineIdentity[];
+}
+
+export interface LineIdentitySuggestionResponse {
+  created: LineIdentity[];
+}
+
+export interface LineIdentityCreateRequest {
+  person_id: string;
+  room_key: string;
+  sender_name: string;
+  note?: string | null;
+}
+
+export interface LineRoom {
+  room_key: string;
+  display_name: string;
+  kind: string | null;
+  coverage_start: string | null;
+  coverage_end: string | null;
+  message_count: number;
+}
+
+export interface LineRoomListResponse {
+  rooms: LineRoom[];
+}
+
+export interface LineSenderIdentity {
+  identity_id: string;
+  person_id: string;
+  person_display_name: string;
+  status: LineIdentityStatus;
+}
+
+export interface LineRoomSender {
+  sender_name: string;
+  message_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  identities: LineSenderIdentity[];
+}
+
+export interface LineRoomSenderListResponse {
+  senders: LineRoomSender[];
+}
+
 export interface DuplicateVaultMatch {
   unlinked_person: Person;
   vault_person: {

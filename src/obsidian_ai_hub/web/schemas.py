@@ -950,6 +950,69 @@ class PersonPromoteRequest(BaseModel):
     display_name: str
 
 
+LineIdentityStatus = Literal["unresolved", "confirmed", "ignored"]
+
+
+class LineIdentity(BaseModel):
+    identity_id: str
+    person_id: str
+    person_display_name: str
+    room_key: str
+    room_display_name: str
+    sender_name: str
+    status: LineIdentityStatus
+    note: Optional[str] = None
+    created_at: str
+    confirmed_at: Optional[str] = None
+
+
+class LineIdentityListResponse(BaseModel):
+    identities: list[LineIdentity] = []
+
+
+class LineIdentitySuggestionResponse(BaseModel):
+    created: list[LineIdentity] = []
+
+
+class LineIdentityCreateRequest(BaseModel):
+    person_id: str
+    room_key: str
+    sender_name: str
+    note: Optional[str] = None
+
+
+class LineRoom(BaseModel):
+    room_key: str
+    display_name: str
+    kind: Optional[str] = None
+    coverage_start: Optional[str] = None
+    coverage_end: Optional[str] = None
+    message_count: int = 0
+
+
+class LineRoomListResponse(BaseModel):
+    rooms: list[LineRoom] = []
+
+
+class LineSenderIdentity(BaseModel):
+    identity_id: str
+    person_id: str
+    person_display_name: str
+    status: LineIdentityStatus
+
+
+class LineRoomSender(BaseModel):
+    sender_name: str
+    message_count: int = 0
+    first_seen_at: Optional[str] = None
+    last_seen_at: Optional[str] = None
+    identities: list[LineSenderIdentity] = []
+
+
+class LineRoomSenderListResponse(BaseModel):
+    senders: list[LineRoomSender] = []
+
+
 class PeopleMergeRequest(BaseModel):
     from_person_id: str
     to_person_id: str

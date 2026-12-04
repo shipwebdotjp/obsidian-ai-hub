@@ -28,7 +28,16 @@ import {
   PersonPropertyValueUpdateRequest,
   PersonPropertyBulkSaveRequest,
   PersonPropertyDefinitionDeleteResponse,
-  PersonPropertyValueDeleteResponse
+  PersonPropertyValueDeleteResponse,
+  LineIdentity,
+  LineIdentityCreateRequest,
+  LineIdentityListResponse,
+  LineIdentityStatus,
+  LineIdentitySuggestionResponse,
+  LineRoom,
+  LineRoomListResponse,
+  LineRoomSender,
+  LineRoomSenderListResponse,
 } from "./types";
 
 const PEOPLE_API = "/api/v1/people";
@@ -36,6 +45,68 @@ const RELATION_TYPES_API = "/api/v1/person-relation-types";
 const PROPERTY_DEFINITIONS_API = "/api/v1/person-property-definitions";
 const RELATIONS_API = "/api/v1/person-relations";
 const EVIDENCE_API = "/api/v1/person-relation-evidence";
+const LINE_IDENTITIES_API = "/api/v1/line-identities";
+const LINE_ROOMS_API = "/api/v1/line-rooms";
+
+export async function fetchLineIdentities(params: {
+  status?: LineIdentityStatus;
+  personId?: string;
+} = {}): Promise<LineIdentity[]> {
+  const response = await apiGet<LineIdentityListResponse>(
+    withQuery(LINE_IDENTITIES_API, {
+      status: params.status,
+      person_id: params.personId,
+    })
+  );
+  return response.identities;
+}
+
+export async function suggestLineIdentities(): Promise<LineIdentity[]> {
+  const response = await apiPost<LineIdentitySuggestionResponse>(
+    `${LINE_IDENTITIES_API}/suggestions`,
+    {}
+  );
+  return response.created;
+}
+
+export async function createLineIdentity(
+  request: LineIdentityCreateRequest
+): Promise<LineIdentity> {
+  return apiPost<LineIdentity>(LINE_IDENTITIES_API, request);
+}
+
+export async function confirmLineIdentity(identityId: string): Promise<LineIdentity> {
+  return apiPost<LineIdentity>(
+    `${LINE_IDENTITIES_API}/${encodeURIComponent(identityId)}/confirm`,
+    {}
+  );
+}
+
+export async function ignoreLineIdentity(identityId: string): Promise<LineIdentity> {
+  return apiPost<LineIdentity>(
+    `${LINE_IDENTITIES_API}/${encodeURIComponent(identityId)}/ignore`,
+    {}
+  );
+}
+
+export async function reopenLineIdentity(identityId: string): Promise<LineIdentity> {
+  return apiPost<LineIdentity>(
+    `${LINE_IDENTITIES_API}/${encodeURIComponent(identityId)}/reopen`,
+    {}
+  );
+}
+
+export async function fetchLineRooms(): Promise<LineRoom[]> {
+  const response = await apiGet<LineRoomListResponse>(LINE_ROOMS_API);
+  return response.rooms;
+}
+
+export async function fetchLineRoomSenders(roomKey: string): Promise<LineRoomSender[]> {
+  const response = await apiGet<LineRoomSenderListResponse>(
+    withQuery(`${LINE_ROOMS_API}/senders`, { room_key: roomKey })
+  );
+  return response.senders;
+}
 
 export async function fetchCandidates(status: "unresolved" | "rejected" = "unresolved"): Promise<PersonCandidate[]> {
   return apiGet<PersonCandidate[]>(withQuery(`${PEOPLE_API}/candidates`, { status }));

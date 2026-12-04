@@ -18,7 +18,7 @@ from obsidian_ai_hub.summary.store import normalize_entity_name
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_STATUSES = {"unresolved", "confirmed"}
+ALLOWED_STATUSES = {"unresolved", "confirmed", "ignored"}
 
 
 def now_iso() -> str:
@@ -70,13 +70,15 @@ def add_identity(
                 ON CONFLICT(person_id, room_key, sender_name) DO UPDATE SET
                     status = CASE
                         WHEN line_person_identities.status = 'confirmed' THEN 'confirmed'
+                        WHEN line_person_identities.status = 'ignored'
+                             AND excluded.status = 'unresolved' THEN 'ignored'
                         ELSE excluded.status
                     END,
                     note = COALESCE(excluded.note, line_person_identities.note),
                     confirmed_at = CASE
-                        WHEN line_person_identities.status = 'confirmed'
-                             OR excluded.status = 'confirmed'
-                        THEN COALESCE(excluded.confirmed_at, line_person_identities.confirmed_at)
+                        WHEN excluded.status = 'confirmed' THEN excluded.confirmed_at
+                        WHEN line_person_identities.status IN ('confirmed', 'ignored')
+                        THEN line_person_identities.confirmed_at
                         ELSE NULL
                     END
                 """,
@@ -191,6 +193,12 @@ def set_status(
     *,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, Any]:
+    """Move an identity between unresolved, confirmed and ignored.
+
+    ``confirmed_at`` records the last confirmation. Returning to ``unresolved``
+    clears it; ignoring keeps it so that the history of a past confirmation is
+    not lost.
+    """
     if status not in ALLOWED_STATUSES:
         raise ValueError(f"invalid identity status: {status}")
     conn, close_conn = _connection(conn)
@@ -199,14 +207,15 @@ def set_status(
             cursor = conn.execute(
                 """
                 UPDATE line_person_identities
-                SET status = ?, confirmed_at = ?
+                SET status = ?,
+                    confirmed_at = CASE
+                        WHEN ? = 'confirmed' THEN ?
+                        WHEN ? = 'unresolved' THEN NULL
+                        ELSE confirmed_at
+                    END
                 WHERE identity_id = ?
                 """,
-                (
-                    status,
-                    now_iso() if status == "confirmed" else None,
-                    identity_id,
-                ),
+                (status, status, now_iso(), status, identity_id),
             )
             if cursor.rowcount == 0:
                 raise ValueError(f"identity not found: {identity_id}")

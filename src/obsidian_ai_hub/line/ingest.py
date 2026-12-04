@@ -53,6 +53,14 @@ def normalize_body(body: Optional[str]) -> str:
     return re.sub(r"\s+", "", body or "")
 
 
+def normalize_sender_name(sender: Optional[str]) -> Optional[str]:
+    """Normalize a sender display name consistently with Python ``strip``."""
+    if sender is None:
+        return None
+    text = str(sender).strip()
+    return text or None
+
+
 def make_message_key(
     room_key: str,
     side: Optional[str],
@@ -399,7 +407,7 @@ def _upsert_message(
                 message_key,
                 room_key,
                 row["side"] or "unknown",
-                row["sender"],
+                normalize_sender_name(row["sender"]),
                 row["body"] or "",
                 _safe_kind(row["kind"]),
                 source_kind,
@@ -542,6 +550,94 @@ def load_bundle_messages(
             (bundle_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        if close_conn:
+            conn.close()
+
+
+def list_room_senders(
+    room_key: str, conn: Optional[sqlite3.Connection] = None
+) -> list[dict[str, Any]]:
+    """Return the distinct ``them`` senders that appear in one room."""
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
+    try:
+        rows = conn.execute(
+            """
+            SELECT sender_name,
+                   COUNT(*) AS message_count,
+                   MIN(sent_at) AS first_seen_at,
+                   MAX(sent_at) AS last_seen_at
+            FROM line_messages
+            WHERE room_key = ?
+              AND side = 'them'
+              AND deleted_at IS NULL
+              AND sender_name IS NOT NULL
+            GROUP BY sender_name
+            """,
+            (room_key,),
+        ).fetchall()
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            name = normalize_sender_name(row["sender_name"])
+            if not name:
+                continue
+            entry = grouped.setdefault(
+                name,
+                {
+                    "sender_name": name,
+                    "message_count": 0,
+                    "first_seen_at": None,
+                    "last_seen_at": None,
+                },
+            )
+            entry["message_count"] += int(row["message_count"] or 0)
+            first_seen = row["first_seen_at"]
+            last_seen = row["last_seen_at"]
+            if first_seen and (
+                entry["first_seen_at"] is None or first_seen < entry["first_seen_at"]
+            ):
+                entry["first_seen_at"] = first_seen
+            if last_seen and (
+                entry["last_seen_at"] is None or last_seen > entry["last_seen_at"]
+            ):
+                entry["last_seen_at"] = last_seen
+        return [grouped[name] for name in sorted(grouped)]
+    finally:
+        if close_conn:
+            conn.close()
+
+
+def sender_exists_in_room(
+    room_key: str,
+    sender_name: str,
+    conn: Optional[sqlite3.Connection] = None,
+) -> bool:
+    """Whether a sender name appears as a ``them`` message in the room."""
+    target = normalize_sender_name(sender_name)
+    if not target:
+        return False
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
+    try:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT sender_name
+            FROM line_messages
+            WHERE room_key = ?
+              AND side = 'them'
+              AND deleted_at IS NULL
+              AND sender_name IS NOT NULL
+            """,
+            (room_key,),
+        ).fetchall()
+        return any(
+            normalize_sender_name(row["sender_name"]) == target for row in rows
+        )
     finally:
         if close_conn:
             conn.close()
