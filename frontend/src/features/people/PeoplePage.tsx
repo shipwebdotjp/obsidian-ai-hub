@@ -278,6 +278,33 @@ export default function PeoplePage() {
 
   const selectedPersonIdRef = useRef<string | null>(null);
 
+  // 選択中の人物を切り替えたときに、詳細・関係・属性をまとめて読み直す。
+  // 取得中に別の人物が選ばれた場合は、古い応答で表示を上書きしない。
+  const applySelectedPersonDetail = async (
+    personId: string,
+    prefetched?: PersonDetail,
+    onDetailLoaded?: () => void
+  ): Promise<PersonDetail | null> => {
+    // 既に別の人物が選択されている場合は、現行の表示を消さずに何もしない
+    if (selectedPersonIdRef.current !== personId) return null;
+    // 直前の人物に対する進行中リクエストの応答を破棄する
+    relationsRequestRef.current++;
+    propertiesRequestRef.current++;
+    setPersonRelations([]);
+    setPersonProperties([]);
+    const detail = prefetched ?? (await peopleApi.fetchPersonDetail(personId));
+    if (selectedPersonIdRef.current !== personId) return null;
+    setSelectedPerson(detail);
+    setEditDisplayName(detail.display_name);
+    setEditAliasesText((detail.aliases || []).map((al) => al.display_name).join("\n"));
+    onDetailLoaded?.();
+    await Promise.all([
+      loadPersonRelations(personId),
+      loadPersonProperties(personId),
+    ]);
+    return detail;
+  };
+
   const handleRejectCandidate = async (candId: string) => {
     clearMessages();
     setLoading(true);
@@ -352,20 +379,9 @@ export default function PeoplePage() {
     setMergeGuidance(null);
     setEditError(null);
     setEditSuccess(null);
-    setPersonRelations([]);
-    setPersonProperties([]);
     selectedPersonIdRef.current = p.person_id;
     try {
-      const data = await peopleApi.fetchPersonDetail(p.person_id);
-      if (selectedPersonIdRef.current !== p.person_id) return;
-      setSelectedPerson(data);
-      setMobileDetailOpen(true);
-      setEditDisplayName(data.display_name);
-      setEditAliasesText((data.aliases || []).map((al) => al.display_name).join("\n"));
-      await Promise.all([
-        loadPersonRelations(p.person_id),
-        loadPersonProperties(p.person_id),
-      ]);
+      await applySelectedPersonDetail(p.person_id, undefined, () => setMobileDetailOpen(true));
     } catch (e) {
       if (selectedPersonIdRef.current !== p.person_id) return;
       setError("人物の詳細の取得に失敗しました");
@@ -792,12 +808,11 @@ export default function PeoplePage() {
       await peopleApi.executeMerge(mergeFromPerson.person_id, toPersonId);
       setSuccessMessage(`「${mergeFromPerson.display_name}」を「${toPersonName}」へ統合しました。`);
       handleCloseModal();
+      selectedPersonIdRef.current = toPersonId;
       await loadAllData(false);
+      if (selectedPersonIdRef.current !== toPersonId) return;
       setActiveTab("list");
-      const detail = await peopleApi.fetchPersonDetail(toPersonId);
-      setSelectedPerson(detail);
-      setEditDisplayName(detail.display_name);
-      setEditAliasesText((detail.aliases || []).map((al) => al.display_name).join("\n"));
+      await applySelectedPersonDetail(toPersonId);
     } catch (e: any) {
       setMergeModalError(e.message || "人物統合に失敗しました");
     } finally {
@@ -837,10 +852,12 @@ export default function PeoplePage() {
       setSuccessMessage(`人物「${result.display_name}」を未連携人物として作成しました。`);
       setSelectedCandidate(null);
       setActiveTab("list");
+      // 直前まで表示していた人物の関係・属性が残らないよう、選択IDと表示データを
+      // 新しい人物に切り替えてから読み直す。
+      selectedPersonIdRef.current = result.person_id;
       await loadAllData(false);
-      setSelectedPerson(result);
-      setEditDisplayName(result.display_name);
-      setEditAliasesText((result.aliases || []).map((al) => al.display_name).join("\n"));
+      if (selectedPersonIdRef.current !== result.person_id) return;
+      await applySelectedPersonDetail(result.person_id, result);
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 409) {
         setPromoteError((e.body?.detail as PeopleError) || { message: e.message });
