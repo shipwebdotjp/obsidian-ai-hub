@@ -14,6 +14,7 @@ Run from the repository root:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import sys
 from typing import Any, Optional
@@ -91,6 +92,7 @@ def _cmd_identities(args: argparse.Namespace) -> int:
 
 
 def _cmd_bundles(args: argparse.Namespace) -> int:
+    closed_before = None if args.include_current else dt.date.today()
     if args.person_id:
         _print(
             bundle_store.build_bundles(
@@ -98,6 +100,7 @@ def _cmd_bundles(args: argparse.Namespace) -> int:
                 period_months=args.months,
                 room_keys=args.room or None,
                 rebuild=args.rebuild,
+                closed_before=closed_before,
             )
         )
     elif args.room:
@@ -106,6 +109,7 @@ def _cmd_bundles(args: argparse.Namespace) -> int:
                 room_keys=args.room,
                 period_months=args.months,
                 rebuild=args.rebuild,
+                closed_before=closed_before,
             )
         )
     else:
@@ -175,25 +179,33 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
     if not args.person_id and not args.room:
         raise SystemExit("--person-id または --room が必要です")
 
+    closed_before = None if args.include_current else dt.date.today()
+
     if args.person_id:
         built = bundle_store.build_bundles(
             person_id=args.person_id,
             period_months=args.months,
             room_keys=args.room or None,
+            closed_before=closed_before,
         )
         candidate_bundles = bundle_store.pending_bundles(
             person_id=args.person_id,
             room_keys=args.room or None,
             stage="candidates",
             limit=args.limit,
+            closed_before=closed_before,
         )
     else:
         built = build_bundles_for_rooms(
             room_keys=args.room,
             period_months=args.months,
+            closed_before=closed_before,
         )
         candidate_bundles = bundle_store.pending_bundles(
-            room_keys=args.room, stage="candidates", limit=args.limit
+            room_keys=args.room,
+            stage="candidates",
+            limit=args.limit,
+            closed_before=closed_before,
         )
 
     candidate_results = [
@@ -206,10 +218,14 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             room_keys=args.room or None,
             limit=args.limit,
             dry_run=args.dry_run,
+            closed_before=closed_before,
         )
     else:
         memory_result = extract_memories_for_rooms(
-            args.room, limit=args.limit, dry_run=args.dry_run
+            args.room,
+            limit=args.limit,
+            dry_run=args.dry_run,
+            closed_before=closed_before,
         )
     _print(
         {
@@ -275,11 +291,16 @@ def build_parser() -> argparse.ArgumentParser:
     identities.add_argument("--confirm", action="store_true", help="add 時に確定にする")
     identities.set_defaults(func=_cmd_identities)
 
-    bundles = sub.add_parser("bundles", help="会話束を作る")
+    bundles = sub.add_parser("bundles", help="会話束を作る（既定は完了月のみ）")
     bundles.add_argument("--person-id")
-    bundles.add_argument("--months", type=int, default=6)
+    bundles.add_argument("--months", type=int, default=1)
     bundles.add_argument("--room", action="append")
     bundles.add_argument("--rebuild", action="store_true")
+    bundles.add_argument(
+        "--include-current",
+        action="store_true",
+        help="現在進行中の期間も対象にする（既定は完了した期間のみ）",
+    )
     bundles.set_defaults(func=_cmd_bundles)
 
     extract = sub.add_parser("extract", help="人物属性・関係の候補を抽出")
@@ -298,12 +319,19 @@ def build_parser() -> argparse.ArgumentParser:
     memory.add_argument("--dry-run", action="store_true")
     memory.set_defaults(func=_cmd_memory)
 
-    inventory = sub.add_parser("inventory", help="1人または1部屋ぶんの棚卸しを実行")
+    inventory = sub.add_parser(
+        "inventory", help="1人または1部屋ぶんの棚卸しを実行（既定は完了月のみ）"
+    )
     inventory.add_argument("--person-id")
     inventory.add_argument("--room", action="append")
-    inventory.add_argument("--months", type=int, default=6)
+    inventory.add_argument("--months", type=int, default=1)
     inventory.add_argument("--limit", type=int)
     inventory.add_argument("--dry-run", action="store_true")
+    inventory.add_argument(
+        "--include-current",
+        action="store_true",
+        help="現在進行中の期間も対象にする（既定は完了した期間のみ）",
+    )
     inventory.set_defaults(func=_cmd_inventory)
 
     search = sub.add_parser("search", help="会話を検索（確認用）")

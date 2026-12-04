@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import json
 from unittest.mock import patch
 
@@ -111,6 +112,76 @@ def test_bundle_windowing_and_hash_stability(db, ingested):
     )
     assert again["unchanged"] == 2
     assert again["created"] == 0
+
+
+def test_period_windows_exclude_unfinished_periods():
+    from obsidian_ai_hub.line.bundles import _windows
+
+    monthly = _windows(
+        dt.date(2026, 1, 15),
+        dt.date(2026, 12, 31),
+        1,
+        closed_before=dt.date(2026, 12, 4),
+    )
+    assert len(monthly) == 11
+    assert monthly[-1] == (dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+    six_month = _windows(
+        dt.date(2026, 1, 15),
+        dt.date(2026, 12, 31),
+        6,
+        closed_before=dt.date(2026, 12, 4),
+    )
+    assert six_month == [(dt.date(2026, 1, 1), dt.date(2026, 6, 30))]
+
+
+def test_monthly_bundles_only_include_completed_months(db, ingested):
+    build = bundle_store.build_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        closed_before=dt.date(2026, 9, 15),
+        conn=db,
+    )
+    assert [b["period_start"] for b in build["bundles"]] == ["2026-02-01"]
+
+    build = bundle_store.build_bundles(
+        person_id="peo_yamada",
+        period_months=1,
+        closed_before=dt.date(2026, 10, 1),
+        conn=db,
+    )
+    assert [b["period_start"] for b in build["bundles"]] == [
+        "2026-02-01",
+        "2026-09-01",
+    ]
+
+
+def test_pending_bundles_can_be_limited_to_completed_periods(db, ingested):
+    bundle_store.build_bundles(
+        person_id="peo_yamada", period_months=1, conn=db
+    )
+    assert len(
+        bundle_store.pending_bundles(person_id="peo_yamada", conn=db)
+    ) == 2
+
+    closed = bundle_store.pending_bundles(
+        person_id="peo_yamada",
+        closed_before=dt.date(2026, 9, 15),
+        conn=db,
+    )
+    assert [b["period_start"] for b in closed] == ["2026-02-01"]
+
+
+def test_inventory_defaults_to_monthly_completed_periods():
+    from obsidian_ai_hub.line.cli import build_parser
+
+    args = build_parser().parse_args(["inventory", "--person-id", "peo_x"])
+    assert args.months == 1
+    assert args.include_current is False
+
+    args = build_parser().parse_args(["bundles", "--person-id", "peo_x"])
+    assert args.months == 1
+    assert args.include_current is False
 
 
 def test_bundle_becomes_stale_when_range_changes(db, ingested):

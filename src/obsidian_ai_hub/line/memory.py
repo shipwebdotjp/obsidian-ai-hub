@@ -13,6 +13,7 @@ their confidence is capped.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -247,6 +248,7 @@ def extract_memories_for_person(
     room_keys: Optional[list[str]] = None,
     limit: Optional[int] = None,
     dry_run: bool = False,
+    closed_before: Optional[dt.date] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, Any]:
     """Process every memory-pending bundle for one person, then consolidate once."""
@@ -260,6 +262,7 @@ def extract_memories_for_person(
             room_keys=room_keys,
             stage="memories",
             limit=limit,
+            closed_before=closed_before,
             conn=conn,
         )
         result = _extract_memories_for_pending(
@@ -276,6 +279,7 @@ def extract_memories_for_rooms(
     *,
     limit: Optional[int] = None,
     dry_run: bool = False,
+    closed_before: Optional[dt.date] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, Any]:
     """Process every memory-pending room bundle, then consolidate once."""
@@ -293,7 +297,11 @@ def extract_memories_for_rooms(
                 "dry_run": dry_run,
             }
         pending = bundle_store.pending_bundles(
-            room_keys=rooms, stage="memories", limit=limit, conn=conn
+            room_keys=rooms,
+            stage="memories",
+            limit=limit,
+            closed_before=closed_before,
+            conn=conn,
         )
         result = _extract_memories_for_pending(
             pending, conn=conn, dry_run=dry_run
