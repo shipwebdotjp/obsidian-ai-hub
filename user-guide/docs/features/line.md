@@ -152,4 +152,22 @@ uv run -m obsidian_ai_hub.line.cli search --context <message_ref> --before 5 --a
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.cli inventory --all-rooms'
 ```
 
+line-bridge の `daily` 自体の失敗も監視できます。`line_export_retry` が一時的な失敗を約30分後に1回だけ再実行し、`line_export_watchdog` が「再実行しても失敗」「権限などの要対処エラー」「26時間成功なし」のときだけ通知します。
+
+```yaml
+- id: line_export_retry
+  enabled: true
+  schedule:
+    type: hourly
+    minute: "20,50"
+  command: bash /path/to/line-bridge/bin/daily-if-needed.sh
+
+- id: line_export_watchdog
+  enabled: true
+  schedule:
+    type: hourly
+    minute: 10
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.export_watchdog'
+```
+
 棚卸しと候補レビューは量が大きいため、最初は人物または部屋を指定して手動で実行することを推奨します。定期実行する場合は `inventory --all-rooms` で、確定人物がいる全部屋をまとめて処理できます。既定では完了した月だけを処理するため、毎月 1 回実行すれば前月分が追加されます。期間幅を変更している場合は、ジョブのコマンドにも `--months` と `--since` を指定してください。

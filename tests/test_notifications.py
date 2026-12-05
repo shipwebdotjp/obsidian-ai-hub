@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.notifications.models import NotificationEvent, sanitize_notification_body
 from obsidian_ai_hub.notifications.store import (
@@ -12,7 +11,10 @@ from obsidian_ai_hub.notifications.store import (
     list_active_web_push_subscriptions,
     list_web_push_subscription_metadata,
 )
-from obsidian_ai_hub.notifications.publisher import publish_notification
+from obsidian_ai_hub.notifications.publisher import (
+    publish_notification,
+    publish_notification_result,
+)
 
 
 def test_migration_v72(tmp_path, monkeypatch):
@@ -148,6 +150,39 @@ def test_publisher_disabled_settings(tmp_path, monkeypatch):
     assert item["web_push_status"] == "skipped"
     assert item["web_push_failure_reason"] == "channel_disabled"
     assert item["web_push_status_at"] is not None
+
+
+def test_publish_result_distinguishes_inbox_from_external_delivery(
+    tmp_path, monkeypatch
+):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    event = NotificationEvent(
+        event_type="line_export",
+        target_id="line_export",
+        relative_link="/jobs",
+        category="failure",
+        title="【失敗】LINEエクスポート",
+        body="テスト",
+    )
+
+    # 既定では外部チャネルが無効だが、受信箱には残る。
+    result = publish_notification_result(event)
+    assert result.inbox_created is True
+    assert result.delivered is False
+
+    # 受信箱の作成自体に失敗した場合は、再試行できるよう両方 False。
+    def fail_create(_event):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.publisher.create_inbox_notification",
+        fail_create,
+    )
+    result = publish_notification_result(event)
+    assert result.inbox_created is False
+    assert result.delivered is False
 
 
 def test_inbox_persistence_and_publisher_results(tmp_path, monkeypatch):

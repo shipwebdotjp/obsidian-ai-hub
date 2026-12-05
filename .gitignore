@@ -6,6 +6,7 @@ __pycache__
 *.egg-info/
 knowledge_sync_state.json
 last_run.json
+line_export_watchdog_state.json
 tasks.local.yml
 tasks/*.lock
 jobs.local.yml

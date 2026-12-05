@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from obsidian_ai_hub.notifications.adapters.line import send_line_push_result
 from obsidian_ai_hub.notifications.adapters.web_push import send_web_push_result
@@ -16,7 +17,29 @@ from obsidian_ai_hub.notifications.store import (
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class NotificationPublishResult:
+    """Outcome of one publish attempt.
+
+    ``inbox_created`` means the alert is persisted in the notification inbox.
+    ``delivered`` means at least one external channel (LINE or Web Push)
+    accepted it.  A caller may want to dedupe on the inbox record even when
+    external delivery failed, so the two states are reported separately.
+    """
+
+    inbox_created: bool
+    delivered: bool
+
+
 def publish_notification(event: NotificationEvent) -> bool:
+    """Publish a notification and return whether an external channel accepted it.
+
+    Backward-compatible wrapper around :func:`publish_notification_result`.
+    """
+    return publish_notification_result(event).delivered
+
+
+def publish_notification_result(event: NotificationEvent) -> NotificationPublishResult:
     """Save and attempt a notification once, preserving each channel's outcome.
 
     The record is committed before delivery.  Each channel is then committed as
@@ -26,7 +49,7 @@ def publish_notification(event: NotificationEvent) -> bool:
     commits and never raises to that caller.
     """
     if event.category not in ("action_required", "failure"):
-        return False
+        return NotificationPublishResult(inbox_created=False, delivered=False)
 
     notification_id: str | None = None
     try:
@@ -65,12 +88,12 @@ def publish_notification(event: NotificationEvent) -> bool:
             update_notification_channel_delivery(
                 notification_id, channel="web_push", status="skipped", failure_reason="channel_disabled"
             )
-            return line_accepted
+            return NotificationPublishResult(inbox_created=True, delivered=line_accepted)
         if not web_push_enabled_for_category:
             update_notification_channel_delivery(
                 notification_id, channel="web_push", status="skipped", failure_reason="category_disabled"
             )
-            return line_accepted
+            return NotificationPublishResult(inbox_created=True, delivered=line_accepted)
 
         subscriptions = list_active_web_push_subscriptions()
         if not subscriptions:
@@ -80,7 +103,7 @@ def publish_notification(event: NotificationEvent) -> bool:
                 status="skipped",
                 failure_reason="no_active_subscriptions",
             )
-            return line_accepted
+            return NotificationPublishResult(inbox_created=True, delivered=line_accepted)
 
         update_notification_channel_delivery(notification_id, channel="web_push", status="in_progress")
         result = send_web_push_result(event, subscriptions)
@@ -100,9 +123,15 @@ def publish_notification(event: NotificationEvent) -> bool:
             success_count=result["success_count"],
             failure_count=result["failure_count"],
         )
-        return line_accepted or result["success_count"] > 0
+        return NotificationPublishResult(
+            inbox_created=True,
+            delivered=line_accepted or result["success_count"] > 0,
+        )
     except Exception as exc:
         if notification_id is not None:
             mark_notification_delivery_unknown(notification_id)
         logger.warning("Notification publish interrupted: %s (%s)", type(exc).__name__, event.event_type)
-        return False
+        return NotificationPublishResult(
+            inbox_created=notification_id is not None,
+            delivered=False,
+        )
