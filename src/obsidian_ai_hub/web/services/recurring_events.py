@@ -207,7 +207,8 @@ def evaluate_and_send_reminders(now: Optional[datetime] = None, conn: Optional[s
         settings = get_notification_settings()
         action_required_enabled = (
             (settings.get("web_push_enabled") and settings.get("web_push_action_required")) or
-            (settings.get("line_enabled") and settings.get("line_action_required"))
+            (settings.get("line_enabled") and settings.get("line_action_required")) or
+            (settings.get("ntfy_enabled") and settings.get("ntfy_action_required"))
         )
 
         for series_id, due_date in due_candidates:

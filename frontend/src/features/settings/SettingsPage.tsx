@@ -11,10 +11,12 @@ import {
   registerWebPushSubscription,
   unregisterWebPushSubscription,
   listWebPushSubscriptions,
+  sendNtfyTestNotification,
   AUTH_EXPIRED_EVENT,
 } from "../../api/client";
 import type {
   NotificationSettings,
+  NotificationSettingsResponse,
   WebPushSubscriptionMetadata,
 } from "../../api/types";
 import { useChatSendMode } from "./chatSendMode";
@@ -43,11 +45,14 @@ export default function SettingsPage() {
   const isMounted = useRef(true);
 
   // Notification settings state
-  const [notifSettings, setNotifSettings] = useState<NotificationSettings | null>(null);
+  const [notifSettings, setNotifSettings] = useState<NotificationSettingsResponse | null>(null);
   const [subscriptions, setSubscriptions] = useState<WebPushSubscriptionMetadata[]>([]);
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifError, setNotifError] = useState<string | null>(null);
   const [notifSuccess, setNotifSuccess] = useState<string | null>(null);
+  const [ntfyTestBusy, setNtfyTestBusy] = useState(false);
+  const [ntfyTestMessage, setNtfyTestMessage] = useState<string | null>(null);
+  const [ntfyTestError, setNtfyTestError] = useState<string | null>(null);
   const [permissionState, setPermissionState] = useState<NotificationPermission>(
     typeof Notification !== "undefined" ? Notification.permission : "default"
   );
@@ -74,6 +79,8 @@ export default function SettingsPage() {
   async function fetchNotifSettings() {
     setNotifLoading(true);
     setNotifError(null);
+    setNtfyTestMessage(null);
+    setNtfyTestError(null);
     try {
       const [settings, subs] = await Promise.all([
         getNotificationSettings(),
@@ -97,6 +104,8 @@ export default function SettingsPage() {
     if (!notifSettings) return;
     setNotifError(null);
     setNotifSuccess(null);
+    setNtfyTestMessage(null);
+    setNtfyTestError(null);
     try {
       const updated = await updateNotificationSettings({ [key]: value });
       if (!isMounted.current) return;
@@ -219,6 +228,28 @@ export default function SettingsPage() {
       setNotifError(getApiErrorMessage(err, "購読解除に失敗しました"));
     } finally {
       if (isMounted.current) setNotifLoading(false);
+    }
+  }
+
+  async function handleSendNtfyTest() {
+    setNtfyTestBusy(true);
+    setNtfyTestMessage(null);
+    setNtfyTestError(null);
+    try {
+      const result = await sendNtfyTestNotification();
+      if (!isMounted.current) return;
+      if (result.status === "sent") {
+        setNtfyTestMessage("テスト通知を送信しました。");
+      } else if (result.status === "not_configured") {
+        setNtfyTestMessage("NTFY_TOPIC が未設定または不正です。");
+      } else {
+        setNtfyTestMessage("テスト通知の送信に失敗しました。");
+      }
+    } catch (err) {
+      if (!isMounted.current) return;
+      setNtfyTestError(getApiErrorMessage(err, "テスト通知の送信に失敗しました"));
+    } finally {
+      if (isMounted.current) setNtfyTestBusy(false);
     }
   }
 
@@ -438,6 +469,83 @@ export default function SettingsPage() {
                   </ul>
                 </div>
               )}
+            </div>
+          )}
+        </section>
+
+        {/* --- ntfy Notifications Section --- */}
+        <section className="w-full max-w-xl space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">ntfy 通知</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              ntfy.sh 経由で要対応・失敗系通知を受信します（NTFY_TOPIC が必要）。
+            </p>
+          </div>
+
+          {notifSettings && !notifSettings.ntfy_configured && (
+            <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 border border-amber-200">
+              NTFY_TOPIC が未設定または不正です。.env に設定して Web サーバーを再起動してください。
+            </div>
+          )}
+
+          {notifSettings && (
+            <div className="space-y-4 pt-2">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <span className="font-medium text-sm text-slate-900">ntfy 有効化</span>
+                  <p className="text-xs text-slate-500">全体配信スイッチ</p>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="ntfy 有効化"
+                  checked={notifSettings.ntfy_enabled}
+                  onChange={(e) => handleToggleSetting("ntfy_enabled", e.target.checked)}
+                  disabled={notifLoading}
+                  className="h-5 w-5 cursor-pointer accent-blue-600"
+                />
+              </div>
+
+              {notifSettings.ntfy_enabled && (
+                <div className="space-y-3 pl-4 border-l-2 border-slate-200">
+                  <label className="flex items-center justify-between text-sm text-slate-700 cursor-pointer">
+                    <span>要対応通知（HITL, Task/Workflow承認, Agent/Coding質問, Planner提案）</span>
+                    <input
+                      type="checkbox"
+                      checked={notifSettings.ntfy_action_required}
+                      onChange={(e) => handleToggleSetting("ntfy_action_required", e.target.checked)}
+                      disabled={notifLoading}
+                      className="h-4 w-4 cursor-pointer accent-blue-600"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-sm text-slate-700 cursor-pointer">
+                    <span>失敗系通知（failed, interrupted, incomplete）</span>
+                    <input
+                      type="checkbox"
+                      checked={notifSettings.ntfy_failure}
+                      onChange={(e) => handleToggleSetting("ntfy_failure", e.target.checked)}
+                      disabled={notifLoading}
+                      className="h-4 w-4 cursor-pointer accent-blue-600"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={handleSendNtfyTest}
+                  disabled={notifLoading || ntfyTestBusy || !notifSettings.ntfy_configured || !notifSettings.ntfy_enabled}
+                  className="cursor-pointer rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {ntfyTestBusy ? "送信中…" : "テスト通知を送る"}
+                </button>
+                {ntfyTestMessage && (
+                  <span className="text-sm text-slate-600">{ntfyTestMessage}</span>
+                )}
+                {ntfyTestError && (
+                  <span className="text-sm text-rose-600">{ntfyTestError}</span>
+                )}
+              </div>
             </div>
           )}
         </section>

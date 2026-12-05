@@ -18,7 +18,7 @@ def test_evaluate_and_send_reminders_before_9am():
 def test_evaluate_and_send_reminders_flow(monkeypatch):
     # Setup notification settings (suppressed)
     conn = get_db_connection()
-    conn.execute("UPDATE notification_settings SET web_push_enabled = 0, line_enabled = 0 WHERE id = 1")
+    conn.execute("UPDATE notification_settings SET web_push_enabled = 0, line_enabled = 0, ntfy_enabled = 0 WHERE id = 1")
     conn.commit()
     conn.close()
 

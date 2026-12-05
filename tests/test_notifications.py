@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.database import get_db_connection, run_migration_v94
+from obsidian_ai_hub.notifications.adapters.ntfy import send_ntfy_result
 from obsidian_ai_hub.notifications.models import NotificationEvent, sanitize_notification_body
 from obsidian_ai_hub.notifications.store import (
     get_notification_settings,
@@ -15,6 +16,7 @@ from obsidian_ai_hub.notifications.publisher import (
     publish_notification,
     publish_notification_result,
 )
+from obsidian_ai_hub.utils import config
 
 
 def test_migration_v72(tmp_path, monkeypatch):
@@ -42,6 +44,57 @@ def test_migration_v72(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_migration_v94_ntfy_columns(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA user_version;")
+        assert cursor.fetchone()[0] >= 94
+
+        cursor.execute(
+            "SELECT ntfy_enabled, ntfy_action_required, ntfy_failure "
+            "FROM notification_settings WHERE id = 1;"
+        )
+        settings = cursor.fetchone()
+        assert settings["ntfy_enabled"] == 0
+        assert settings["ntfy_action_required"] == 0
+        assert settings["ntfy_failure"] == 0
+
+        cursor.execute("PRAGMA table_info(notification_inbox);")
+        columns = {row["name"] for row in cursor.fetchall()}
+        assert {"ntfy_status", "ntfy_status_at", "ntfy_failure_reason"} <= columns
+
+        conn.execute(
+            """
+            INSERT INTO notification_inbox (
+                notification_id, event_type, target_id, category, title, body,
+                relative_link, created_at, read_at, web_push_status, web_push_status_at,
+                web_push_target_count, web_push_success_count, web_push_failure_count,
+                line_status, line_status_at, ntfy_status, ntfy_status_at
+            ) VALUES ('ntf_legacy', 'hitl', 'legacy', 'action_required', 'legacy', '',
+                      '/hitl', '2026-01-01T00:00:00+00:00', NULL, 'skipped',
+                      '2026-01-01T00:00:00+00:00', 0, 0, 0, 'skipped',
+                      '2026-01-01T00:00:00+00:00', 'pending', NULL);
+            """
+        )
+        conn.commit()
+
+        run_migration_v94(conn)
+
+        row = conn.execute(
+            "SELECT ntfy_status, ntfy_status_at, ntfy_failure_reason "
+            "FROM notification_inbox WHERE notification_id = 'ntf_legacy';"
+        ).fetchone()
+        assert row["ntfy_status"] == "skipped"
+        assert row["ntfy_status_at"] == "2026-01-01T00:00:00+00:00"
+        assert row["ntfy_failure_reason"] == "channel_not_available_at_creation"
+    finally:
+        conn.close()
+
+
 def test_sanitize_notification_body():
     assert sanitize_notification_body(None) == ""
     assert sanitize_notification_body("  hello\nworld  ") == "hello world"
@@ -59,6 +112,9 @@ def test_notification_settings_crud(tmp_path, monkeypatch):
     settings = get_notification_settings()
     assert settings["web_push_enabled"] is False
     assert settings["line_enabled"] is False
+    assert settings["ntfy_enabled"] is False
+    assert settings["ntfy_action_required"] is False
+    assert settings["ntfy_failure"] is False
 
     # Update settings
     updated = update_notification_settings(
@@ -66,6 +122,8 @@ def test_notification_settings_crud(tmp_path, monkeypatch):
         web_push_action_required=True,
         line_enabled=True,
         line_failure=True,
+        ntfy_enabled=True,
+        ntfy_failure=True,
     )
     assert updated["web_push_enabled"] is True
     assert updated["web_push_action_required"] is True
@@ -73,6 +131,9 @@ def test_notification_settings_crud(tmp_path, monkeypatch):
     assert updated["line_enabled"] is True
     assert updated["line_failure"] is True
     assert updated["line_action_required"] is False
+    assert updated["ntfy_enabled"] is True
+    assert updated["ntfy_action_required"] is False
+    assert updated["ntfy_failure"] is True
 
     fetched = get_notification_settings()
     assert fetched == updated
@@ -150,6 +211,9 @@ def test_publisher_disabled_settings(tmp_path, monkeypatch):
     assert item["web_push_status"] == "skipped"
     assert item["web_push_failure_reason"] == "channel_disabled"
     assert item["web_push_status_at"] is not None
+    assert item["ntfy_status"] == "skipped"
+    assert item["ntfy_failure_reason"] == "channel_disabled"
+    assert item["ntfy_status_at"] is not None
 
 
 def test_publish_result_distinguishes_inbox_from_external_delivery(
@@ -183,6 +247,222 @@ def test_publish_result_distinguishes_inbox_from_external_delivery(
     result = publish_notification_result(event)
     assert result.inbox_created is False
     assert result.delivered is False
+
+
+def test_publisher_ntfy_delivery_without_web_push(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    update_notification_settings(ntfy_enabled=True, ntfy_action_required=True)
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.publisher.send_ntfy_result",
+        lambda _event: "sent",
+    )
+
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_ntfy_success",
+        relative_link="/hitl",
+        category="action_required",
+        title="【要確認】ntfy テスト",
+        body="ntfy の確認依頼",
+    )
+
+    sent = publish_notification(event)
+    assert sent is True
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT ntfy_status, ntfy_status_at, ntfy_failure_reason "
+            "FROM notification_inbox WHERE target_id = 'hitl_ntfy_success';"
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert row["ntfy_status"] == "accepted"
+    assert row["ntfy_status_at"] is not None
+    assert row["ntfy_failure_reason"] is None
+
+
+def test_publisher_ntfy_not_configured_is_skipped(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    update_notification_settings(ntfy_enabled=True, ntfy_action_required=True)
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.publisher.send_ntfy_result",
+        lambda _event: "not_configured",
+    )
+
+    sent = publish_notification(
+        NotificationEvent(
+            event_type="hitl",
+            target_id="hitl_ntfy_not_configured",
+            relative_link="/hitl",
+            category="action_required",
+            title="【要確認】ntfy 未設定",
+            body="",
+        )
+    )
+    assert sent is False
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT ntfy_status, ntfy_failure_reason FROM notification_inbox "
+            "WHERE target_id = 'hitl_ntfy_not_configured';"
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert row["ntfy_status"] == "skipped"
+    assert row["ntfy_failure_reason"] == "configuration_missing"
+
+
+def test_publisher_ntfy_failure_is_recorded(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    update_notification_settings(ntfy_enabled=True, ntfy_failure=True)
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.publisher.send_ntfy_result",
+        lambda _event: "failed",
+    )
+
+    sent = publish_notification(
+        NotificationEvent(
+            event_type="task",
+            target_id="task_ntfy_failed",
+            relative_link="/task-agent/task_ntfy_failed",
+            category="failure",
+            title="【失敗】ntfy テスト",
+            body="",
+        )
+    )
+    assert sent is False
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT ntfy_status, ntfy_failure_reason FROM notification_inbox "
+            "WHERE target_id = 'task_ntfy_failed';"
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert row["ntfy_status"] == "failed"
+    assert row["ntfy_failure_reason"] == "api_rejected_or_adapter_error"
+
+
+def test_ntfy_adapter_sends_json_payload(monkeypatch):
+    monkeypatch.setattr(config, "NTFY_URL", "https://ntfy.example.com")
+    monkeypatch.setattr(config, "NTFY_TOPIC", "test_topic")
+    monkeypatch.setattr(config, "NTFY_TOKEN", "secret-token")
+    monkeypatch.setattr(config, "OBSIDIAN_AI_HUB_WEB_URL", "https://hub.example.com")
+
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return FakeResponse()
+
+    monkeypatch.setattr("obsidian_ai_hub.notifications.adapters.ntfy.httpx.post", fake_post)
+
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl?run_id=abc",
+        category="action_required",
+        title="【要確認】確認事項",
+        body="確認してください",
+    )
+
+    assert send_ntfy_result(event) == "sent"
+    assert captured["url"] == "https://ntfy.example.com/"
+    assert captured["json"] == {
+        "topic": "test_topic",
+        "title": "【要確認】確認事項",
+        "message": "対象: 確認してください\nhttps://hub.example.com/hitl?run_id=abc",
+        "priority": 4,
+        "tags": ["warning"],
+        "click": "https://hub.example.com/hitl?run_id=abc",
+    }
+    assert captured["headers"] == {"Authorization": "Bearer secret-token"}
+    assert captured["timeout"] == 10
+
+
+def test_ntfy_adapter_without_topic_is_not_configured(monkeypatch):
+    monkeypatch.setattr(config, "NTFY_TOPIC", "")
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl",
+        category="action_required",
+        title="title",
+        body="",
+    )
+    assert send_ntfy_result(event) == "not_configured"
+
+
+def test_ntfy_adapter_rejects_invalid_topic(monkeypatch):
+    monkeypatch.setattr(config, "NTFY_TOPIC", "invalid topic!")
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl",
+        category="action_required",
+        title="title",
+        body="",
+    )
+    assert send_ntfy_result(event) == "not_configured"
+
+
+def test_ntfy_adapter_http_failure(monkeypatch):
+    monkeypatch.setattr(config, "NTFY_TOPIC", "test_topic")
+    monkeypatch.setattr(config, "NTFY_URL", "https://ntfy.example.com")
+
+    class FakeResponse:
+        status_code = 500
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.adapters.ntfy.httpx.post",
+        lambda *args, **kwargs: FakeResponse(),
+    )
+
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl",
+        category="action_required",
+        title="title",
+        body="",
+    )
+    assert send_ntfy_result(event) == "failed"
+
+
+def test_ntfy_adapter_exception_is_failed(monkeypatch):
+    monkeypatch.setattr(config, "NTFY_TOPIC", "test_topic")
+    monkeypatch.setattr(config, "NTFY_URL", "https://ntfy.example.com")
+
+    def fail_post(*args, **kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr("obsidian_ai_hub.notifications.adapters.ntfy.httpx.post", fail_post)
+
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl",
+        category="action_required",
+        title="title",
+        body="",
+    )
+    assert send_ntfy_result(event) == "failed"
 
 
 def test_inbox_persistence_and_publisher_results(tmp_path, monkeypatch):
@@ -257,10 +537,12 @@ def test_inbox_persistence_and_publisher_results(tmp_path, monkeypatch):
     assert item["web_push_target_count"] == 2
     assert item["web_push_success_count"] == 1
     assert item["web_push_failure_count"] == 1
+    assert item["ntfy_status"] == "skipped"
+    assert item["ntfy_failure_reason"] == "channel_disabled"
 
 
 def test_publisher_interruption_is_recorded_as_unknown(tmp_path, monkeypatch):
-    """An exception after LINE starts cannot make either channel look skipped."""
+    """An exception after LINE starts cannot make any channel look skipped."""
     test_db = tmp_path / "test_memory.sqlite3"
     monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
     update_notification_settings(line_enabled=True, line_action_required=True)
@@ -285,7 +567,8 @@ def test_publisher_interruption_is_recorded_as_unknown(tmp_path, monkeypatch):
     try:
         row = conn.execute(
             "SELECT line_status, line_status_at, line_failure_reason, "
-            "web_push_status, web_push_status_at, web_push_failure_reason "
+            "web_push_status, web_push_status_at, web_push_failure_reason, "
+            "ntfy_status, ntfy_status_at, ntfy_failure_reason "
             "FROM notification_inbox WHERE target_id = 'hitl_interrupted'"
         ).fetchone()
     finally:
@@ -296,6 +579,9 @@ def test_publisher_interruption_is_recorded_as_unknown(tmp_path, monkeypatch):
     assert row["web_push_status"] == "unknown"
     assert row["web_push_failure_reason"] == "publisher_interrupted"
     assert row["web_push_status_at"] is not None
+    assert row["ntfy_status"] == "unknown"
+    assert row["ntfy_failure_reason"] == "publisher_interrupted"
+    assert row["ntfy_status_at"] is not None
 
 
 def test_isolated_backend_scenario_contract(tmp_path, monkeypatch):
@@ -443,23 +729,56 @@ def test_notification_api_endpoints(tmp_path, monkeypatch):
     assert res.status_code == 200
     data = res.json()
     assert data["web_push_enabled"] is False
+    assert data["ntfy_enabled"] is False
+    assert data["ntfy_action_required"] is False
+    assert data["ntfy_failure"] is False
+    assert data["ntfy_configured"] is False
 
     # 2. PUT /api/v1/notifications/settings
     res = client.put(
         "/api/v1/notifications/settings",
-        json={"web_push_enabled": True, "web_push_action_required": True},
+        json={
+            "web_push_enabled": True,
+            "web_push_action_required": True,
+            "ntfy_enabled": True,
+            "ntfy_action_required": True,
+        },
     )
     assert res.status_code == 200
     data = res.json()
     assert data["web_push_enabled"] is True
     assert data["web_push_action_required"] is True
+    assert data["ntfy_enabled"] is True
+    assert data["ntfy_action_required"] is True
+    assert data["ntfy_failure"] is False
 
-    # 3. GET /api/v1/notifications/vapid-public-key
+    # ntfy is configured only when NTFY_TOPIC is set.
+    monkeypatch.setattr(config, "NTFY_TOPIC", "test_topic")
+    res = client.get("/api/v1/notifications/settings")
+    assert res.status_code == 200
+    assert res.json()["ntfy_configured"] is True
+
+    monkeypatch.setattr(config, "NTFY_TOPIC", "invalid topic!")
+    res = client.get("/api/v1/notifications/settings")
+    assert res.status_code == 200
+    assert res.json()["ntfy_configured"] is False
+    monkeypatch.setattr(config, "NTFY_TOPIC", "test_topic")
+
+    # 3. POST /api/v1/notifications/ntfy-test
+    monkeypatch.setattr(
+        "obsidian_ai_hub.web.routes.notifications.send_ntfy_result",
+        lambda _event: "sent",
+    )
+    res = client.post("/api/v1/notifications/ntfy-test")
+    assert res.status_code == 200
+    assert res.json()["status"] == "sent"
+
+    # 4. GET /api/v1/notifications/vapid-public-key
     res = client.get("/api/v1/notifications/vapid-public-key")
     assert res.status_code == 200
     assert "vapid_public_key" in res.json()
 
-    # 4. POST /api/v1/notifications/subscriptions
+    # 5. POST /api/v1/notifications/subscriptions
     res = client.post(
         "/api/v1/notifications/subscriptions",
         json={
@@ -475,14 +794,14 @@ def test_notification_api_endpoints(tmp_path, monkeypatch):
     assert "p256dh" not in data
     assert "auth" not in data
 
-    # 5. GET /api/v1/notifications/subscriptions
+    # 6. GET /api/v1/notifications/subscriptions
     res = client.get("/api/v1/notifications/subscriptions")
     assert res.status_code == 200
     data = res.json()
     assert len(data) == 1
     assert data[0]["endpoint_domain"] == "push.example.com"
 
-    # 6. DELETE /api/v1/notifications/subscriptions
+    # 7. DELETE /api/v1/notifications/subscriptions
     sub_id = data[0]["subscription_id"]
     res = client.delete(f"/api/v1/notifications/subscriptions?subscription_id={sub_id}")
     assert res.status_code == 204

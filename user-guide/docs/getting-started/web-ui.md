@@ -126,7 +126,7 @@ Web UI の一部の機能は別プロセスのローカルサービスを使い�
 | メディア | `/media` | 生成画像と取り込みメディアの一覧・閲覧・検索・削除 |
 | 実行ログ | `/execution-logs/logs`, `/execution-logs/job-states` | CLI / LLM 実行ログ、ジョブ状態 |
 | プランナー | `/planner` | AI 提案の確認と Apple への登録、時間ログ・活動候補・テンプレート・未来の予定 |
-| 設定 | `/settings` | API トークン、Web Push / LINE 通知、チャット入力の送信方法、読み上げ |
+| 設定 | `/settings` | API トークン、Web Push / ntfy / LINE 通知、チャット入力の送信方法、読み上げ |
 
 アプリのルート `/` と未定義のパスは `/memories` へリダイレクトされます。
 

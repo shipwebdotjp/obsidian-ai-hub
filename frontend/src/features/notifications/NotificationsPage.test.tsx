@@ -40,6 +40,9 @@ const dummyNotification: clientModule.NotificationInboxItem = {
   line_status: "accepted",
   line_status_at: "2026-03-31T10:00:01Z",
   line_failure_reason: null,
+  ntfy_status: "accepted",
+  ntfy_status_at: "2026-03-31T10:00:01Z",
+  ntfy_failure_reason: null,
 };
 
 function makeNotification(
@@ -74,6 +77,7 @@ describe("NotificationsPage", () => {
 
     expect(screen.getByText("通知受信箱")).toBeInTheDocument();
     expect(screen.getByText("詳細な説明メッセージ")).toBeInTheDocument();
+    expect(screen.getByText("ntfy: API受理")).toBeInTheDocument();
   });
 
   it("opens detail modal and marks notification as read", async () => {

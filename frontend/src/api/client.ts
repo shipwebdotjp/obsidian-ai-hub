@@ -1,5 +1,5 @@
 import type {
-  NotificationSettings,
+  NotificationSettingsResponse,
   NotificationSettingsUpdate,
   VapidPublicKeyResponse,
   WebPushSubscriptionMetadata,
@@ -464,14 +464,14 @@ export function reviewMemory(
 
 // --- Notification APIs ---
 
-export function getNotificationSettings(): Promise<NotificationSettings> {
-  return request<NotificationSettings>("/api/v1/notifications/settings");
+export function getNotificationSettings(): Promise<NotificationSettingsResponse> {
+  return request<NotificationSettingsResponse>("/api/v1/notifications/settings");
 }
 
 export function updateNotificationSettings(
   payload: NotificationSettingsUpdate,
-): Promise<NotificationSettings> {
-  return request<NotificationSettings>("/api/v1/notifications/settings", {
+): Promise<NotificationSettingsResponse> {
+  return request<NotificationSettingsResponse>("/api/v1/notifications/settings", {
     method: "PUT",
     body: JSON.stringify(payload),
   });
@@ -509,6 +509,24 @@ export function unregisterWebPushSubscription(
   );
 }
 
+export type NtfyTestStatus = "sent" | "not_configured" | "failed";
+
+export function sendNtfyTestNotification(): Promise<{ status: NtfyTestStatus }> {
+  return request<{ status: NtfyTestStatus }>("/api/v1/notifications/ntfy-test", {
+    method: "POST",
+  });
+}
+
+export type ChannelDeliveryStatus =
+  | "pending"
+  | "in_progress"
+  | "skipped"
+  | "accepted"
+  | "failed"
+  | "unknown";
+
+export type WebPushDeliveryStatus = ChannelDeliveryStatus | "partial_accepted";
+
 export interface NotificationInboxItem {
   notification_id: string;
   event_type: string;
@@ -519,22 +537,18 @@ export interface NotificationInboxItem {
   relative_link: string;
   created_at: string;
   read_at: string | null;
-  web_push_status:
-    | "pending"
-    | "in_progress"
-    | "skipped"
-    | "accepted"
-    | "partial_accepted"
-    | "failed"
-    | "unknown";
+  web_push_status: WebPushDeliveryStatus;
   web_push_status_at: string | null;
   web_push_failure_reason: string | null;
   web_push_target_count: number;
   web_push_success_count: number;
   web_push_failure_count: number;
-  line_status: "pending" | "in_progress" | "skipped" | "accepted" | "failed" | "unknown";
+  line_status: ChannelDeliveryStatus;
   line_status_at: string | null;
   line_failure_reason: string | null;
+  ntfy_status: ChannelDeliveryStatus;
+  ntfy_status_at: string | null;
+  ntfy_failure_reason: string | null;
 }
 
 export interface NotificationInboxList {

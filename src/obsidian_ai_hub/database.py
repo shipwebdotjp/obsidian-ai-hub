@@ -840,6 +840,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 92:
         run_migration_v93(conn)
 
+    if current_version <= 93:
+        run_migration_v94(conn)
+
     return conn
 
 
@@ -2854,6 +2857,41 @@ def run_migration_v93(conn: sqlite3.Connection) -> None:
     )
 
     conn.execute("PRAGMA user_version = 93;")
+    conn.commit()
+
+
+def run_migration_v94(conn: sqlite3.Connection) -> None:
+    """Run migration for version 94 (ntfy notification channel).
+
+    ntfy is added as an additional external channel; Web Push and LINE data
+    remain unchanged. Existing notifications did not have an ntfy attempt, so
+    they are recorded as intentionally skipped rather than failed.
+    """
+    statements = (
+        "ALTER TABLE notification_settings ADD COLUMN ntfy_enabled INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE notification_settings ADD COLUMN ntfy_action_required INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE notification_settings ADD COLUMN ntfy_failure INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE notification_inbox ADD COLUMN ntfy_status TEXT NOT NULL DEFAULT 'pending' "
+        "CHECK (ntfy_status IN ('pending', 'in_progress', 'skipped', 'accepted', 'failed', 'unknown'));",
+        "ALTER TABLE notification_inbox ADD COLUMN ntfy_status_at TEXT;",
+        "ALTER TABLE notification_inbox ADD COLUMN ntfy_failure_reason TEXT;",
+    )
+    for statement in statements:
+        try:
+            conn.execute(statement)
+        except sqlite3.OperationalError as e:
+            _ignore_duplicate_schema_object(e)
+
+    conn.execute(
+        """
+        UPDATE notification_inbox
+        SET ntfy_status = 'skipped',
+            ntfy_status_at = created_at,
+            ntfy_failure_reason = 'channel_not_available_at_creation'
+        WHERE ntfy_status = 'pending' AND ntfy_status_at IS NULL;
+        """
+    )
+    conn.execute("PRAGMA user_version = 94;")
     conn.commit()
 
 

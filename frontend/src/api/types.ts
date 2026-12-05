@@ -1762,20 +1762,30 @@ export interface DesignerComposeResponse {
 export interface NotificationSettings {
   web_push_enabled: boolean;
   line_enabled: boolean;
+  ntfy_enabled: boolean;
   web_push_action_required: boolean;
   web_push_failure: boolean;
   line_action_required: boolean;
   line_failure: boolean;
+  ntfy_action_required: boolean;
+  ntfy_failure: boolean;
   updated_at: string;
+}
+
+export interface NotificationSettingsResponse extends NotificationSettings {
+  ntfy_configured: boolean;
 }
 
 export interface NotificationSettingsUpdate {
   web_push_enabled?: boolean;
   line_enabled?: boolean;
+  ntfy_enabled?: boolean;
   web_push_action_required?: boolean;
   web_push_failure?: boolean;
   line_action_required?: boolean;
   line_failure?: boolean;
+  ntfy_action_required?: boolean;
+  ntfy_failure?: boolean;
 }
 
 export interface VapidPublicKeyResponse {

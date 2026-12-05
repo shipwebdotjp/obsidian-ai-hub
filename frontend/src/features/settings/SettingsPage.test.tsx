@@ -8,6 +8,13 @@ vi.mock("../../api/client", () => ({
   setToken: vi.fn(),
   clearToken: vi.fn(),
   listMemories: vi.fn(),
+  getNotificationSettings: vi.fn(),
+  updateNotificationSettings: vi.fn(),
+  getVapidPublicKey: vi.fn(),
+  registerWebPushSubscription: vi.fn(),
+  unregisterWebPushSubscription: vi.fn(),
+  listWebPushSubscriptions: vi.fn(),
+  sendNtfyTestNotification: vi.fn(),
   listPlannerCategories: vi.fn().mockResolvedValue({ categories: [] }),
   createPlannerCategory: vi.fn(),
   updatePlannerCategory: vi.fn(),
@@ -28,6 +35,10 @@ import {
   setToken,
   clearToken,
   listMemories,
+  getNotificationSettings,
+  updateNotificationSettings,
+  listWebPushSubscriptions,
+  sendNtfyTestNotification,
   ApiError,
 } from "../../api/client";
 
@@ -35,11 +46,32 @@ const mockGetToken = vi.mocked(getToken);
 const mockSetToken = vi.mocked(setToken);
 const mockClearToken = vi.mocked(clearToken);
 const mockListMemories = vi.mocked(listMemories);
+const mockGetNotificationSettings = vi.mocked(getNotificationSettings);
+const mockUpdateNotificationSettings = vi.mocked(updateNotificationSettings);
+const mockListWebPushSubscriptions = vi.mocked(listWebPushSubscriptions);
+const mockSendNtfyTestNotification = vi.mocked(sendNtfyTestNotification);
+
+const baseNotificationSettings = {
+  web_push_enabled: false,
+  line_enabled: false,
+  ntfy_enabled: false,
+  web_push_action_required: false,
+  web_push_failure: false,
+  line_action_required: false,
+  line_failure: false,
+  ntfy_action_required: false,
+  ntfy_failure: false,
+  ntfy_configured: true,
+  updated_at: "2026-12-05T00:00:00Z",
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
   mockGetToken.mockReturnValue("");
   mockListMemories.mockResolvedValue({ items: [], total: 0 });
+  mockGetNotificationSettings.mockResolvedValue(baseNotificationSettings);
+  mockListWebPushSubscriptions.mockResolvedValue([]);
+  mockSendNtfyTestNotification.mockResolvedValue({ status: "sent" });
 });
 
 afterEach(() => {
@@ -91,5 +123,33 @@ describe("SettingsPage", () => {
     expect(dispatchSpy).toHaveBeenCalledWith(
       expect.objectContaining({ type: "auth:expired" }),
     );
+  });
+
+  it("updates the ntfy channel setting", async () => {
+    mockGetToken.mockReturnValue("existing-token");
+    mockUpdateNotificationSettings.mockResolvedValue({
+      ...baseNotificationSettings,
+      ntfy_enabled: true,
+    });
+    render(<SettingsPage />);
+    const checkbox = await screen.findByLabelText("ntfy 有効化");
+    await userEvent.click(checkbox);
+    expect(mockUpdateNotificationSettings).toHaveBeenCalledWith({
+      ntfy_enabled: true,
+    });
+  });
+
+  it("sends an ntfy test notification", async () => {
+    mockGetToken.mockReturnValue("existing-token");
+    mockGetNotificationSettings.mockResolvedValue({
+      ...baseNotificationSettings,
+      ntfy_enabled: true,
+    });
+    render(<SettingsPage />);
+    const button = await screen.findByRole("button", {
+      name: "テスト通知を送る",
+    });
+    await userEvent.click(button);
+    expect(mockSendNtfyTestNotification).toHaveBeenCalled();
   });
 });

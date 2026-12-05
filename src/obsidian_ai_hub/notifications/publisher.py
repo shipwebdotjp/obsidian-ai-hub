@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 
 from obsidian_ai_hub.notifications.adapters.line import send_line_push_result
+from obsidian_ai_hub.notifications.adapters.ntfy import send_ntfy_result
 from obsidian_ai_hub.notifications.adapters.web_push import send_web_push_result
 from obsidian_ai_hub.notifications.models import NotificationEvent
 from obsidian_ai_hub.notifications.store import (
@@ -22,7 +23,7 @@ class NotificationPublishResult:
     """Outcome of one publish attempt.
 
     ``inbox_created`` means the alert is persisted in the notification inbox.
-    ``delivered`` means at least one external channel (LINE or Web Push)
+    ``delivered`` means at least one external channel (LINE, Web Push, or ntfy)
     accepted it.  A caller may want to dedupe on the inbox record even when
     external delivery failed, so the two states are reported separately.
     """
@@ -57,17 +58,16 @@ def publish_notification_result(event: NotificationEvent) -> NotificationPublish
         settings = get_notification_settings()
         category = event.category
 
+        line_accepted = False
         line_enabled_for_category = settings["line_enabled"] and settings[f"line_{category}"]
         if not settings["line_enabled"]:
             update_notification_channel_delivery(
                 notification_id, channel="line", status="skipped", failure_reason="channel_disabled"
             )
-            line_accepted = False
         elif not line_enabled_for_category:
             update_notification_channel_delivery(
                 notification_id, channel="line", status="skipped", failure_reason="category_disabled"
             )
-            line_accepted = False
         else:
             update_notification_channel_delivery(notification_id, channel="line", status="in_progress")
             line_result = send_line_push_result(event)
@@ -81,51 +81,72 @@ def publish_notification_result(event: NotificationEvent) -> NotificationPublish
             )
             line_accepted = line_status == "accepted"
 
-        web_push_enabled_for_category = (
-            settings["web_push_enabled"] and settings[f"web_push_{category}"]
-        )
+        web_push_accepted = False
         if not settings["web_push_enabled"]:
             update_notification_channel_delivery(
                 notification_id, channel="web_push", status="skipped", failure_reason="channel_disabled"
             )
-            return NotificationPublishResult(inbox_created=True, delivered=line_accepted)
-        if not web_push_enabled_for_category:
+        elif not settings[f"web_push_{category}"]:
             update_notification_channel_delivery(
                 notification_id, channel="web_push", status="skipped", failure_reason="category_disabled"
             )
-            return NotificationPublishResult(inbox_created=True, delivered=line_accepted)
+        else:
+            subscriptions = list_active_web_push_subscriptions()
+            if not subscriptions:
+                update_notification_channel_delivery(
+                    notification_id,
+                    channel="web_push",
+                    status="skipped",
+                    failure_reason="no_active_subscriptions",
+                )
+            else:
+                update_notification_channel_delivery(
+                    notification_id, channel="web_push", status="in_progress"
+                )
+                result = send_web_push_result(event, subscriptions)
+                status, reason = {
+                    "sent": ("accepted", None),
+                    "partial_success": ("partial_accepted", "some_targets_failed"),
+                    "failed": ("failed", "api_rejected_or_adapter_error"),
+                    "disabled": ("skipped", "configuration_missing"),
+                    "no_subscriptions": ("skipped", "no_active_subscriptions"),
+                }[result["status"]]
+                update_notification_channel_delivery(
+                    notification_id,
+                    channel="web_push",
+                    status=status,
+                    failure_reason=reason,
+                    target_count=result["target_count"],
+                    success_count=result["success_count"],
+                    failure_count=result["failure_count"],
+                )
+                web_push_accepted = result["success_count"] > 0
 
-        subscriptions = list_active_web_push_subscriptions()
-        if not subscriptions:
+        ntfy_accepted = False
+        if not settings["ntfy_enabled"]:
             update_notification_channel_delivery(
-                notification_id,
-                channel="web_push",
-                status="skipped",
-                failure_reason="no_active_subscriptions",
+                notification_id, channel="ntfy", status="skipped", failure_reason="channel_disabled"
             )
-            return NotificationPublishResult(inbox_created=True, delivered=line_accepted)
+        elif not settings[f"ntfy_{category}"]:
+            update_notification_channel_delivery(
+                notification_id, channel="ntfy", status="skipped", failure_reason="category_disabled"
+            )
+        else:
+            update_notification_channel_delivery(notification_id, channel="ntfy", status="in_progress")
+            ntfy_result = send_ntfy_result(event)
+            ntfy_status, ntfy_reason = {
+                "sent": ("accepted", None),
+                "not_configured": ("skipped", "configuration_missing"),
+                "failed": ("failed", "api_rejected_or_adapter_error"),
+            }[ntfy_result]
+            update_notification_channel_delivery(
+                notification_id, channel="ntfy", status=ntfy_status, failure_reason=ntfy_reason
+            )
+            ntfy_accepted = ntfy_status == "accepted"
 
-        update_notification_channel_delivery(notification_id, channel="web_push", status="in_progress")
-        result = send_web_push_result(event, subscriptions)
-        status, reason = {
-            "sent": ("accepted", None),
-            "partial_success": ("partial_accepted", "some_targets_failed"),
-            "failed": ("failed", "api_rejected_or_adapter_error"),
-            "disabled": ("skipped", "configuration_missing"),
-            "no_subscriptions": ("skipped", "no_active_subscriptions"),
-        }[result["status"]]
-        update_notification_channel_delivery(
-            notification_id,
-            channel="web_push",
-            status=status,
-            failure_reason=reason,
-            target_count=result["target_count"],
-            success_count=result["success_count"],
-            failure_count=result["failure_count"],
-        )
         return NotificationPublishResult(
             inbox_created=True,
-            delivered=line_accepted or result["success_count"] > 0,
+            delivered=line_accepted or web_push_accepted or ntfy_accepted,
         )
     except Exception as exc:
         if notification_id is not None:

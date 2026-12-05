@@ -128,6 +128,9 @@ _APP_ENV_VARS = [
     "WEB_PUSH_VAPID_PUBLIC_KEY",
     "WEB_PUSH_VAPID_PRIVATE_KEY",
     "WEB_PUSH_VAPID_SUBJECT",
+    "NTFY_URL",
+    "NTFY_TOPIC",
+    "NTFY_TOKEN",
 ]
 
 if IS_TEST_ENV:
@@ -564,6 +567,12 @@ OBSIDIAN_AI_HUB_WEB_URL = os.getenv("OBSIDIAN_AI_HUB_WEB_URL", "").rstrip("/")
 WEB_PUSH_VAPID_PUBLIC_KEY = os.getenv("WEB_PUSH_VAPID_PUBLIC_KEY", "")
 WEB_PUSH_VAPID_PRIVATE_KEY = os.getenv("WEB_PUSH_VAPID_PRIVATE_KEY", "")
 WEB_PUSH_VAPID_SUBJECT = os.getenv("WEB_PUSH_VAPID_SUBJECT", "mailto:admin@example.com")
+
+# ntfy notification settings. The topic is effectively a password on public
+# ntfy.sh, so it is read from the environment and never returned by the API.
+NTFY_URL = (os.getenv("NTFY_URL") or "").strip().rstrip("/") or "https://ntfy.sh"
+NTFY_TOPIC = (os.getenv("NTFY_TOPIC") or "").strip()
+NTFY_TOKEN = (os.getenv("NTFY_TOKEN") or "").strip()
 
 # Open Web UI Knowledge Base Sync
 OPEN_WEB_UI_BASE_URL = os.getenv("OPEN_WEB_UI_BASE_URL", "http://localhost:8080")

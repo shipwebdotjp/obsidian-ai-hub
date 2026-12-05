@@ -12,6 +12,7 @@ from obsidian_ai_hub.notifications.models import NotificationEvent
 _CHANNEL_STATUSES = {
     "line": {"pending", "in_progress", "skipped", "accepted", "failed", "unknown"},
     "web_push": {"pending", "in_progress", "skipped", "accepted", "partial_accepted", "failed", "unknown"},
+    "ntfy": {"pending", "in_progress", "skipped", "accepted", "failed", "unknown"},
 }
 _SAFE_DELIVERY_REASONS = {
     "channel_disabled",
@@ -21,6 +22,7 @@ _SAFE_DELIVERY_REASONS = {
     "api_rejected_or_adapter_error",
     "some_targets_failed",
     "publisher_interrupted",
+    "channel_not_available_at_creation",
 }
 
 
@@ -50,10 +52,13 @@ def get_notification_settings() -> Dict[str, Any]:
         return {
             "web_push_enabled": bool(row["web_push_enabled"]),
             "line_enabled": bool(row["line_enabled"]),
+            "ntfy_enabled": bool(row["ntfy_enabled"]),
             "web_push_action_required": bool(row["web_push_action_required"]),
             "web_push_failure": bool(row["web_push_failure"]),
             "line_action_required": bool(row["line_action_required"]),
             "line_failure": bool(row["line_failure"]),
+            "ntfy_action_required": bool(row["ntfy_action_required"]),
+            "ntfy_failure": bool(row["ntfy_failure"]),
             "updated_at": row["updated_at"],
         }
     finally:
@@ -64,10 +69,13 @@ def update_notification_settings(
     *,
     web_push_enabled: Optional[bool] = None,
     line_enabled: Optional[bool] = None,
+    ntfy_enabled: Optional[bool] = None,
     web_push_action_required: Optional[bool] = None,
     web_push_failure: Optional[bool] = None,
     line_action_required: Optional[bool] = None,
     line_failure: Optional[bool] = None,
+    ntfy_action_required: Optional[bool] = None,
+    ntfy_failure: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Update notification settings in DB and return the updated settings."""
     conn = get_db_connection()
@@ -93,40 +101,52 @@ def update_notification_settings(
 
             new_wp_enabled = web_push_enabled if web_push_enabled is not None else bool(row["web_push_enabled"])
             new_line_enabled = line_enabled if line_enabled is not None else bool(row["line_enabled"])
+            new_ntfy_enabled = ntfy_enabled if ntfy_enabled is not None else bool(row["ntfy_enabled"])
             new_wp_ar = web_push_action_required if web_push_action_required is not None else bool(row["web_push_action_required"])
             new_wp_f = web_push_failure if web_push_failure is not None else bool(row["web_push_failure"])
             new_line_ar = line_action_required if line_action_required is not None else bool(row["line_action_required"])
             new_line_f = line_failure if line_failure is not None else bool(row["line_failure"])
+            new_ntfy_ar = ntfy_action_required if ntfy_action_required is not None else bool(row["ntfy_action_required"])
+            new_ntfy_f = ntfy_failure if ntfy_failure is not None else bool(row["ntfy_failure"])
 
             cursor.execute(
                 """
                 UPDATE notification_settings
                 SET web_push_enabled = ?,
                     line_enabled = ?,
+                    ntfy_enabled = ?,
                     web_push_action_required = ?,
                     web_push_failure = ?,
                     line_action_required = ?,
                     line_failure = ?,
+                    ntfy_action_required = ?,
+                    ntfy_failure = ?,
                     updated_at = ?
                 WHERE id = 1;
                 """,
                 (
                     int(new_wp_enabled),
                     int(new_line_enabled),
+                    int(new_ntfy_enabled),
                     int(new_wp_ar),
                     int(new_wp_f),
                     int(new_line_ar),
                     int(new_line_f),
+                    int(new_ntfy_ar),
+                    int(new_ntfy_f),
                     now,
                 ),
             )
             return {
                 "web_push_enabled": new_wp_enabled,
                 "line_enabled": new_line_enabled,
+                "ntfy_enabled": new_ntfy_enabled,
                 "web_push_action_required": new_wp_ar,
                 "web_push_failure": new_wp_f,
                 "line_action_required": new_line_ar,
                 "line_failure": new_line_f,
+                "ntfy_action_required": new_ntfy_ar,
+                "ntfy_failure": new_ntfy_f,
                 "updated_at": now,
             }
     finally:
@@ -276,12 +296,12 @@ def create_inbox_notification(event: NotificationEvent) -> str:
                 notification_id, event_type, target_id, category, title, body,
                 relative_link, created_at, read_at, web_push_status, web_push_status_at,
                 web_push_target_count, web_push_success_count, web_push_failure_count,
-                line_status, line_status_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?, 0, 0, 0, 'pending', ?);
+                line_status, line_status_at, ntfy_status, ntfy_status_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?, 0, 0, 0, 'pending', ?, 'pending', ?);
             """,
             (
                 notification_id, event.event_type, event.target_id, event.category,
-                event.title, event.body, event.relative_link, now, now, now,
+                event.title, event.body, event.relative_link, now, now, now, now,
             ),
         )
         conn.commit()
@@ -341,7 +361,7 @@ def mark_notification_delivery_unknown(notification_id: str) -> None:
     now = datetime.now(timezone.utc).isoformat()
     conn = get_db_connection()
     try:
-        for channel in ("line", "web_push"):
+        for channel in ("line", "web_push", "ntfy"):
             conn.execute(
                 f"""
                 UPDATE notification_inbox
@@ -390,7 +410,8 @@ def list_inbox_notifications(
             SELECT notification_id, event_type, target_id, category, title, body,
                    relative_link, created_at, read_at, web_push_status, web_push_status_at,
                    web_push_failure_reason, web_push_target_count, web_push_success_count,
-                   web_push_failure_count, line_status, line_status_at, line_failure_reason
+                   web_push_failure_count, line_status, line_status_at, line_failure_reason,
+                   ntfy_status, ntfy_status_at, ntfy_failure_reason
             FROM notification_inbox
             {where_sql}
             ORDER BY created_at DESC
@@ -419,7 +440,8 @@ def get_inbox_notification(notification_id: str) -> Optional[Dict[str, Any]]:
             SELECT notification_id, event_type, target_id, category, title, body,
                    relative_link, created_at, read_at, web_push_status, web_push_status_at,
                    web_push_failure_reason, web_push_target_count, web_push_success_count,
-                   web_push_failure_count, line_status, line_status_at, line_failure_reason
+                   web_push_failure_count, line_status, line_status_at, line_failure_reason,
+                   ntfy_status, ntfy_status_at, ntfy_failure_reason
             FROM notification_inbox
             WHERE notification_id = ?;
             """,

@@ -65,6 +65,7 @@ cp .env.example .env
 - LINE 連携を使う場合: `LINE_MESSAGING_TOKEN`、`LINE_CHANNEL_SECRET`、`LINE_ALLOWED_USER_IDS`、`LINE_TARGET_ID`。
 - Apple カレンダー連携を使う場合: `APPLE_CALENDAR_NAME`。
 - `OBSIDIAN_AI_HUB_WEB_URL`: LINE 通知などに載せる公開ベース URL。
+- `NTFY_TOPIC`: ntfy 通知のトピック名。`NTFY_URL` で接続先を変更できます。
 - `LOCAL_MODEL_DIR`: ローカル LLM モデルファイル（GGUF など）の配置ディレクトリ。ローカル LLM を使う場合に設定します。
 - `AI_LOG_PATH`: AI ログの出力先。
 

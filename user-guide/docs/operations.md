@@ -121,7 +121,7 @@ LaunchAgent の標準出力・標準エラーは次のファイルに集まり�
 
 | データ | 既定の場所 |
 | --- | --- |
-| メモリ / Task / ワークフロー / 実行ログ / 通知受信箱 / Web Push 購読 | `~/.config/obsidian-ai-hub/memory.sqlite3` |
+| メモリ / Task / ワークフロー / 実行ログ / 通知受信箱 / Web Push 購読 / ntfy 設定 | `~/.config/obsidian-ai-hub/memory.sqlite3` |
 | ヘルスケア | `~/.config/obsidian-ai-hub/healthcare.sqlite3` |
 | ジョブの最終実行時刻 | `jobs/last_run.json` |
 | Vault 検索インデックス | `vault_index.sqlite_path` の親ディレクトリを基準に、`<基準>/<vault_id>/` |

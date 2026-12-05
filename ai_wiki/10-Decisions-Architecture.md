@@ -923,6 +923,37 @@ Web UI 画面を開いていない状態でも、人間の判断を必要とす�
   - Task/Workflow 配下の子 Run / Bridge Task は通知せず、親だけが通知する。
   - Agent/Coding の `ask_user` 質問は会話画面リンクを 1 通送信し、関連 HITL からの重複通知は抑止する。
 
+### Amendment: ntfy チャネル追加（2026-12-05）
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-12-05 |
+| カテゴリ | 通知基盤・外部連携（ntfy） |
+| 決定内容 | Web Push / LINE に加えて、ntfy（公開 ntfy.sh トピック）を第3の外部チャネルとして追加する。既存の Web Push / LINE の設定・購読・履歴は維持する。ntfy は `NTFY_TOPIC` を設定した場合だけ有効化でき、通知は JSON publish で1回だけ送る。 |
+
+#### 背景
+
+Web Push はブラウザや OS の通知許可・集中モードの影響で気づきにくいことがある。ntfy はスマホ・デスクトップの専用アプリで受信でき、Web UI を開いていなくても通知に気づきやすい。公開 ntfy.sh のトピックは実質的なパスワードであり、推測不能な長い名前を `.env` に設定する。トピックは API レスポンスやログに出さない。
+
+#### 構造
+
+- `notification_settings` に `ntfy_enabled`, `ntfy_action_required`, `ntfy_failure` を追加（v94）。
+- `notification_inbox` に `ntfy_status`, `ntfy_status_at`, `ntfy_failure_reason` を追加（v94）。既存通知は `channel_not_available_at_creation` としてスキップ扱いにする。
+- パブリッシャーは LINE → Web Push → ntfy の順に独立して試行し、1つでも受理されれば `delivered=true`。Web Push の早期 return を廃止し、Web Push が無効でも ntfy を試行する。
+- ntfy は `NTFY_URL`（既定 `https://ntfy.sh`）の JSON publish を使い、要対応は priority 4 / `warning`、失敗は priority 3 / `rotating_light`。`OBSIDIAN_AI_HUB_WEB_URL` があれば `click` に深いリンクを付ける。
+- `NTFY_TOKEN` は任意（自前 ntfy / 保護トピック用）。公開トピック運用では設定しない。
+
+#### 代替案
+
+- Web Push を ntfy に置換する: Web Push の購読・履歴・既存端末を失うため、追加方式を採用。
+- 通知基盤を ntfy のみにする: LINE の既存運用を維持するため不採用。
+
+#### 結果
+
+- 3チャネルを同時に有効にすると同じ通知が重複して届く。ntfy の動作確認後に Web Push をオフにできる。
+- ntfy.sh の公開トピックはメッセージが一定時間キャッシュされる。通知本文は短い要約に留め、詳細はアプリ内リンク先で確認する。
+- 配信は従来どおりベストエフォート1回で、自動再送は行わない。
+
 ## クエリ関連の長期記憶注入と汎用 Retrieval 基盤
 
 | 項目 | 内容 |

@@ -11,6 +11,25 @@ interface NotificationsPageProps {
   onUnreadCountChanged?: () => void | Promise<void>;
 }
 
+function renderChannelStatusLabel(channel: string, status: string) {
+  switch (status) {
+    case "accepted":
+      return <span className="text-emerald-700">{channel}: API受理</span>;
+    case "failed":
+      return <span className="text-red-600">{channel}: 送信失敗</span>;
+    case "unknown":
+      return <span className="text-amber-700">{channel}: 結果不明</span>;
+    case "in_progress":
+      return <span className="text-blue-700">{channel}: 処理中</span>;
+    case "pending":
+      return <span className="text-slate-500">{channel}: 未試行</span>;
+    case "skipped":
+      return <span className="text-slate-500">{channel}: 意図的スキップ</span>;
+    default:
+      return <span className="text-slate-500">{channel}: 不明</span>;
+  }
+}
+
 export function NotificationsPage({ onUnreadCountChanged }: NotificationsPageProps = {}) {
   const [items, setItems] = useState<NotificationInboxItem[]>([]);
   const [total, setTotal] = useState<number>(0);
@@ -134,22 +153,8 @@ export function NotificationsPage({ onUnreadCountChanged }: NotificationsPagePro
     );
   };
 
-  const renderLineStatusLabel = (status: string) => {
-    switch (status) {
-      case "accepted":
-        return <span className="text-emerald-700">LINE: API受理</span>;
-      case "failed":
-        return <span className="text-red-600">LINE: 送信失敗</span>;
-      case "unknown":
-        return <span className="text-amber-700">LINE: 結果不明</span>;
-      case "in_progress":
-        return <span className="text-blue-700">LINE: 処理中</span>;
-      case "pending":
-        return <span className="text-slate-500">LINE: 未試行</span>;
-      default:
-        return <span className="text-slate-500">LINE: 意図的スキップ</span>;
-    }
-  };
+  const renderLineStatusLabel = (status: string) =>
+    renderChannelStatusLabel("LINE", status);
 
   const renderWebPushStatusLabel = (item: NotificationInboxItem) => {
     switch (item.web_push_status) {
@@ -169,6 +174,9 @@ export function NotificationsPage({ onUnreadCountChanged }: NotificationsPagePro
         return <span className="text-slate-500">Web Push: 意図的スキップ</span>;
     }
   };
+
+  const renderNtfyStatusLabel = (status: string) =>
+    renderChannelStatusLabel("ntfy", status);
 
   return (
     <div className="mx-auto h-full max-w-5xl space-y-6 overflow-y-auto bg-slate-50 p-4">
@@ -314,6 +322,8 @@ export function NotificationsPage({ onUnreadCountChanged }: NotificationsPagePro
                       {renderLineStatusLabel(item.line_status)}
                       <span>|</span>
                       {renderWebPushStatusLabel(item)}
+                      <span>|</span>
+                      {renderNtfyStatusLabel(item.ntfy_status)}
                     </div>
                   </div>
                 </div>
@@ -386,16 +396,21 @@ export function NotificationsPage({ onUnreadCountChanged }: NotificationsPagePro
             {/* Delivery Details */}
             <div className="space-y-2 text-xs text-slate-600">
               <div className="font-semibold text-slate-800 text-sm">外部チャネル配信結果</div>
-              <div className="grid grid-cols-2 gap-2 rounded border border-slate-200 p-3 bg-slate-50">
+              <div className="grid grid-cols-1 gap-2 rounded border border-slate-200 p-3 bg-slate-50 sm:grid-cols-3">
                 <div className="space-y-1">
-                  <div><span className="font-medium">LINE配信:</span> {renderLineStatusLabel(selectedItem.line_status)}</div>
+                  <div>{renderLineStatusLabel(selectedItem.line_status)}</div>
                   {selectedItem.line_failure_reason && <div>理由: {selectedItem.line_failure_reason}</div>}
                   {selectedItem.line_status_at && <div>確定: {new Date(selectedItem.line_status_at).toLocaleString("ja-JP")}</div>}
                 </div>
                 <div className="space-y-1">
-                  <div><span className="font-medium">Web Push:</span> {renderWebPushStatusLabel(selectedItem)}</div>
+                  <div>{renderWebPushStatusLabel(selectedItem)}</div>
                   {selectedItem.web_push_failure_reason && <div>理由: {selectedItem.web_push_failure_reason}</div>}
                   {selectedItem.web_push_status_at && <div>確定: {new Date(selectedItem.web_push_status_at).toLocaleString("ja-JP")}</div>}
+                </div>
+                <div className="space-y-1">
+                  <div>{renderNtfyStatusLabel(selectedItem.ntfy_status)}</div>
+                  {selectedItem.ntfy_failure_reason && <div>理由: {selectedItem.ntfy_failure_reason}</div>}
+                  {selectedItem.ntfy_status_at && <div>確定: {new Date(selectedItem.ntfy_status_at).toLocaleString("ja-JP")}</div>}
                 </div>
               </div>
               <p className="text-[11px] text-slate-400">

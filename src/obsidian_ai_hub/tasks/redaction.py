@@ -22,6 +22,8 @@ def configured_secret_values() -> tuple[str, ...]:
         config.TAVILY_API_KEY,
         config.OPENCODE_API_KEY,
         config.LINE_MESSAGING_TOKEN,
+        config.NTFY_TOKEN,
+        config.NTFY_TOPIC,
         config.OPEN_WEB_UI_API_KEY,
         os.getenv("OBSIDIAN_AI_HUB_API_TOKEN", ""),
         os.getenv("HUGGINGFACE_API_KEY", ""),

@@ -823,6 +823,10 @@ v74 の初期値 `skipped` は、API 呼出し中の例外や停止後にも「�
 
 `NotificationEvent` を DB へ `pending` として commit してから、各チャネルを個別に `in_progress`、終端状態へ commit する。予期しない例外では未確定のチャネルを `unknown` にする。自動・手動再送は引き続き行わない。これにより、外部 API 呼出し後に永続化前で失敗した場合も、履歴は受理済みと推測せず「結果不明」と示す。
 
+### Amendment: ntfy 配信結果の記録（v94、2026-12-05）
+
+ntfy を第3の外部チャネルとして追加したことに伴い、`notification_settings` に `ntfy_enabled` / `ntfy_action_required` / `ntfy_failure`、`notification_inbox` に `ntfy_status` / `ntfy_status_at` / `ntfy_failure_reason` を追加する。ntfy の状態は `pending`、`in_progress`、`skipped`、`accepted`、`failed`、`unknown` とし、複数宛先がないため `partial_accepted` は使わない。既存通知は `channel_not_available_at_creation` としてスキップ扱いにし、Web Push / LINE の履歴と集計は変更しない。
+
 リサーチ提案は旧来の LINE 専用 helper を通さず、同じ `NotificationEvent(action_required)` として publisher に渡す。日次予定・週次レビューは情報通知で、長文・複数メッセージの別契約を必要とするためこの v2 には含めない。
 
 | 段階 | 入力と正本 | 永続化 | 停止・失敗時 | 外部操作 |

@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 
 from obsidian_ai_hub.notifications import store
+from obsidian_ai_hub.notifications.adapters.ntfy import is_valid_ntfy_topic, send_ntfy_result
+from obsidian_ai_hub.notifications.models import NotificationEvent
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
 
@@ -20,20 +22,27 @@ router = APIRouter(
 class NotificationSettingsResponse(BaseModel):
     web_push_enabled: bool
     line_enabled: bool
+    ntfy_enabled: bool
     web_push_action_required: bool
     web_push_failure: bool
     line_action_required: bool
     line_failure: bool
+    ntfy_action_required: bool
+    ntfy_failure: bool
+    ntfy_configured: bool
     updated_at: str
 
 
 class NotificationSettingsUpdateRequest(BaseModel):
     web_push_enabled: Optional[bool] = None
     line_enabled: Optional[bool] = None
+    ntfy_enabled: Optional[bool] = None
     web_push_action_required: Optional[bool] = None
     web_push_failure: Optional[bool] = None
     line_action_required: Optional[bool] = None
     line_failure: Optional[bool] = None
+    ntfy_action_required: Optional[bool] = None
+    ntfy_failure: Optional[bool] = None
 
 
 class VapidPublicKeyResponse(BaseModel):
@@ -75,6 +84,9 @@ class NotificationInboxItemResponse(BaseModel):
     line_status: str
     line_status_at: Optional[str] = None
     line_failure_reason: Optional[str] = None
+    ntfy_status: str
+    ntfy_status_at: Optional[str] = None
+    ntfy_failure_reason: Optional[str] = None
 
 
 class NotificationInboxListResponse(BaseModel):
@@ -92,21 +104,33 @@ class NotificationMarkAllReadResponse(BaseModel):
     updated_count: int
 
 
+class NtfyTestResponse(BaseModel):
+    status: str
+
+
+def _ntfy_configured() -> bool:
+    return is_valid_ntfy_topic(config.NTFY_TOPIC.strip())
+
+
 @router.get("/settings", response_model=NotificationSettingsResponse)
 def get_notification_settings():
-    return store.get_notification_settings()
+    return {**store.get_notification_settings(), "ntfy_configured": _ntfy_configured()}
 
 
 @router.put("/settings", response_model=NotificationSettingsResponse)
 def update_notification_settings(req: NotificationSettingsUpdateRequest):
-    return store.update_notification_settings(
+    updated = store.update_notification_settings(
         web_push_enabled=req.web_push_enabled,
         line_enabled=req.line_enabled,
+        ntfy_enabled=req.ntfy_enabled,
         web_push_action_required=req.web_push_action_required,
         web_push_failure=req.web_push_failure,
         line_action_required=req.line_action_required,
         line_failure=req.line_failure,
+        ntfy_action_required=req.ntfy_action_required,
+        ntfy_failure=req.ntfy_failure,
     )
+    return {**updated, "ntfy_configured": _ntfy_configured()}
 
 
 @router.get("/vapid-public-key", response_model=VapidPublicKeyResponse)
@@ -184,6 +208,19 @@ def get_unread_notification_count():
 def mark_all_notifications_as_read():
     updated_count = store.mark_all_notifications_as_read()
     return {"updated_count": updated_count}
+
+
+@router.post("/ntfy-test", response_model=NtfyTestResponse)
+def send_ntfy_test_notification():
+    event = NotificationEvent(
+        event_type="ntfy_test",
+        target_id="ntfy_test",
+        relative_link="/settings",
+        category="action_required",
+        title="【テスト】Obsidian AI Hub 通知",
+        body="ntfy 通知のテストです。",
+    )
+    return {"status": send_ntfy_result(event)}
 
 
 @router.get("/{notification_id}", response_model=NotificationInboxItemResponse)
