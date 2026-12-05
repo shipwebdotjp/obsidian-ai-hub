@@ -843,6 +843,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 93:
         run_migration_v94(conn)
 
+    if current_version <= 94:
+        run_migration_v95(conn)
+
     return conn
 
 
@@ -2892,6 +2895,31 @@ def run_migration_v94(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("PRAGMA user_version = 94;")
+    conn.commit()
+
+
+def run_migration_v95(conn: sqlite3.Connection) -> None:
+    """Run migration for version 95 (NEWS selection marks and notes).
+
+    NEWS articles live in the external read-only PostgreSQL database, so the
+    user's candidate/selected mark and free-form note are stored locally,
+    keyed by the external article id. No article content is copied.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS news_marks (
+            article_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL CHECK (status IN ('candidate', 'selected')),
+            note TEXT,
+            marked_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_news_marks_status ON news_marks(status);"
+    )
+    conn.execute("PRAGMA user_version = 95;")
     conn.commit()
 
 

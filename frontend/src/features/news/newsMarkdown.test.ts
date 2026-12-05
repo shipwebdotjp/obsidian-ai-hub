@@ -17,6 +17,7 @@ function makeArticle(overrides: Partial<NewsArticle> = {}): NewsArticle {
     url: "https://example.com/a1",
     published_at: "2026-11-09T12:00:00+00:00",
     created_at: "2026-11-09T00:00:00+00:00",
+    mark: null,
     ...overrides,
   };
 }

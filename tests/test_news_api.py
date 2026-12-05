@@ -153,6 +153,72 @@ def test_news_returns_503_when_data_source_is_unavailable(
     assert res.status_code == 503
 
 
+def test_news_mark_crud_and_filter(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    client = make_client(
+        FakeRepo([make_row("a1"), make_row("a2")]),
+        token=api_token,
+        headers=api_auth_headers,
+    )
+
+    created = client.put(
+        "/api/v1/news/a1/mark",
+        json={"status": "candidate", "note": "どう取り上げるか"},
+    )
+    assert created.status_code == 200
+    mark = created.json()
+    assert mark["status"] == "candidate"
+    assert mark["note"] == "どう取り上げるか"
+
+    listed = client.get("/api/v1/news").json()
+    by_id = {item["id"]: item["mark"] for item in listed["items"]}
+    assert by_id["a1"]["status"] == "candidate"
+    assert by_id["a2"] is None
+
+    selected_only = client.get("/api/v1/news?mark=selected").json()
+    assert selected_only["total"] == 0
+
+    updated = client.put(
+        "/api/v1/news/a1/mark", json={"status": "selected", "note": ""}
+    )
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "selected"
+    assert updated.json()["note"] is None
+
+    assert client.get("/api/v1/news?mark=selected").json()["total"] == 1
+    assert client.get("/api/v1/news?mark=none").json()["total"] == 1
+
+    deleted = client.delete("/api/v1/news/a1/mark")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True}
+    assert client.get("/api/v1/news?mark=any").json()["total"] == 0
+
+
+def test_news_mark_requires_bearer_auth(api_token: str) -> None:
+    client = make_client(FakeRepo([make_row("a1")]), token=api_token)
+
+    put = client.put("/api/v1/news/a1/mark", json={"status": "candidate", "note": None})
+    delete = client.delete("/api/v1/news/a1/mark")
+
+    assert put.status_code == 401
+    assert delete.status_code == 401
+
+
+def test_news_mark_validates_input(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    client = make_client(
+        FakeRepo([make_row("a1")]), token=api_token, headers=api_auth_headers
+    )
+
+    assert (
+        client.put("/api/v1/news/a1/mark", json={"status": "archived"}).status_code
+        == 422
+    )
+    assert client.get("/api/v1/news?mark=archived").status_code == 422
+
+
 def test_news_does_not_hide_unexpected_errors(
     api_token: str, api_auth_headers: dict[str, str]
 ) -> None:

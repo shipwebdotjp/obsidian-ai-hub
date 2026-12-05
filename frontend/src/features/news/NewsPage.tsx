@@ -12,10 +12,16 @@ import {
   ChevronUp,
   RefreshCw,
   SlidersHorizontal,
+  Star,
   X,
 } from "lucide-react";
-import { listNews } from "../../api/client";
-import type { NewsArticle, NewsListParams, NewsListResponse } from "../../api/types";
+import { deleteNewsMark, listNews, setNewsMark } from "../../api/client";
+import type {
+  NewsArticle,
+  NewsListParams,
+  NewsListResponse,
+  NewsMarkStatus,
+} from "../../api/types";
 import PaginationBar from "../../components/PaginationBar";
 import MarkdownPreview from "../../components/MarkdownPreview";
 import { ClipboardIcon } from "../../components/ClipboardIcon";
@@ -32,12 +38,14 @@ const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DESKTOP_QUERY = "(min-width: 768px)";
 
 type PeriodPreset = "all" | "24h" | "3d" | "7d" | "custom";
+type MarkFilter = "all" | "any" | "selected" | "none";
 
 interface FilterState {
   period: PeriodPreset;
   customFrom: string;
   customTo: string;
   minScore: string;
+  mark: MarkFilter;
   sourceIds: number[];
   categories: string[];
   tags: string[];
@@ -49,6 +57,7 @@ function emptyFilters(): FilterState {
     customFrom: "",
     customTo: "",
     minScore: "",
+    mark: "all",
     sourceIds: [],
     categories: [],
     tags: [],
@@ -287,6 +296,8 @@ function NewsCard({
   onFilterSource,
   onFilterCategory,
   onFilterTag,
+  onSetMark,
+  onClearMark,
 }: {
   article: NewsArticle;
   expanded: boolean;
@@ -296,33 +307,132 @@ function NewsCard({
   onFilterSource: (sourceId: number) => void;
   onFilterCategory: (category: string) => void;
   onFilterTag: (tag: string) => void;
+  onSetMark: (status: NewsMarkStatus, note: string) => Promise<void>;
+  onClearMark: () => Promise<void>;
 }) {
   const displayedAt = article.published_at || article.created_at;
   const originalUrl = safeExternalUrl(article.url);
   const tags = article.tags ?? [];
   const hasLongSummary = Boolean(article.long_summary?.trim());
   const longSummaryId = `news-long-${article.id}`;
+  const noteId = `news-note-input-${article.id}`;
+  const mark = article.mark;
+
+  const [noteDraft, setNoteDraft] = useState(mark?.note ?? "");
+  const [markBusy, setMarkBusy] = useState(false);
+  useEffect(() => {
+    // Only reset the local draft when the mark is cleared. Do not overwrite it
+    // when the server echoes a saved note: that would discard characters typed
+    // while the save was in flight.
+    if (!mark) setNoteDraft("");
+  }, [mark]);
+
+  const runMarkAction = async (action: () => Promise<void>) => {
+    setMarkBusy(true);
+    try {
+      await action();
+    } finally {
+      setMarkBusy(false);
+    }
+  };
+
+  const handleStarClick = () => {
+    if (!mark) {
+      void runMarkAction(() => onSetMark("candidate", noteDraft));
+      return;
+    }
+    if (mark.status === "selected") {
+      void runMarkAction(() => onSetMark("candidate", noteDraft));
+      return;
+    }
+    if (
+      (mark.note || noteDraft.trim()) &&
+      !window.confirm("メモも削除されます。候補を解除しますか？")
+    ) {
+      return;
+    }
+    void runMarkAction(onClearMark);
+  };
+
+  const handleSelectClick = () => {
+    if (!mark) return;
+    void runMarkAction(() =>
+      onSetMark(mark.status === "selected" ? "candidate" : "selected", noteDraft),
+    );
+  };
+
+  const handleNoteBlur = () => {
+    if (!mark || markBusy) return;
+    if (noteDraft.trim() === (mark.note ?? "")) return;
+    void runMarkAction(() => onSetMark(mark.status, noteDraft));
+  };
+
+  const starLabel = starActionLabel(mark);
 
   return (
     <article
       className="rounded border border-slate-200 bg-white p-4"
       data-testid="news-card"
     >
-      <h2 className="min-w-0 text-sm font-semibold text-slate-900">
-        {originalUrl ? (
-          <a
-            href={originalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid={`news-title-link-${article.id}`}
-            className="cursor-pointer hover:text-blue-800 hover:underline"
+      <div className="flex items-start justify-between gap-2">
+        <h2 className="min-w-0 flex-1 text-sm font-semibold text-slate-900">
+          {originalUrl ? (
+            <a
+              href={originalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid={`news-title-link-${article.id}`}
+              className="cursor-pointer hover:text-blue-800 hover:underline"
+            >
+              {article.title}
+            </a>
+          ) : (
+            article.title
+          )}
+        </h2>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label={starLabel}
+            aria-pressed={mark !== null}
+            title={starLabel}
+            data-testid={`news-star-${article.id}`}
+            onClick={handleStarClick}
+            onPointerDown={(event) => event.preventDefault()}
+            disabled={markBusy}
+            className="inline-flex cursor-pointer items-center rounded p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {article.title}
-          </a>
-        ) : (
-          article.title
-        )}
-      </h2>
+            <Star
+              size={16}
+              aria-hidden="true"
+              className={mark ? "text-amber-500" : undefined}
+              fill={mark ? "currentColor" : "none"}
+            />
+          </button>
+          {mark && (
+            <button
+              type="button"
+              aria-pressed={mark.status === "selected"}
+              title={
+                mark.status === "selected"
+                  ? "採用を解除して候補に戻す"
+                  : "この記事を動画で採用する"
+              }
+              data-testid={`news-select-${article.id}`}
+              onClick={handleSelectClick}
+              onPointerDown={(event) => event.preventDefault()}
+              disabled={markBusy}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
+                mark.status === "selected"
+                  ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+                  : "border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+              }`}
+            >
+              {mark.status === "selected" ? "採用済み" : "動画で採用"}
+            </button>
+          )}
+        </div>
+      </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
         {article.source_name &&
           (article.source_id !== null ? (
@@ -368,6 +478,36 @@ function NewsCard({
               {tag}
             </button>
           ))}
+        </div>
+      )}
+      {mark && (
+        <div className="mt-2 relative rounded border border-amber-100 bg-amber-50/50 p-2">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor={noteId}
+              className="text-[11px] font-semibold text-slate-600"
+            >
+              取り上げ方メモ
+            </label>
+            <span
+              className="text-[10px] text-slate-400"
+              data-testid={`news-note-status-${article.id}`}
+            >
+              {noteStatusLabel(markBusy, noteDraft, mark.note)}
+            </span>
+          </div>
+          <textarea
+            id={noteId}
+            name={noteId}
+            value={noteDraft}
+            onChange={(event) => setNoteDraft(event.target.value)}
+            onBlur={handleNoteBlur}
+            readOnly={markBusy}
+            rows={2}
+            placeholder="どう取り上げるか（任意）"
+            data-testid={`news-note-${article.id}`}
+            className="mt-1 w-full resize-y rounded border border-amber-200 bg-white px-2 py-1 text-xs"
+          />
         </div>
       )}
       {article.summary && (
@@ -478,10 +618,65 @@ function activeFilterCount(state: FilterState): number {
   let count = 0;
   if (state.period !== "all") count += 1;
   if (parseMinScore(state.minScore) !== null) count += 1;
+  if (state.mark !== "all") count += 1;
   if (state.sourceIds.length > 0) count += 1;
   if (state.categories.length > 0) count += 1;
   if (state.tags.length > 0) count += 1;
   return count;
+}
+
+const MARK_FILTER_LABELS: Record<MarkFilter, string> = {
+  all: "すべて",
+  any: "印あり",
+  selected: "採用のみ",
+  none: "印なし",
+};
+
+function noteStatusLabel(
+  busy: boolean,
+  draft: string,
+  savedNote: string | null,
+): string {
+  if (busy) return "保存中…";
+  if (draft.trim() !== (savedNote ?? "")) return "未保存";
+  return savedNote ? "保存済み" : "";
+}
+
+function starActionLabel(articleMark: NewsArticle["mark"]): string {
+  if (!articleMark) return "候補に付ける";
+  return articleMark.status === "selected" ? "候補に戻す" : "候補を解除";
+}
+
+function MarkFilterSelect({
+  id,
+  value,
+  onChange,
+  className,
+}: {
+  id: string;
+  value: MarkFilter;
+  onChange: (value: MarkFilter) => void;
+  className?: string;
+}) {
+  return (
+    <select
+      value={value}
+      onChange={(event) => onChange(event.target.value as MarkFilter)}
+      aria-label="印"
+      id={id}
+      name={id}
+      data-testid={id}
+      className={
+        className ??
+        "cursor-pointer rounded border border-slate-300 px-2 py-1 text-sm"
+      }
+    >
+      <option value="all">印: すべて</option>
+      <option value="any">印あり</option>
+      <option value="selected">採用のみ</option>
+      <option value="none">印なし</option>
+    </select>
+  );
 }
 
 export default function NewsPage() {
@@ -495,6 +690,7 @@ export default function NewsPage() {
   const [data, setData] = useState<NewsListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [markError, setMarkError] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [refreshKey, setRefreshKey] = useState(0);
   const { copiedMessageId, handleCopyMessage } = useCopyMessage();
@@ -518,6 +714,7 @@ export default function NewsPage() {
         filters.period,
         filters.customFrom,
         filters.customTo,
+        filters.mark,
         debouncedQuery,
       ]),
     [
@@ -528,6 +725,7 @@ export default function NewsPage() {
       filters.period,
       filters.customFrom,
       filters.customTo,
+      filters.mark,
       debouncedQuery,
     ],
   );
@@ -549,6 +747,7 @@ export default function NewsPage() {
     if (filters.sourceIds.length > 0) params.source_id = filters.sourceIds;
     if (filters.categories.length > 0) params.category = filters.categories;
     if (filters.tags.length > 0) params.tag = filters.tags;
+    if (filters.mark !== "all") params.mark = filters.mark;
     const minScore = parseMinScore(debouncedMinScore);
     if (minScore !== null) params.min_score = minScore;
     const range =
@@ -564,6 +763,7 @@ export default function NewsPage() {
 
     setLoading(true);
     setError(null);
+    setMarkError(null);
     listNews(params)
       .then((response) => {
         if (requestRef.current !== requestId) return;
@@ -590,6 +790,7 @@ export default function NewsPage() {
     filters.period,
     filters.customFrom,
     filters.customTo,
+    filters.mark,
     debouncedMinScore,
     debouncedQuery,
     refreshKey,
@@ -683,6 +884,13 @@ export default function NewsPage() {
       sourceNames.set(source.source_id, source.name);
     }
     const entries: FilterSummaryEntry[] = [];
+    if (filters.mark !== "all") {
+      entries.push({
+        key: "mark",
+        label: "印",
+        values: [MARK_FILTER_LABELS[filters.mark]],
+      });
+    }
     if (filters.sourceIds.length > 0) {
       entries.push({
         key: "sources",
@@ -707,7 +915,7 @@ export default function NewsPage() {
       });
     }
     return entries;
-  }, [data?.sources, filters.sourceIds, filters.categories, filters.tags]);
+  }, [data?.sources, filters.mark, filters.sourceIds, filters.categories, filters.tags]);
 
   const openSheet = () => {
     setDraft(filters);
@@ -732,6 +940,45 @@ export default function NewsPage() {
       else next.add(articleId);
       return next;
     });
+  };
+
+  const applyArticleMark = (articleId: string, mark: NewsArticle["mark"]) => {
+    setData((previous) =>
+      previous
+        ? {
+            ...previous,
+            items: previous.items.map((item) =>
+              item.id === articleId ? { ...item, mark } : item,
+            ),
+          }
+        : previous,
+    );
+  };
+
+  const updateMark = async (
+    articleId: string,
+    status: NewsMarkStatus,
+    note: string,
+  ) => {
+    setMarkError(null);
+    try {
+      const mark = await setNewsMark(articleId, { status, note });
+      applyArticleMark(articleId, mark);
+      if (filters.mark !== "all") setRefreshKey((value) => value + 1);
+    } catch (cause) {
+      setMarkError(getApiErrorMessage(cause, "印の保存に失敗しました"));
+    }
+  };
+
+  const clearMark = async (articleId: string) => {
+    setMarkError(null);
+    try {
+      await deleteNewsMark(articleId);
+      applyArticleMark(articleId, null);
+      if (filters.mark !== "all") setRefreshKey((value) => value + 1);
+    } catch (cause) {
+      setMarkError(getApiErrorMessage(cause, "印の解除に失敗しました"));
+    }
   };
 
   const filterBySource = (sourceId: number) => {
@@ -843,6 +1090,8 @@ export default function NewsPage() {
             onFilterSource={filterBySource}
             onFilterCategory={filterByCategory}
             onFilterTag={filterByTag}
+            onSetMark={(status, note) => updateMark(article.id, status, note)}
+            onClearMark={() => clearMark(article.id)}
           />
         ))}
       </div>
@@ -926,6 +1175,13 @@ export default function NewsPage() {
                 <option value="7d">7日</option>
                 <option value="custom">期間指定</option>
               </select>
+              <MarkFilterSelect
+                id="news-mark-filter"
+                value={filters.mark}
+                onChange={(mark) =>
+                  setFilters((previous) => ({ ...previous, mark }))
+                }
+              />
               <button
                 type="button"
                 onClick={() => setRefreshKey((value) => value + 1)}
@@ -1067,6 +1323,14 @@ export default function NewsPage() {
         aria-busy={loading}
         data-testid="news-list-scroll"
       >
+        {markError && (
+          <p
+            className="mb-2 text-xs text-rose-600"
+            data-testid="news-mark-error"
+          >
+            {markError}
+          </p>
+        )}
         {renderBody()}
       </div>
 
@@ -1177,6 +1441,22 @@ export default function NewsPage() {
                     </label>
                   </div>
                 )}
+              </fieldset>
+
+              <fieldset className="rounded border border-slate-200 p-3">
+                <legend className="px-1 text-xs font-semibold text-slate-600">
+                  印
+                </legend>
+                <MarkFilterSelect
+                  id="news-mark-filter-sheet"
+                  value={draft.mark}
+                  onChange={(mark) =>
+                    setDraft((previous) =>
+                      previous ? { ...previous, mark } : previous,
+                    )
+                  }
+                  className="w-full cursor-pointer rounded border border-slate-300 px-2 py-1 text-sm"
+                />
               </fieldset>
 
               <fieldset className="rounded border border-slate-200 p-3">

@@ -97,6 +97,8 @@ import type {
   SttStatus,
   NewsListResponse,
   NewsListParams,
+  NewsMark,
+  NewsMarkUpdatePayload,
   TrendOssListResponse,
   TrendOssParams,
   TrendKeywordListResponse,
@@ -858,6 +860,25 @@ export function renderCopilotProfile(): Promise<{ updated_files: string[] }> {
 export function listNews(params: NewsListParams = {}): Promise<NewsListResponse> {
   return request<NewsListResponse>(
     withQuery("/api/v1/news", params as Record<string, unknown>),
+  );
+}
+
+export function setNewsMark(
+  articleId: string,
+  payload: NewsMarkUpdatePayload,
+): Promise<NewsMark> {
+  return request<NewsMark>(
+    `/api/v1/news/${encodeURIComponent(articleId)}/mark`,
+    { method: "PUT", body: JSON.stringify(payload) },
+  );
+}
+
+export function deleteNewsMark(
+  articleId: string,
+): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(
+    `/api/v1/news/${encodeURIComponent(articleId)}/mark`,
+    { method: "DELETE" },
   );
 }
 

@@ -2395,6 +2395,24 @@ class NewsSourceOption(BaseModel):
     name: str
 
 
+class NewsMark(BaseModel):
+    status: Literal["candidate", "selected"]
+    note: Optional[str] = None
+    marked_at: str
+    updated_at: str
+
+
+class NewsMarkUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    status: Literal["candidate", "selected"]
+    note: Optional[str] = Field(default=None, max_length=10000)
+
+
+class NewsMarkDeleteResponse(BaseModel):
+    deleted: bool
+
+
 class NewsArticle(BaseModel):
     id: str
     source_id: Optional[int] = None
@@ -2408,6 +2426,7 @@ class NewsArticle(BaseModel):
     url: Optional[str] = None
     published_at: Optional[str] = None
     created_at: Optional[str] = None
+    mark: Optional[NewsMark] = None
 
 
 class NewsListResponse(BaseModel):

@@ -1,6 +1,8 @@
 from datetime import date, datetime, timezone
 from typing import Any
 
+import pytest
+
 from obsidian_ai_hub.news import service
 
 
@@ -258,3 +260,72 @@ def test_filter_choices_come_from_all_retained_articles() -> None:
     ]
     assert result["categories"] == ["ai", "news"]
     assert result["tags"] == ["agent", "llm"]
+
+
+def _mark(status: str, note: str | None = None) -> dict[str, Any]:
+    return {
+        "status": status,
+        "note": note,
+        "marked_at": "2026-11-10T00:00:00+00:00",
+        "updated_at": "2026-11-10T00:00:00+00:00",
+    }
+
+
+def test_marks_are_attached_to_each_article() -> None:
+    rows = [make_row("a1"), make_row("a2")]
+
+    result = service.list_news(
+        FakeReader(rows), marks={"a1": _mark("selected", "メモ")}
+    )
+
+    by_id = {item["id"]: item["mark"] for item in result["items"]}
+    assert by_id["a1"]["status"] == "selected"
+    assert by_id["a1"]["note"] == "メモ"
+    assert by_id["a2"] is None
+
+
+def test_mark_filter_applies_before_pagination() -> None:
+    rows = [
+        make_row("a1", published_at=datetime(2026, 11, 10, 3, tzinfo=timezone.utc)),
+        make_row("a2", published_at=datetime(2026, 11, 10, 2, tzinfo=timezone.utc)),
+        make_row("a3", published_at=datetime(2026, 11, 10, 1, tzinfo=timezone.utc)),
+    ]
+    marks = {"a1": _mark("candidate"), "a2": _mark("selected")}
+
+    any_marked = service.list_news(FakeReader(rows), marks=marks, mark_status="any")
+    assert [item["id"] for item in any_marked["items"]] == ["a1", "a2"]
+    assert any_marked["total"] == 2
+
+    selected = service.list_news(FakeReader(rows), marks=marks, mark_status="selected")
+    assert [item["id"] for item in selected["items"]] == ["a2"]
+
+    unmarked = service.list_news(FakeReader(rows), marks=marks, mark_status="none")
+    assert [item["id"] for item in unmarked["items"]] == ["a3"]
+
+    page = service.list_news(
+        FakeReader(rows), marks=marks, mark_status="any", limit=1, offset=1
+    )
+    assert [item["id"] for item in page["items"]] == ["a2"]
+    assert page["total"] == 2
+
+
+def test_mark_filter_combines_with_date_filter() -> None:
+    rows = [
+        make_row("old", published_at=datetime(2026, 11, 1, tzinfo=timezone.utc)),
+        make_row("new", published_at=datetime(2026, 11, 10, tzinfo=timezone.utc)),
+    ]
+    marks = {"old": _mark("candidate"), "new": _mark("candidate")}
+
+    result = service.list_news(
+        FakeReader(rows),
+        marks=marks,
+        mark_status="any",
+        from_date=date(2026, 11, 9),
+    )
+
+    assert [item["id"] for item in result["items"]] == ["new"]
+
+
+def test_invalid_mark_filter_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        service.list_news(FakeReader([]), mark_status="archived")

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../api/client", () => ({
   listNews: vi.fn(),
+  setNewsMark: vi.fn(),
+  deleteNewsMark: vi.fn(),
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status: number, message: string) {
@@ -13,11 +15,17 @@ vi.mock("../../api/client", () => ({
   },
 }));
 
-import { listNews } from "../../api/client";
+import {
+  deleteNewsMark,
+  listNews,
+  setNewsMark,
+} from "../../api/client";
 import type { NewsArticle, NewsListResponse } from "../../api/types";
 import NewsPage from "./NewsPage";
 
 const mockListNews = vi.mocked(listNews);
+const mockSetNewsMark = vi.mocked(setNewsMark);
+const mockDeleteNewsMark = vi.mocked(deleteNewsMark);
 
 const originalClipboard = Object.getOwnPropertyDescriptor(
   navigator,
@@ -45,6 +53,7 @@ const article1: NewsArticle = {
   url: "https://example.com/a1",
   published_at: "2026-11-09T12:00:00+00:00",
   created_at: "2026-11-09T00:00:00+00:00",
+  mark: null,
 };
 
 const article2: NewsArticle = {
@@ -60,6 +69,19 @@ const article2: NewsArticle = {
   url: "javascript:alert(1)",
   published_at: null,
   created_at: "2026-11-08T00:00:00+00:00",
+  mark: null,
+};
+
+const candidateMark = {
+  status: "candidate" as const,
+  note: "既存メモ",
+  marked_at: "2026-11-10T00:00:00+00:00",
+  updated_at: "2026-11-10T00:00:00+00:00",
+};
+
+const candidateArticle: NewsArticle = {
+  ...article1,
+  mark: candidateMark,
 };
 
 function makeResponse(overrides: Partial<NewsListResponse> = {}): NewsListResponse {
@@ -89,6 +111,8 @@ async function toggleDesktopFilters(user: ReturnType<typeof userEvent.setup>) {
 describe("NewsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSetNewsMark.mockReset();
+    mockDeleteNewsMark.mockReset();
     desktopViewport = false;
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
@@ -519,5 +543,137 @@ describe("NewsPage", () => {
     render(<NewsPage />);
 
     expect(await screen.findByTestId("news-error")).toBeInTheDocument();
+  });
+
+  it("marks an article as a candidate and reveals the note editor", async () => {
+    const user = userEvent.setup();
+    mockSetNewsMark.mockResolvedValue({
+      status: "candidate",
+      note: null,
+      marked_at: "2026-11-10T00:00:00+00:00",
+      updated_at: "2026-11-10T00:00:00+00:00",
+    });
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    await user.click(screen.getByTestId("news-star-a1"));
+
+    await waitFor(() => {
+      expect(mockSetNewsMark).toHaveBeenCalledWith("a1", {
+        status: "candidate",
+        note: "",
+      });
+    });
+    expect(screen.getByTestId("news-note-a1")).toBeInTheDocument();
+    expect(screen.getByTestId("news-select-a1")).toBeInTheDocument();
+  });
+
+  it("promotes a candidate to selected and back", async () => {
+    const user = userEvent.setup();
+    mockListNews.mockResolvedValue(
+      makeResponse({ items: [candidateArticle], total: 1 }),
+    );
+    mockSetNewsMark
+      .mockResolvedValueOnce({ ...candidateMark, status: "selected" })
+      .mockResolvedValueOnce(candidateMark);
+    render(<NewsPage />);
+
+    await user.click(await screen.findByTestId("news-select-a1"));
+    await waitFor(() => {
+      expect(mockSetNewsMark).toHaveBeenLastCalledWith("a1", {
+        status: "selected",
+        note: "既存メモ",
+      });
+    });
+
+    await user.click(screen.getByTestId("news-select-a1"));
+    await waitFor(() => {
+      expect(mockSetNewsMark).toHaveBeenLastCalledWith("a1", {
+        status: "candidate",
+        note: "既存メモ",
+      });
+    });
+  });
+
+  it("auto-saves the note when the field loses focus", async () => {
+    const user = userEvent.setup();
+    mockListNews.mockResolvedValue(
+      makeResponse({ items: [candidateArticle], total: 1 }),
+    );
+    mockSetNewsMark.mockResolvedValue({ ...candidateMark, note: "新しいメモ" });
+    render(<NewsPage />);
+
+    const note = await screen.findByTestId("news-note-a1");
+    await user.clear(note);
+    await user.type(note, "新しいメモ");
+    await user.tab();
+
+    await waitFor(() => {
+      expect(mockSetNewsMark).toHaveBeenCalledWith("a1", {
+        status: "candidate",
+        note: "新しいメモ",
+      });
+    });
+  });
+
+  it("asks before discarding a candidate note and deletes the mark", async () => {
+    const user = userEvent.setup();
+    mockListNews.mockResolvedValue(
+      makeResponse({ items: [candidateArticle], total: 1 }),
+    );
+    mockDeleteNewsMark.mockResolvedValue({ deleted: true });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    render(<NewsPage />);
+
+    await user.click(await screen.findByTestId("news-star-a1"));
+    expect(mockDeleteNewsMark).not.toHaveBeenCalled();
+
+    confirm.mockReturnValueOnce(true);
+    await user.click(screen.getByTestId("news-star-a1"));
+    await waitFor(() => {
+      expect(mockDeleteNewsMark).toHaveBeenCalledWith("a1");
+    });
+    confirm.mockRestore();
+  });
+
+  it("saves the note together with the selected status when promoting after typing", async () => {
+    const user = userEvent.setup();
+    mockListNews.mockResolvedValue(
+      makeResponse({ items: [candidateArticle], total: 1 }),
+    );
+    mockSetNewsMark.mockResolvedValue({
+      ...candidateMark,
+      status: "selected",
+      note: "追記",
+    });
+    render(<NewsPage />);
+
+    const note = await screen.findByTestId("news-note-a1");
+    await user.clear(note);
+    await user.type(note, "追記");
+    await user.click(screen.getByTestId("news-select-a1"));
+
+    await waitFor(() => {
+      expect(mockSetNewsMark).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSetNewsMark).toHaveBeenCalledWith("a1", {
+      status: "selected",
+      note: "追記",
+    });
+  });
+
+  it("filters by mark from the desktop header", async () => {
+    useDesktopViewport();
+    const user = userEvent.setup();
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    await user.selectOptions(screen.getByTestId("news-mark-filter"), "selected");
+
+    await waitFor(() => {
+      expect(lastParams()).toEqual(
+        expect.objectContaining({ mark: "selected" }),
+      );
+    });
   });
 });

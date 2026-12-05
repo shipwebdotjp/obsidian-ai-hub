@@ -1813,6 +1813,15 @@ export interface NewsSourceOption {
   name: string;
 }
 
+export type NewsMarkStatus = "candidate" | "selected";
+
+export interface NewsMark {
+  status: NewsMarkStatus;
+  note: string | null;
+  marked_at: string;
+  updated_at: string;
+}
+
 export interface NewsArticle {
   id: string;
   source_id: number | null;
@@ -1826,6 +1835,7 @@ export interface NewsArticle {
   url: string | null;
   published_at: string | null;
   created_at: string | null;
+  mark: NewsMark | null;
 }
 
 export interface NewsListResponse {
@@ -1846,8 +1856,14 @@ export interface NewsListParams {
   from_date?: string;
   to_date?: string;
   q?: string;
+  mark?: "any" | "selected" | "none";
   limit?: number;
   offset?: number;
+}
+
+export interface NewsMarkUpdatePayload {
+  status: NewsMarkStatus;
+  note?: string | null;
 }
 
 export interface TrendOssRepo {

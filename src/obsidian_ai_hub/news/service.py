@@ -7,6 +7,7 @@ contract is exercised without a live PostgreSQL server.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Sequence
@@ -124,6 +125,9 @@ def _choices(
     )
 
 
+_MARK_FILTERS = (None, "any", "selected", "none")
+
+
 def list_news(
     reader: ArticleReader,
     *,
@@ -134,6 +138,8 @@ def list_news(
     from_date: date | None = None,
     to_date: date | None = None,
     query: str | None = None,
+    marks: Mapping[str, dict[str, Any]] | None = None,
+    mark_status: str | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -142,7 +148,15 @@ def list_news(
     Choices are built from every retained article, not from the filtered
     result, so a user can clear or extend a filter without losing options.
     Multiple values in one filter group are ORed; different groups are ANDed.
+
+    ``marks`` maps article ids to the local mark the caller loaded from the
+    app database. ``mark_status`` filters on it: ``any`` (marked at all),
+    ``selected`` (selected for the weekly video), or ``none`` (unmarked).
     """
+    if mark_status not in _MARK_FILTERS:
+        raise ValueError(f"invalid mark filter: {mark_status}")
+
+    mark_lookup = marks or {}
     normalized = [_normalize_article(row) for row in reader.fetch_articles()]
     source_options, category_options, tag_options = _choices(normalized)
 
@@ -168,6 +182,15 @@ def list_news(
             continue
         if needle and needle not in item.search_text:
             continue
+        mark = mark_lookup.get(item.article["id"])
+        if mark_status == "any" and mark is None:
+            continue
+        if mark_status == "selected" and (
+            mark is None or mark.get("status") != "selected"
+        ):
+            continue
+        if mark_status == "none" and mark is not None:
+            continue
         filtered.append(item)
 
     filtered.sort(key=lambda item: (item.sort_at, item.article["id"]), reverse=True)
@@ -175,7 +198,10 @@ def list_news(
     page = filtered[offset : offset + limit]
 
     return {
-        "items": [item.article for item in page],
+        "items": [
+            {**item.article, "mark": mark_lookup.get(item.article["id"])}
+            for item in page
+        ],
         "total": total,
         "limit": limit,
         "offset": offset,
