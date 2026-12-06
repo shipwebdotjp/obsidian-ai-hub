@@ -30,7 +30,8 @@ STATE_FILENAME = "line_export_watchdog_state.json"
 
 MAX_SUCCESS_AGE = timedelta(hours=26)
 RUNNING_TIMEOUT = timedelta(hours=3)
-RETRY_GRACE = timedelta(hours=2)
+# スリープや長時間ジョブでリトライが遅れることがあるため、2時間ではなく6時間待つ。
+RETRY_GRACE = timedelta(hours=6)
 DEDUPE_WINDOW = timedelta(hours=24)
 
 
@@ -147,6 +148,10 @@ def _short_reason(reason: Any) -> str:
         return "自分の名前が未設定"
     if "LINE.app" in text and "ありません" in text:
         return "LINE.app が見つかりません"
+    if "ウィンドウを準備できませんでした" in text:
+        return "LINEを起動できません"
+    if "ウィンドウが見つかりません" in text or "line not running" in normalized:
+        return "LINEが起動していません"
     if any(
         key in normalized
         for key in ("permission", "not permitted", "not trusted", "permission denied")
@@ -324,10 +329,14 @@ def evaluate(
         if stale is not None:
             return stale
 
+        grace_hours = max(1, int(retry_grace.total_seconds() // 3600))
         return Decision(
             kind="retry_missing",
             title="【失敗】LINEエクスポートが失敗したままです",
-            body=f"{slot}回の失敗から2時間、再実行されていません / {summary}{note}",
+            body=(
+                f"{slot}回の失敗から{grace_hours}時間、"
+                f"再実行されていません / {summary}{note}"
+            ),
             category="failure",
             key=f"retry_missing:{_norm(short_reason)}",
         )

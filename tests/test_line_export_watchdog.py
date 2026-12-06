@@ -139,12 +139,22 @@ def test_running_recent_does_not_notify():
     assert decision is None
 
 
-def test_retry_missing_notifies_after_grace():
+def test_transient_failure_waits_six_hours_for_sleep_or_busy_runner():
     decision = evaluate(
         NOW,
         make_run(finished_at=iso(timedelta(hours=-3))),
         make_inv(finished_at=iso(timedelta(hours=-3))),
         make_state(last_success_at=iso(timedelta(hours=-4))),
+    )
+    assert decision is None
+
+
+def test_retry_missing_notifies_after_grace():
+    decision = evaluate(
+        NOW,
+        make_run(finished_at=iso(timedelta(hours=-7))),
+        make_inv(finished_at=iso(timedelta(hours=-7))),
+        make_state(last_success_at=iso(timedelta(hours=-8))),
     )
     assert decision is not None
     assert decision.kind == "retry_missing"
