@@ -10,9 +10,11 @@ TTS_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.tts.plist
 TTS_LABEL=jp.shipweb.obsidian-ai-hub.tts
 EMBEDDING_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.embedding.plist
 EMBEDDING_LABEL=jp.shipweb.obsidian-ai-hub.embedding
+ACTIVITY_SAMPLER_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.activity-sampler.plist
+ACTIVITY_SAMPLER_LABEL=jp.shipweb.obsidian-ai-hub.activity-sampler
 DOMAIN=gui/$(shell id -u)
 
-.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding reload reload-hitl-worker reload-web reload-tts reload-embedding enable enable-hitl-worker enable-web enable-tts enable-embedding disable disable-hitl-worker disable-web disable-tts disable-embedding status status-hitl-worker status-web status-tts status-embedding logs logs-hitl-worker logs-web logs-tts logs-embedding errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
+.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding install-activity-sampler setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding restart-activity-sampler reload reload-hitl-worker reload-web reload-tts reload-embedding reload-activity-sampler enable enable-hitl-worker enable-web enable-tts enable-embedding enable-activity-sampler disable disable-hitl-worker disable-web disable-tts disable-embedding disable-activity-sampler status status-hitl-worker status-web status-tts status-embedding status-activity-sampler logs logs-hitl-worker logs-web logs-tts logs-embedding logs-activity-sampler errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding errorlogs-activity-sampler activity-pilot-report build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
 
 # インストール（初回のみ）
 install:
@@ -39,6 +41,10 @@ install-tts:
 install-embedding:
 	bash ./install.sh embedding
 
+# 活動ログ・シャドー計測サンプラーのみインストール（パイロット用）
+install-activity-sampler:
+	bash ./install.sh activity-sampler
+
 # 読み上げエンジン本体（mlx-audio の uv tool venv）をセットアップ
 setup-tts:
 	bash ./scripts/setup_tts_engine.sh
@@ -58,6 +64,7 @@ stop:
 	launchctl stop $(LABEL)
 
 # 再起動（通常はこれ）: job_runner + hitl-worker + Web サーバー
+# 活動ログ・パイロットは任意。インストール済みなら一緒に再起動する。
 # MLX 読み上げエンジンは任意の別プロセスなので、通常の restart には含めない。
 # MLX を使っている場合だけ `make restart-tts` を実行する。
 # Web は未インストールでも job_runner / hitl-worker の再起動を完了させるため、
@@ -65,6 +72,7 @@ stop:
 restart: restart-base restart-hitl-worker
 	-$(MAKE) restart-web
 	-$(MAKE) restart-embedding
+	-$(MAKE) restart-activity-sampler
 
 # job_runner 再起動
 restart-base:
@@ -85,6 +93,10 @@ restart-tts:
 # 埋め込みサービス再起動（コード・モデル設定変更時）
 restart-embedding:
 	launchctl kickstart -k $(DOMAIN)/$(EMBEDDING_LABEL)
+
+# 活動ログ・シャドー計測サンプラー再起動（コード変更時）
+restart-activity-sampler:
+	launchctl kickstart -k $(DOMAIN)/$(ACTIVITY_SAMPLER_LABEL)
 
 # plist再読み込み（設定変更時）
 reload:
@@ -111,6 +123,11 @@ reload-embedding:
 	launchctl bootout $(DOMAIN) $(EMBEDDING_PLIST) || true
 	launchctl bootstrap $(DOMAIN) $(EMBEDDING_PLIST)
 
+# 活動ログ・シャドー計測サンプラー plist再読み込み
+reload-activity-sampler:
+	launchctl bootout $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST) || true
+	launchctl bootstrap $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST)
+
 # 有効化（自動起動ON）
 enable:
 	launchctl bootstrap $(DOMAIN) $(PLIST)
@@ -130,6 +147,10 @@ enable-tts:
 # 埋め込みサービス有効化
 enable-embedding:
 	launchctl bootstrap $(DOMAIN) $(EMBEDDING_PLIST)
+
+# 活動ログ・シャドー計測サンプラー有効化
+enable-activity-sampler:
+	launchctl bootstrap $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST)
 
 # 無効化（自動起動OFF）
 disable:
@@ -151,6 +172,10 @@ disable-tts:
 disable-embedding:
 	launchctl bootout $(DOMAIN) $(EMBEDDING_PLIST)
 
+# 活動ログ・シャドー計測サンプラー無効化
+disable-activity-sampler:
+	launchctl bootout $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST)
+
 # 状態確認
 status:
 	launchctl list | grep $(LABEL) || true
@@ -166,6 +191,10 @@ status-tts:
 # 埋め込みサービス状態確認
 status-embedding:
 	@launchctl list | grep $(EMBEDDING_LABEL) || true
+
+# 活動ログ・シャドー計測サンプラー状態確認
+status-activity-sampler:
+	@launchctl list | grep $(ACTIVITY_SAMPLER_LABEL) || true
 
 # Web サーバー状態確認
 status-web:
@@ -183,6 +212,10 @@ logs-tts:
 # 埋め込みサービス標準ログ表示
 logs-embedding:
 	tail -f /tmp/obsidian_embedding.log
+
+# 活動ログ・シャドー計測サンプラーのログ表示
+logs-activity-sampler:
+	tail -F logs/activity_pilot/sampler.log
 
 # hitl-worker 標準ログ表示
 logs-hitl-worker:
@@ -211,6 +244,14 @@ errorlogs-tts:
 # 埋め込みサービスエラーログ表示
 errorlogs-embedding:
 	tail -f /tmp/obsidian_embedding.err
+
+# 活動ログ・シャドー計測サンプラーの警告・エラーログ表示
+errorlogs-activity-sampler:
+	tail -F logs/activity_pilot/sampler.log /tmp/obsidian_activity_sampler.err 2>&1 | grep --line-buffered -E "WARNING|ERROR|CRITICAL|Traceback"
+
+# 活動ログ・シャドー計測の比較レポート（既定は全期間）
+activity-pilot-report:
+	uv run python -m obsidian_ai_hub.activity.pilot_analysis
 
 # Memory Review Web UI のフロントエンドをビルド（dist を生成、CI 用は npm ci）
 build-web:

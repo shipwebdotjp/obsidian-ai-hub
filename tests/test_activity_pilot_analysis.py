@@ -1,0 +1,477 @@
+import json
+import sqlite3
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from obsidian_ai_hub.activity.pilot_analysis import (
+    Interval,
+    Sample,
+    Session,
+    analyze,
+    build_baseline_sessions,
+    build_daily_breakdown,
+    build_intervals,
+    build_sessions,
+    classify_state,
+    compare_with_planner,
+    format_duration,
+    format_percent,
+    load_planner_entries,
+    load_samples,
+)
+
+JST = ZoneInfo("Asia/Tokyo")
+
+
+def _at(hour: int, minute: int, second: int = 0) -> datetime:
+    return datetime(2026, 12, 6, hour, minute, second, tzinfo=JST)
+
+
+def _sample(
+    moment: datetime,
+    *,
+    app_name: str = "Code",
+    window_title: str = "file.py",
+    idle_seconds: float = 1.0,
+    is_locked: bool = False,
+) -> Sample:
+    return Sample(
+        sampled_at=moment,
+        app_name=app_name,
+        window_title=window_title,
+        idle_seconds=idle_seconds,
+        is_locked=is_locked,
+    )
+
+
+def _interval(
+    start: datetime,
+    end: datetime,
+    *,
+    state: str = "active_input",
+    app_name: str = "Code",
+    window_title: str = "file.py",
+) -> Interval:
+    return Interval(
+        start=start,
+        end=end,
+        state=state,
+        app_name=app_name,
+        window_title=window_title,
+    )
+
+
+def test_classify_state_uses_idle_and_passive_heuristics():
+    moment = _at(10, 0)
+    assert classify_state(_sample(moment, idle_seconds=5)) == "active_input"
+    assert classify_state(_sample(moment, idle_seconds=120)) == "idle_afk"
+    assert (
+        classify_state(
+            _sample(
+                moment,
+                app_name="Safari",
+                window_title="YouTube - video",
+                idle_seconds=120,
+            )
+        )
+        == "passive_engaged"
+    )
+    assert (
+        classify_state(_sample(moment, app_name="zoom.us", idle_seconds=120))
+        == "passive_engaged"
+    )
+    assert (
+        classify_state(_sample(moment, idle_seconds=1, is_locked=True)) == "away"
+    )
+    missing_idle = Sample(sampled_at=moment, app_name="Code", idle_seconds=None)
+    assert classify_state(missing_idle) == "unknown"
+    assert (
+        classify_state(_sample(moment, app_name="loginwindow", idle_seconds=1))
+        == "away"
+    )
+
+
+def test_build_intervals_caps_long_gaps():
+    samples = [
+        _sample(_at(10, 0)),
+        _sample(_at(10, 0, 10)),
+        _sample(_at(10, 5)),
+    ]
+    intervals = build_intervals(
+        samples, max_gap_seconds=120, tail_seconds=0
+    )
+    assert len(intervals) == 2
+    assert intervals[0].duration_seconds == 10
+    assert intervals[1].start == _at(10, 0, 10)
+    assert intervals[1].end == _at(10, 2, 10)
+    assert intervals[1].gap_truncated is True
+
+
+def test_build_sessions_merges_and_breaks_down_states():
+    intervals = [
+        _interval(_at(10, 0), _at(10, 10), window_title="file1"),
+        _interval(_at(10, 12), _at(10, 20), window_title="file2"),
+        _interval(
+            _at(10, 20),
+            _at(10, 25),
+            state="idle_afk",
+            window_title="file2",
+        ),
+        _interval(_at(10, 26), _at(10, 30), window_title="file3"),
+    ]
+
+    sessions = build_sessions(intervals, gap_seconds=600, min_engaged_seconds=60)
+
+    assert len(sessions) == 1
+    session = sessions[0]
+    assert session.start == _at(10, 0)
+    assert session.end == _at(10, 30)
+    assert session.active_seconds == 22 * 60
+    assert session.idle_seconds == 5 * 60
+    assert session.unknown_seconds == 3 * 60
+    assert session.engaged_seconds == 22 * 60
+    assert session.window_title == "file1"
+    assert session.sample_count == 3
+
+
+def test_build_sessions_counts_unknown_state_as_unknown():
+    intervals = [
+        _interval(_at(10, 0), _at(10, 5)),
+        _interval(_at(10, 5), _at(10, 10), state="unknown"),
+        _interval(_at(10, 10), _at(10, 15)),
+    ]
+
+    sessions = build_sessions(intervals, gap_seconds=300, min_engaged_seconds=60)
+
+    assert len(sessions) == 1
+    assert sessions[0].active_seconds == 10 * 60
+    assert sessions[0].unknown_seconds == 5 * 60
+
+
+def test_build_sessions_splits_on_app_change():
+    intervals = [
+        _interval(_at(10, 0), _at(10, 10), app_name="Code"),
+        _interval(_at(10, 11), _at(10, 20), app_name="Safari"),
+    ]
+    sessions = build_sessions(intervals, gap_seconds=300, min_engaged_seconds=60)
+    assert [session.app_name for session in sessions] == ["Code", "Safari"]
+
+
+def test_build_sessions_requires_minimum_engaged_time():
+    intervals = [_interval(_at(10, 0), _at(10, 0, 30))]
+    assert build_sessions(intervals, min_engaged_seconds=60) == []
+
+
+def test_build_baseline_sessions_merges_by_category():
+    rows = [
+        {
+            "occurred_at": _at(10, 0).isoformat(),
+            "category_id": "c1",
+            "category": "開発",
+            "app_name": "Code",
+            "window_title": "a.py",
+        },
+        {
+            "occurred_at": _at(10, 15).isoformat(),
+            "category_id": "c1",
+            "category": "開発",
+            "app_name": "Code",
+            "window_title": "b.py",
+        },
+        {
+            "occurred_at": _at(10, 50).isoformat(),
+            "category_id": "c1",
+            "category": "開発",
+            "app_name": "Code",
+            "window_title": "c.py",
+        },
+        {
+            "occurred_at": _at(11, 0).isoformat(),
+            "category_id": "c2",
+            "category": "調査",
+            "app_name": "Safari",
+            "window_title": "docs",
+        },
+    ]
+
+    sessions = build_baseline_sessions(rows, gap_minutes=30, tail_minutes=15)
+
+    assert len(sessions) == 3
+    assert sessions[0].start == _at(10, 0)
+    assert sessions[0].end == _at(10, 30)
+    assert sessions[1].start == _at(10, 50)
+    assert sessions[1].end == _at(11, 5)
+    assert sessions[2].category == "調査"
+
+
+def _entry(start: datetime, end: datetime) -> dict:
+    return {"start_at_dt": start, "end_at_dt": end}
+
+
+def test_compare_with_planner_reports_pilot_vs_baseline():
+    pilot_session = Session(
+        start=_at(10, 2),
+        end=_at(10, 28),
+        app_name="Code",
+        window_title="file.py",
+        active_seconds=26 * 60,
+    )
+    pilot_interval = _interval(_at(10, 2), _at(10, 28))
+    baseline_session = Session(
+        start=_at(10, 0),
+        end=_at(10, 45),
+        app_name="Code",
+        window_title="a.py",
+        active_seconds=45 * 60,
+        category="開発",
+    )
+    entries = [_entry(_at(10, 0), _at(10, 30))]
+
+    result = compare_with_planner(
+        [pilot_session],
+        [pilot_interval],
+        [baseline_session],
+        entries,
+    )
+
+    assert result["pilot"]["coverage_mean"] == 26 / 30
+    assert result["baseline"]["coverage_mean"] == 1.0
+    assert result["pilot"]["start_error_median_minutes"] == 2
+    assert result["pilot"]["end_error_median_minutes"] == 2
+    assert result["baseline"]["start_error_median_minutes"] == 0
+    assert result["baseline"]["end_error_median_minutes"] == 15
+
+
+def test_compare_with_planner_clips_to_pilot_window():
+    pilot_session = Session(
+        start=_at(10, 0),
+        end=_at(10, 10),
+        app_name="Code",
+        window_title="file.py",
+        active_seconds=10 * 60,
+    )
+    pilot_interval = _interval(_at(10, 0), _at(10, 10))
+    entries = [_entry(_at(9, 0), _at(11, 0))]
+
+    result = compare_with_planner(
+        [pilot_session],
+        [pilot_interval],
+        [],
+        entries,
+        window=(_at(10, 0), _at(10, 10)),
+    )
+
+    assert result["pilot"]["entry_count"] == 1
+    assert result["pilot"]["coverage_mean"] == 1.0
+
+
+def test_compare_with_planner_skips_short_window_overlap():
+    entries = [_entry(_at(10, 0), _at(10, 30))]
+
+    result = compare_with_planner(
+        [],
+        [],
+        [],
+        entries,
+        window=(_at(10, 0), _at(10, 2)),
+    )
+
+    assert result["pilot"]["entry_count"] == 0
+    assert result["pilot"]["coverage_mean"] is None
+
+
+def test_compare_with_planner_flags_improved_entry():
+    pilot_session = Session(
+        start=_at(11, 0),
+        end=_at(11, 20),
+        app_name="Code",
+        window_title="file.py",
+        active_seconds=20 * 60,
+    )
+    pilot_interval = _interval(_at(11, 0), _at(11, 20))
+    entries = [_entry(_at(11, 0), _at(11, 20))]
+
+    result = compare_with_planner(
+        [pilot_session],
+        [pilot_interval],
+        [],
+        entries,
+    )
+
+    assert result["pilot"]["coverage_mean"] == 1.0
+    assert result["baseline"]["coverage_mean"] == 0.0
+    assert result["improved_entries"] == 1
+
+
+def test_build_daily_breakdown_reports_span_and_unknown():
+    samples = [_sample(_at(10, 0)), _sample(_at(10, 10))]
+    intervals = [
+        _interval(_at(10, 0), _at(10, 5)),
+        _interval(_at(10, 5), _at(10, 10), state="idle_afk"),
+    ]
+    sessions = build_sessions(intervals)
+
+    daily = build_daily_breakdown(samples, intervals, sessions)
+
+    assert daily[0]["span_seconds"] == 10 * 60
+    assert daily[0]["active_seconds"] == 5 * 60
+    assert daily[0]["idle_seconds"] == 5 * 60
+    assert daily[0]["unknown_seconds"] == 0
+
+
+def test_load_samples_round_trip(tmp_path):
+    path = tmp_path / "2026-12-06.jsonl"
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "sampled_at": _at(10, 0).isoformat(),
+                        "app_name": "Code",
+                        "window_title": "a.py",
+                        "idle_seconds": 1,
+                        "is_locked": False,
+                    }
+                ),
+                "{not json",
+                json.dumps(
+                    {
+                        "sampled_at": _at(10, 1).isoformat(),
+                        "app_name": "Safari",
+                        "window_title": "b",
+                        "idle_seconds": 2,
+                        "is_locked": False,
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    samples = load_samples(tmp_path)
+
+    assert len(samples) == 2
+    assert samples[0].app_name == "Code"
+    assert samples[1].app_name == "Safari"
+
+
+def _make_db(path):
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE planner_time_entries (
+            entry_id TEXT PRIMARY KEY,
+            entry_date TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT,
+            source TEXT NOT NULL,
+            status TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE activity_logs (
+            activity_date TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            app_name TEXT,
+            window_title TEXT,
+            category TEXT,
+            category_id TEXT,
+            summary TEXT
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def test_load_planner_entries_filters_to_recorded_manual_and_recurring(tmp_path):
+    db_path = tmp_path / "memory.sqlite3"
+    conn = _make_db(db_path)
+    rows = [
+        ("e1", "2026-12-06", "manual", "recorded"),
+        ("e2", "2026-12-06", "activity", "recorded"),
+        ("e3", "2026-12-06", "manual", "skipped"),
+        ("e4", "2026-12-06", "recurring", "recorded"),
+    ]
+    for entry_id, entry_date, source, status in rows:
+        conn.execute(
+            "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                entry_id,
+                entry_date,
+                _at(10, 0).isoformat(),
+                _at(10, 30).isoformat(),
+                "work",
+                "開発",
+                source,
+                status,
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+    entries = load_planner_entries(db_path, date(2026, 12, 6), date(2026, 12, 6))
+
+    assert {entry["entry_id"] for entry in entries} == {"e1", "e4"}
+
+
+def test_analyze_builds_report_with_planner_comparison(tmp_path):
+    pilot_dir = tmp_path / "pilot"
+    pilot_dir.mkdir()
+    samples = []
+    for minute in range(10):
+        samples.append(
+            {
+                "sampled_at": _at(10, minute).isoformat(),
+                "app_name": "Code",
+                "window_title": "file.py",
+                "idle_seconds": 1,
+                "is_locked": False,
+            }
+        )
+    (pilot_dir / "2026-12-06.jsonl").write_text(
+        "\n".join(json.dumps(item) for item in samples) + "\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "memory.sqlite3"
+    conn = _make_db(db_path)
+    conn.execute(
+        "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "e1",
+            "2026-12-06",
+            _at(10, 0).isoformat(),
+            _at(10, 9).isoformat(),
+            "work",
+            "開発",
+            "manual",
+            "recorded",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    report = analyze(
+        pilot_dir=pilot_dir,
+        db_path=db_path,
+        start_date=date(2026, 12, 6),
+        end_date=date(2026, 12, 6),
+    )
+
+    assert report["sample_count"] == 10
+    assert report["session_count"] == 1
+    assert report["planner_entry_count"] == 1
+    assert report["comparison"]["pilot"]["coverage_mean"] == 1.0
+    assert report["daily"][0]["date"] == "2026-12-06"
+
+
+def test_format_helpers():
+    assert format_duration(0) == "0s"
+    assert format_duration(3660) == "1h 01m"
+    assert format_percent(0.5) == "50%"

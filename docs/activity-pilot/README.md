@@ -1,0 +1,94 @@
+# Activity pilot (shadow measurement)
+
+This pilot checks whether a lightweight foreground sampler improves the time
+layer behind daily reviews and planner activity candidates. It does **not**
+replace or write to `activity_logs`, and it does not generate planner
+candidates yet. It runs beside the existing 15-minute observation and stores
+raw samples under `logs/activity_pilot/` (git-ignored).
+
+## What is recorded
+
+Every 10 seconds the sampler reads the frontmost application, its window title,
+idle seconds, screen-lock state, and a monotonic input-event count. It writes a
+row when the context changes, when idle crosses 60 seconds, or every 30 seconds
+as a heartbeat.
+
+It does **not** take screenshots, run OCR, read the clipboard, or call an LLM.
+Consequently the pilot data contains application names and window titles but no
+screen contents. Delete `logs/activity_pilot/` to remove all pilot data.
+
+## Commands
+
+```bash
+# Install and start the resident sampler (LaunchAgent)
+make install-activity-sampler
+make reload-activity-sampler
+
+# Status and logs
+make status-activity-sampler
+tail -c 2000 logs/activity_pilot/sampler.log
+# Startup/import errors (launchd wrapper)
+tail -c 2000 /tmp/obsidian_activity_sampler.err
+
+# One-shot smoke test (writes one row and exits)
+uv run python -m obsidian_ai_hub.activity.sampler \
+  --once --verbose --no-log-file --output-dir /tmp/activity_pilot_smoke
+
+# Compare the pilot with planner records (read-only)
+make activity-pilot-report
+```
+
+Stop and remove it with:
+
+```bash
+make disable-activity-sampler
+rm -f ~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.activity-sampler.plist
+```
+
+## Reading the report
+
+`make activity-pilot-report` produces:
+
+- daily active/passive/idle/away time, session count, longest focus block, and
+  context switches per active hour;
+- top applications by active time;
+- coverage and boundary error against `planner_time_entries` (`manual` and
+  `recurring`, `status='recorded'`);
+- the same metrics for the current 15-minute `activity_logs` baseline.
+
+The planner records are the closest available ground truth, but they are not
+complete. An "undeclared" pilot session is therefore a candidate for review,
+not automatically an error.
+
+## Tuning
+
+The defaults are deliberately simple:
+
+- `active_input`: idle under 60 seconds.
+- `passive_engaged`: idle 60 seconds or more, but the app/title looks like
+  reading, video, or a meeting.
+- `idle_afk`: everything else.
+- Sessions merge the same app within 5 minutes and require at least 60 seconds
+  of engaged time.
+- Intervals longer than 120 seconds are capped so a sleep or crash gap is not
+  counted as work.
+
+Adjust the thresholds from the analyzer without changing the raw data:
+
+```bash
+uv run python -m obsidian_ai_hub.activity.pilot_analysis \
+  --active-idle-seconds 90 \
+  --session-gap-seconds 600 \
+  --format json
+```
+
+Add passive apps or window-title patterns with `--passive-app` and
+`--passive-title`.
+
+## Permissions
+
+Window titles require macOS Screen Recording permission for the process that
+runs the sampler. If `screen_capture=false` appears in `sampler.log`, grant
+Screen Recording to the Python interpreter used by the LaunchAgent, then
+restart it with `make restart-activity-sampler`. Application names and idle
+state are still collected without that permission.
