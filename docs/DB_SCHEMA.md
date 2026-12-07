@@ -4,7 +4,9 @@ NEWS ページとトレンドページは、別プロジェクト **ai-news-brie
 PostgreSQL の `articles`、`rss_sources`、`tag_daily_stats` と、その上のタグ概念
 レイヤー（`tag_aliases`、`tag_concepts`）を読み取る。`tag_surfaces` は
 ai-news-brief-ja 内部の表示名選択用で、obsidian-ai-hub は読まない。
-obsidian-ai-hub はこのデータベースへ一切書き込まない。
+obsidian-ai-hub 自身の接続はこのデータベースへ書き込まない。NEWS のスターを
+元記事のコメント収集キューへ同期する場合だけ、ai-news-brief-ja の CLI
+（`tools/comment_jobs.py --mark/--unmark`）に書込みを委譲する（後述）。
 
 ## 接続
 
@@ -180,3 +182,25 @@ GitHub Trending は `articles` に `category = 'opensource'` の行として入�
   `stat_date` の基準日はデータベースの `CURRENT_DATE` である。
 - キーワードに添える関連記事は NEWS と同じく保持期間内の記事から、
   `tag_aliases` を通した概念キーの一致で最大 3 件返す。
+
+## スターの同期（書込み）
+
+NEWS で星を付けた記事を、ai-news-brief-ja のコメント収集キューへ登録する。
+obsidian-ai-hub は read-only 接続のままなので、書込みは元リポジトリの CLI に委譲する。
+
+- 有効化: `.env` の `AI_NEWS_BRIEF_DIR`（ai-news-brief-ja のチェックアウト先）。
+- 実行: `PUT /api/v1/news/{article_id}/mark` → `tools/comment_jobs.py --mark <id>`、
+  `DELETE` → `--unmark <id>`。作業ディレクトリは `AI_NEWS_BRIEF_DIR`。
+- 書込み先は `article_comment_marks` だけ。
+
+| 列 | 型 | 用途 |
+| --- | --- | --- |
+| `article_id` | TEXT PRIMARY KEY | `articles.id` への外部キー |
+| `marked_at` | TIMESTAMPTZ | キュー順（古い順） |
+| `note` | TEXT | 任意メモ |
+
+- 元キューへの登録は、ローカルに印がない状態から星を付けたときだけ行う。
+  候補/採用の切替やメモ更新では再登録しない。
+- 元側はコメント収集済みの記事をマークしない（`already_fetched`）。
+- マークは初回の due 実行後に消費される。恒久的なミラーではない。
+- CLI が失敗しても obsidian-ai-hub のローカル印は維持し、`source_sync=failed` を返す。

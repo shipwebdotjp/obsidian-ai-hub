@@ -4,6 +4,7 @@ from typing import Literal, Optional, Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from obsidian_ai_hub.news.source_marks import SourceSyncStatus
 from obsidian_ai_hub.planner.feedback import ALLOWED_REJECTION_REASONS
 
 EDITABLE_FIELDS = (
@@ -2402,6 +2403,10 @@ class NewsMark(BaseModel):
     updated_at: str
 
 
+class NewsMarkSetResponse(NewsMark):
+    source_sync: SourceSyncStatus
+
+
 class NewsMarkUpdateRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -2411,6 +2416,7 @@ class NewsMarkUpdateRequest(BaseModel):
 
 class NewsMarkDeleteResponse(BaseModel):
     deleted: bool
+    source_sync: SourceSyncStatus
 
 
 class NewsArticle(BaseModel):

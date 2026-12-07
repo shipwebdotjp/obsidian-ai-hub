@@ -1814,12 +1814,22 @@ export interface NewsSourceOption {
 }
 
 export type NewsMarkStatus = "candidate" | "selected";
+export type NewsSourceSyncStatus = "ok" | "skipped" | "failed";
 
 export interface NewsMark {
   status: NewsMarkStatus;
   note: string | null;
   marked_at: string;
   updated_at: string;
+}
+
+export interface NewsMarkSetResult extends NewsMark {
+  source_sync: NewsSourceSyncStatus;
+}
+
+export interface NewsMarkDeleteResult {
+  deleted: boolean;
+  source_sync: NewsSourceSyncStatus;
 }
 
 export interface NewsArticle {

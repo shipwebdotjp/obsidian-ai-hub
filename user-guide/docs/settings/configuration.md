@@ -61,6 +61,7 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 - 画像生成: カスタム接続先を使う場合の `IMAGE_GENERATION_API_KEY`
 - Open WebUI: `OPEN_WEB_UI_API_KEY`、`OPEN_WEB_UI_BASE_URL`
 - NEWS / トレンド: `POSTGRES_DB_URL`（外部ニュース DB の読み取り専用ロール `ai_news_reader` の DSN。[NEWS](../features/news.md)、[トレンド](../features/trends.md)）
+- NEWS のスター同期（任意）: `AI_NEWS_BRIEF_DIR`（ai-news-brief-ja のチェックアウト先。スターを元記事のコメント収集キューへ登録する場合だけ設定）
 - LINE: `LINE_MESSAGING_TOKEN`、`LINE_CHANNEL_SECRET`、`LINE_ALLOWED_USER_IDS`、`LINE_TARGET_ID`
 - 通知: `WEB_PUSH_VAPID_PUBLIC_KEY`、`WEB_PUSH_VAPID_PRIVATE_KEY`、`WEB_PUSH_VAPID_SUBJECT`、`NTFY_URL`、`NTFY_TOPIC`、`NTFY_TOKEN`（[通知基盤](notifications.md)）
 - 音声: `TTS_API_KEY`、`STT_API_KEY`（それぞれ[読み上げ](#読み上げ任意)、[音声入力](#音声入力任意)）

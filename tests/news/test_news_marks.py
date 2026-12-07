@@ -10,22 +10,28 @@ def store() -> NewsMarkStore:
 
 
 def test_set_get_and_update_mark(store: NewsMarkStore) -> None:
-    created = store.set_mark("a1", status="candidate", note="切り口: 比較")
+    created, was_created = store.set_mark(
+        "a1", status="candidate", note="切り口: 比較"
+    )
 
+    assert was_created is True
     assert created["status"] == "candidate"
     assert created["note"] == "切り口: 比較"
     assert created["marked_at"]
     assert created["updated_at"] == created["marked_at"]
     assert store.get_marks() == {"a1": created}
 
-    updated = store.set_mark("a1", status="selected", note="尺: 3分")
+    updated, was_created = store.set_mark(
+        "a1", status="selected", note="尺: 3分"
+    )
+    assert was_created is False
     assert updated["status"] == "selected"
     assert updated["note"] == "尺: 3分"
     assert updated["marked_at"] == created["marked_at"]
 
 
 def test_empty_note_is_stored_as_null(store: NewsMarkStore) -> None:
-    mark = store.set_mark("a1", status="candidate", note="   ")
+    mark, _ = store.set_mark("a1", status="candidate", note="   ")
 
     assert mark["note"] is None
 

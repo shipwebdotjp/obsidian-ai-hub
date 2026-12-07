@@ -1,11 +1,15 @@
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi.testclient import TestClient
 
 from obsidian_ai_hub.news.repository import NewsDataSourceError
+from obsidian_ai_hub.news.source_marks import SourceMarkResult
 from obsidian_ai_hub.web.app import create_app
-from obsidian_ai_hub.web.routes.news import get_news_repository
+from obsidian_ai_hub.web.routes.news import (
+    get_news_repository,
+    get_news_source_mark_sync,
+)
 
 
 class FakeRepo:
@@ -46,9 +50,34 @@ def make_row(article_id: str, **overrides: Any) -> dict[str, Any]:
     return row
 
 
-def make_client(repo: FakeRepo, *, token: str, headers: dict[str, str] | None = None):
+class FakeSourceMarks:
+    def __init__(
+        self, status: Literal["ok", "skipped", "failed"] = "ok"
+    ) -> None:
+        self.status = status
+        self.calls: list[tuple[str, str]] = []
+
+    def mark(self, article_id: str) -> SourceMarkResult:
+        self.calls.append(("mark", article_id))
+        return SourceMarkResult(self.status)
+
+    def unmark(self, article_id: str) -> SourceMarkResult:
+        self.calls.append(("unmark", article_id))
+        return SourceMarkResult(self.status)
+
+
+def make_client(
+    repo: FakeRepo,
+    *,
+    token: str,
+    headers: dict[str, str] | None = None,
+    source_marks: FakeSourceMarks | None = None,
+):
     app = create_app(token=token)
     app.dependency_overrides[get_news_repository] = lambda: repo
+    app.dependency_overrides[get_news_source_mark_sync] = lambda: (
+        source_marks or FakeSourceMarks()
+    )
     return TestClient(app, headers=headers) if headers is not None else TestClient(app)
 
 
@@ -156,10 +185,12 @@ def test_news_returns_503_when_data_source_is_unavailable(
 def test_news_mark_crud_and_filter(
     api_token: str, api_auth_headers: dict[str, str]
 ) -> None:
+    sync = FakeSourceMarks()
     client = make_client(
         FakeRepo([make_row("a1"), make_row("a2")]),
         token=api_token,
         headers=api_auth_headers,
+        source_marks=sync,
     )
 
     created = client.put(
@@ -170,6 +201,8 @@ def test_news_mark_crud_and_filter(
     mark = created.json()
     assert mark["status"] == "candidate"
     assert mark["note"] == "どう取り上げるか"
+    assert mark["source_sync"] == "ok"
+    assert sync.calls == [("mark", "a1")]
 
     listed = client.get("/api/v1/news").json()
     by_id = {item["id"]: item["mark"] for item in listed["items"]}
@@ -191,8 +224,49 @@ def test_news_mark_crud_and_filter(
 
     deleted = client.delete("/api/v1/news/a1/mark")
     assert deleted.status_code == 200
-    assert deleted.json() == {"deleted": True}
+    assert deleted.json() == {"deleted": True, "source_sync": "ok"}
+    assert sync.calls == [("mark", "a1"), ("unmark", "a1")]
     assert client.get("/api/v1/news?mark=any").json()["total"] == 0
+
+
+def test_news_mark_keeps_local_mark_when_source_sync_fails(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    sync = FakeSourceMarks(status="failed")
+    client = make_client(
+        FakeRepo([make_row("a1")]),
+        token=api_token,
+        headers=api_auth_headers,
+        source_marks=sync,
+    )
+
+    created = client.put(
+        "/api/v1/news/a1/mark", json={"status": "candidate", "note": None}
+    )
+
+    assert created.status_code == 200
+    assert created.json()["source_sync"] == "failed"
+    assert sync.calls == [("mark", "a1")]
+    listed = client.get("/api/v1/news?mark=any").json()
+    assert [item["id"] for item in listed["items"]] == ["a1"]
+
+
+def test_news_unmark_cleans_source_even_without_local_mark(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    sync = FakeSourceMarks()
+    client = make_client(
+        FakeRepo([make_row("a1")]),
+        token=api_token,
+        headers=api_auth_headers,
+        source_marks=sync,
+    )
+
+    deleted = client.delete("/api/v1/news/a1/mark")
+
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": False, "source_sync": "ok"}
+    assert sync.calls == [("unmark", "a1")]
 
 
 def test_news_mark_requires_bearer_auth(api_token: str) -> None:

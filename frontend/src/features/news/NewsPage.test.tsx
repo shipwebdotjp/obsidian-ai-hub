@@ -552,6 +552,7 @@ describe("NewsPage", () => {
       note: null,
       marked_at: "2026-11-10T00:00:00+00:00",
       updated_at: "2026-11-10T00:00:00+00:00",
+      source_sync: "ok",
     });
     render(<NewsPage />);
 
@@ -568,14 +569,65 @@ describe("NewsPage", () => {
     expect(screen.getByTestId("news-select-a1")).toBeInTheDocument();
   });
 
+  it("keeps the star and warns when the source mark sync fails", async () => {
+    const user = userEvent.setup();
+    mockSetNewsMark.mockResolvedValue({
+      ...candidateMark,
+      note: null,
+      source_sync: "failed",
+    });
+    render(<NewsPage />);
+
+    await user.click(await screen.findByTestId("news-star-a1"));
+
+    expect(
+      await screen.findByTestId("news-source-sync-warning"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("news-note-a1")).toBeInTheDocument();
+  });
+
+  it("does not hide a failed source sync warning on note autosave", async () => {
+    const user = userEvent.setup();
+    mockSetNewsMark
+      .mockResolvedValueOnce({
+        ...candidateMark,
+        note: null,
+        source_sync: "failed",
+      })
+      .mockResolvedValueOnce({
+        ...candidateMark,
+        note: "メモ",
+        source_sync: "skipped",
+      });
+    render(<NewsPage />);
+
+    await user.click(await screen.findByTestId("news-star-a1"));
+    expect(
+      await screen.findByTestId("news-source-sync-warning"),
+    ).toBeInTheDocument();
+
+    const note = screen.getByTestId("news-note-a1");
+    await user.type(note, "メモ");
+    await user.tab();
+
+    await waitFor(() => {
+      expect(mockSetNewsMark).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByTestId("news-source-sync-warning")).toBeInTheDocument();
+  });
+
   it("promotes a candidate to selected and back", async () => {
     const user = userEvent.setup();
     mockListNews.mockResolvedValue(
       makeResponse({ items: [candidateArticle], total: 1 }),
     );
     mockSetNewsMark
-      .mockResolvedValueOnce({ ...candidateMark, status: "selected" })
-      .mockResolvedValueOnce(candidateMark);
+      .mockResolvedValueOnce({
+        ...candidateMark,
+        status: "selected",
+        source_sync: "ok",
+      })
+      .mockResolvedValueOnce({ ...candidateMark, source_sync: "ok" });
     render(<NewsPage />);
 
     await user.click(await screen.findByTestId("news-select-a1"));
@@ -600,7 +652,11 @@ describe("NewsPage", () => {
     mockListNews.mockResolvedValue(
       makeResponse({ items: [candidateArticle], total: 1 }),
     );
-    mockSetNewsMark.mockResolvedValue({ ...candidateMark, note: "新しいメモ" });
+    mockSetNewsMark.mockResolvedValue({
+      ...candidateMark,
+      note: "新しいメモ",
+      source_sync: "ok",
+    });
     render(<NewsPage />);
 
     const note = await screen.findByTestId("news-note-a1");
@@ -621,7 +677,10 @@ describe("NewsPage", () => {
     mockListNews.mockResolvedValue(
       makeResponse({ items: [candidateArticle], total: 1 }),
     );
-    mockDeleteNewsMark.mockResolvedValue({ deleted: true });
+    mockDeleteNewsMark.mockResolvedValue({
+      deleted: true,
+      source_sync: "ok",
+    });
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
     render(<NewsPage />);
 
@@ -645,6 +704,7 @@ describe("NewsPage", () => {
       ...candidateMark,
       status: "selected",
       note: "追記",
+      source_sync: "ok",
     });
     render(<NewsPage />);
 
@@ -675,5 +735,29 @@ describe("NewsPage", () => {
         expect.objectContaining({ mark: "selected" }),
       );
     });
+  });
+
+  it("keeps the source sync warning after a filtered refresh", async () => {
+    useDesktopViewport();
+    const user = userEvent.setup();
+    mockSetNewsMark.mockResolvedValue({
+      ...candidateMark,
+      note: null,
+      source_sync: "failed",
+    });
+    render(<NewsPage />);
+
+    expect(await screen.findByText("Article One")).toBeInTheDocument();
+    await user.selectOptions(screen.getByTestId("news-mark-filter"), "none");
+    await waitFor(() => {
+      expect(mockListNews).toHaveBeenCalledTimes(2);
+    });
+
+    await user.click(screen.getByTestId("news-star-a1"));
+
+    await waitFor(() => {
+      expect(mockListNews).toHaveBeenCalledTimes(3);
+    });
+    expect(screen.getByTestId("news-source-sync-warning")).toBeInTheDocument();
   });
 });

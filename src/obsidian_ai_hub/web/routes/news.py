@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from obsidian_ai_hub.news import service
 from obsidian_ai_hub.news.marks import NewsMarkStore
 from obsidian_ai_hub.news.repository import NewsDataSourceError, NewsRepository
+from obsidian_ai_hub.news.source_marks import SourceMarkResult, SourceMarkSync
 from obsidian_ai_hub.web import schemas
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
 
@@ -23,6 +24,11 @@ def get_news_repository() -> NewsRepository:
 def get_news_mark_store() -> NewsMarkStore:
     """Local mark store dependency; tests may override it."""
     return NewsMarkStore()
+
+
+def get_news_source_mark_sync() -> SourceMarkSync:
+    """External mark sync dependency; tests may override it."""
+    return SourceMarkSync.from_config()
 
 
 @router.get("/news", response_model=schemas.NewsListResponse)
@@ -68,15 +74,28 @@ def list_news(
         ) from exc
 
 
-@router.put("/news/{article_id}/mark", response_model=schemas.NewsMark)
+@router.put("/news/{article_id}/mark", response_model=schemas.NewsMarkSetResponse)
 def set_news_mark(
     payload: schemas.NewsMarkUpdateRequest,
     article_id: str = Path(..., min_length=1),
     _=Depends(require_bearer_token),
     mark_store: NewsMarkStore = Depends(get_news_mark_store),
+    source_marks: SourceMarkSync = Depends(get_news_source_mark_sync),
 ):
-    """Create or replace the local mark for one external article id."""
-    return mark_store.set_mark(article_id, status=payload.status, note=payload.note)
+    """Create or replace the local mark and queue the source article.
+
+    The local mark is the source of truth.  A failed external sync is
+    reported in ``source_sync`` instead of failing the request.
+    """
+    mark, created = mark_store.set_mark(
+        article_id, status=payload.status, note=payload.note
+    )
+    if created:
+        result = source_marks.mark(article_id)
+    else:
+        # Status/note edits are not a new star; do not enqueue the source again.
+        result = SourceMarkResult("skipped", "mark already exists")
+    return {**mark, "source_sync": result.status}
 
 
 @router.delete("/news/{article_id}/mark", response_model=schemas.NewsMarkDeleteResponse)
@@ -84,5 +103,15 @@ def delete_news_mark(
     article_id: str = Path(..., min_length=1),
     _=Depends(require_bearer_token),
     mark_store: NewsMarkStore = Depends(get_news_mark_store),
+    source_marks: SourceMarkSync = Depends(get_news_source_mark_sync),
 ):
-    return schemas.NewsMarkDeleteResponse(deleted=mark_store.delete_mark(article_id))
+    """Delete the local mark and remove any queued source mark.
+
+    The external removal runs even when no local row existed so a stale queue
+    entry from an earlier failed sync is cleaned up.
+    """
+    deleted = mark_store.delete_mark(article_id)
+    result = source_marks.unmark(article_id)
+    return schemas.NewsMarkDeleteResponse(
+        deleted=deleted, source_sync=result.status
+    )

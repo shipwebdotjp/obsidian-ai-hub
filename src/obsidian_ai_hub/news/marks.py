@@ -60,31 +60,42 @@ class NewsMarkStore:
 
     def set_mark(
         self, article_id: str, *, status: str, note: str | None
-    ) -> dict[str, Any]:
-        """Create or update one mark and return it."""
+    ) -> tuple[dict[str, Any], bool]:
+        """Create or update one mark and report whether it was created.
+
+        The insert is atomic so concurrent first-time writes produce exactly
+        one ``created`` result.  ``marked_at`` is preserved on update.
+        """
         if status not in MARK_STATUSES:
             raise ValueError(f"invalid mark status: {status}")
         text = note.strip() if isinstance(note, str) else ""
         stored_note = text or None
         now = _now_iso()
         with self._connection() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO news_marks (article_id, status, note, marked_at, updated_at)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(article_id) DO UPDATE SET
-                    status = excluded.status,
-                    note = excluded.note,
-                    updated_at = excluded.updated_at
+                ON CONFLICT(article_id) DO NOTHING
                 """,
                 (article_id, status, stored_note, now, now),
             )
+            created = cursor.rowcount > 0
+            if not created:
+                conn.execute(
+                    """
+                    UPDATE news_marks
+                    SET status = ?, note = ?, updated_at = ?
+                    WHERE article_id = ?
+                    """,
+                    (status, stored_note, now, article_id),
+                )
             conn.commit()
             row = conn.execute(
                 f"SELECT {_MARK_COLUMNS} FROM news_marks WHERE article_id = ?",
                 (article_id,),
             ).fetchone()
-        return _mark_dict(row)
+        return _mark_dict(row), created
 
     def delete_mark(self, article_id: str) -> bool:
         """Delete one mark. Returns whether a row existed."""

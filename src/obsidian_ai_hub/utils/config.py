@@ -79,6 +79,7 @@ _APP_ENV_VARS = [
     "HEALTHCARE_IMPORT_STAGING_DIR",
     "LINE_BRIDGE_DB_PATH",
     "POSTGRES_DB_URL",
+    "AI_NEWS_BRIEF_DIR",
     "CODING_ORCHESTRATOR_PROVIDER",
     "CODING_ORCHESTRATOR_MODEL",
     "CODING_OPENCODE_CLI_PATH",
@@ -175,6 +176,9 @@ else:
 
 # Read-only DSN for the external NEWS database (ai_news_reader).
 POSTGRES_DB_URL = (os.getenv("POSTGRES_DB_URL") or "").strip()
+
+# Optional path to the ai-news-brief-ja checkout used for star -> mark sync.
+AI_NEWS_BRIEF_DIR = (os.getenv("AI_NEWS_BRIEF_DIR") or "").strip()
 
 
 def ensure_external_allowed(context: str = ""):

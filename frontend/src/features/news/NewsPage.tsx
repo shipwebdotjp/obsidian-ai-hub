@@ -691,6 +691,9 @@ export default function NewsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [markError, setMarkError] = useState<string | null>(null);
+  const [sourceSyncWarning, setSourceSyncWarning] = useState<string | null>(
+    null,
+  );
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [refreshKey, setRefreshKey] = useState(0);
   const { copiedMessageId, handleCopyMessage } = useCopyMessage();
@@ -962,8 +965,20 @@ export default function NewsPage() {
   ) => {
     setMarkError(null);
     try {
-      const mark = await setNewsMark(articleId, { status, note });
+      const { source_sync: sourceSync, ...mark } = await setNewsMark(
+        articleId,
+        { status, note },
+      );
       applyArticleMark(articleId, mark);
+      if (sourceSync === "failed") {
+        setSourceSyncWarning(
+          "スターは保存しましたが、元記事のマークに失敗しました。",
+        );
+      } else if (sourceSync === "ok") {
+        // A successful queue write replaces an older failure notice. A
+        // "skipped" edit (note/status on an existing star) leaves it alone.
+        setSourceSyncWarning(null);
+      }
       if (filters.mark !== "all") setRefreshKey((value) => value + 1);
     } catch (cause) {
       setMarkError(getApiErrorMessage(cause, "印の保存に失敗しました"));
@@ -973,8 +988,15 @@ export default function NewsPage() {
   const clearMark = async (articleId: string) => {
     setMarkError(null);
     try {
-      await deleteNewsMark(articleId);
+      const result = await deleteNewsMark(articleId);
       applyArticleMark(articleId, null);
+      if (result.source_sync === "failed") {
+        setSourceSyncWarning(
+          "スターは解除しましたが、元記事のマーク解除に失敗しました。",
+        );
+      } else if (result.source_sync === "ok") {
+        setSourceSyncWarning(null);
+      }
       if (filters.mark !== "all") setRefreshKey((value) => value + 1);
     } catch (cause) {
       setMarkError(getApiErrorMessage(cause, "印の解除に失敗しました"));
@@ -1323,13 +1345,29 @@ export default function NewsPage() {
         aria-busy={loading}
         data-testid="news-list-scroll"
       >
-        {markError && (
-          <p
-            className="mb-2 text-xs text-rose-600"
-            data-testid="news-mark-error"
+        {(markError || sourceSyncWarning) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="sticky top-0 z-10 -mx-3 mb-2 space-y-1 bg-slate-50 px-3 py-1 sm:-mx-4 sm:px-4"
           >
-            {markError}
-          </p>
+            {markError && (
+              <p
+                className="text-xs text-rose-600"
+                data-testid="news-mark-error"
+              >
+                {markError}
+              </p>
+            )}
+            {sourceSyncWarning && (
+              <p
+                className="text-xs text-amber-700"
+                data-testid="news-source-sync-warning"
+              >
+                {sourceSyncWarning}
+              </p>
+            )}
+          </div>
         )}
         {renderBody()}
       </div>

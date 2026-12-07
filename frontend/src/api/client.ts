@@ -97,7 +97,8 @@ import type {
   SttStatus,
   NewsListResponse,
   NewsListParams,
-  NewsMark,
+  NewsMarkDeleteResult,
+  NewsMarkSetResult,
   NewsMarkUpdatePayload,
   TrendOssListResponse,
   TrendOssParams,
@@ -866,8 +867,8 @@ export function listNews(params: NewsListParams = {}): Promise<NewsListResponse>
 export function setNewsMark(
   articleId: string,
   payload: NewsMarkUpdatePayload,
-): Promise<NewsMark> {
-  return request<NewsMark>(
+): Promise<NewsMarkSetResult> {
+  return request<NewsMarkSetResult>(
     `/api/v1/news/${encodeURIComponent(articleId)}/mark`,
     { method: "PUT", body: JSON.stringify(payload) },
   );
@@ -875,8 +876,8 @@ export function setNewsMark(
 
 export function deleteNewsMark(
   articleId: string,
-): Promise<{ deleted: boolean }> {
-  return request<{ deleted: boolean }>(
+): Promise<NewsMarkDeleteResult> {
+  return request<NewsMarkDeleteResult>(
     `/api/v1/news/${encodeURIComponent(articleId)}/mark`,
     { method: "DELETE" },
   );
