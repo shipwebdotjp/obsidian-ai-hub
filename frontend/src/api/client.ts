@@ -1385,9 +1385,15 @@ export function listAgentTools(): Promise<{ tools: AgentTool[] }> {
   return request<{ tools: AgentTool[] }>("/api/v1/agent-tools");
 }
 
-export function listAgentSessions(agentId: string): Promise<{ sessions: AgentSession[] }> {
-  return request<{ sessions: AgentSession[] }>(
-    `/api/v1/agents/${encodeURIComponent(agentId)}/sessions`,
+export function listAgentSessions(
+  agentId: string,
+  options?: { limit?: number; offset?: number },
+): Promise<{ sessions: AgentSession[]; has_more?: boolean }> {
+  return request<{ sessions: AgentSession[]; has_more?: boolean }>(
+    withQuery(`/api/v1/agents/${encodeURIComponent(agentId)}/sessions`, {
+      limit: options?.limit,
+      offset: options?.offset,
+    }),
   );
 }
 

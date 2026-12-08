@@ -86,9 +86,13 @@ def list_agent_tools() -> List[Dict[str, Any]]:
     return registry.list_available_tools()
 
 
-def list_sessions(agent_id: str) -> List[Dict[str, Any]]:
+def list_sessions(
+    agent_id: str,
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> List[Dict[str, Any]]:
     get_agent(agent_id)  # raises FileNotFoundError if agent missing
-    return store.list_sessions(agent_id)
+    return store.list_sessions(agent_id, limit=limit, offset=offset)
 
 
 def search_messages(query: str) -> List[Dict[str, Any]]:

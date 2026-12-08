@@ -127,6 +127,38 @@ def test_session_crud_flow(client, auth_headers):
     assert res.status_code == 404
 
 
+def test_list_sessions_paginates_with_has_more(client, auth_headers):
+    agent_id = client.post(
+        "/api/v1/agents",
+        json={"name": "Session Page Agent", "system_prompt": "Prompt"},
+        headers=auth_headers,
+    ).json()["agent"]["agent_id"]
+    for index in range(3):
+        client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            json={"title": f"Page {index}"},
+            headers=auth_headers,
+        )
+
+    first = client.get(
+        f"/api/v1/agents/{agent_id}/sessions",
+        params={"limit": 2, "offset": 0},
+        headers=auth_headers,
+    )
+    assert first.status_code == 200
+    assert len(first.json()["sessions"]) == 2
+    assert first.json()["has_more"] is True
+
+    second = client.get(
+        f"/api/v1/agents/{agent_id}/sessions",
+        params={"limit": 2, "offset": 2},
+        headers=auth_headers,
+    )
+    assert second.status_code == 200
+    assert len(second.json()["sessions"]) == 1
+    assert second.json()["has_more"] is False
+
+
 def test_search_agent_messages_across_agents(client, auth_headers):
     from obsidian_ai_hub.agents import store
 

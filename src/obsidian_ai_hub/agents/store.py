@@ -1013,12 +1013,21 @@ def create_session(
         return get_session(session_id, conn=active_conn)  # type: ignore[return-value]
 
 
-def list_sessions(agent_id: str, conn: Optional[sqlite3.Connection] = None) -> list[dict[str, Any]]:
+def list_sessions(
+    agent_id: str,
+    conn: Optional[sqlite3.Connection] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
     """List persistent Web-chat sessions for an agent.
 
     Task / Workflow sessions stay stored for audit, search, and daily
     summaries, but they are machine-started conversations and are not part of
     the conversation history list. Ephemeral sessions are excluded as well.
+
+    Rows that predate the ``source`` column keep NULL (the v65 migration was
+    forward-only for memory extraction). They are human Web chats and remain
+    part of the history list, matching the cross-session message search.
     """
     with auto_connection(conn) as (active_conn, _):
         columns = {
@@ -1027,35 +1036,36 @@ def list_sessions(agent_id: str, conn: Optional[sqlite3.Connection] = None) -> l
                 "PRAGMA table_info(agent_sessions);"
             ).fetchall()
         }
-        if columns and "source" not in columns:
-            # Rows predating the source column cannot be identified as Web chat.
-            return []
 
-        base_query = (
-            "SELECT * FROM agent_sessions WHERE agent_id = ? AND source = 'chat' AND "
-            "COALESCE(is_ephemeral, 0) = 0 ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC;"
-        )
-        try:
-            cursor = active_conn.execute(base_query, (agent_id,))
-        except sqlite3.OperationalError as e:
-            if "no such column" not in str(e):
-                raise
-            # Pre-migration database without is_ephemeral/pinned_at columns.
-            try:
-                cursor = active_conn.execute(
-                    "SELECT * FROM agent_sessions WHERE agent_id = ? AND source = 'chat' "
-                    "ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC;",
-                    (agent_id,),
-                )
-            except sqlite3.OperationalError as e2:
-                if "no such column: pinned_at" in str(e2):
-                    cursor = active_conn.execute(
-                        "SELECT * FROM agent_sessions WHERE agent_id = ? AND source = 'chat' "
-                        "ORDER BY updated_at DESC;",
-                        (agent_id,),
-                    )
-                else:
-                    raise
+        if columns and "source" in columns:
+            where = "agent_id = ? AND (source = 'chat' OR source IS NULL)"
+        else:
+            # Legacy database without the source column: every row is a chat.
+            where = "agent_id = ?"
+
+        if columns and "is_ephemeral" in columns:
+            where += " AND COALESCE(is_ephemeral, 0) = 0"
+
+        if columns and "pinned_at" in columns:
+            order = (
+                "ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, "
+                "updated_at DESC, session_id ASC"
+            )
+        else:
+            order = "ORDER BY updated_at DESC, session_id ASC"
+
+        query = f"SELECT * FROM agent_sessions WHERE {where} {order}"
+        params: list[Any] = [agent_id]
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        elif offset > 0:
+            # SQLite requires LIMIT to use OFFSET.
+            query += " LIMIT -1 OFFSET ?"
+            params.append(offset)
+        query += ";"
+
+        cursor = active_conn.execute(query, params)
         return [_row_to_session(row) for row in cursor.fetchall()]
 
 

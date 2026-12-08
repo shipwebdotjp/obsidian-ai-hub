@@ -63,6 +63,9 @@ interface AgentSidebarProps {
   onSelectAgentRow: (agentId: string) => void;
   onToggleAgentPin: (agent: Agent, e: React.MouseEvent) => void;
   sessions: AgentSession[];
+  hasMoreSessions: boolean;
+  isLoadingMoreSessions: boolean;
+  onLoadMoreSessions: () => void;
   selectedSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => void;
@@ -99,6 +102,9 @@ export function AgentSidebar({
   onSelectAgentRow,
   onToggleAgentPin,
   sessions,
+  hasMoreSessions,
+  isLoadingMoreSessions,
+  onLoadMoreSessions,
   selectedSessionId,
   onSelectSession,
   onCreateSession,
@@ -123,6 +129,14 @@ export function AgentSidebar({
   onCollapsePane,
   desktopPaneRef,
 }: AgentSidebarProps) {
+  const handleSessionListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (sessionSearchQuery.trim() || !hasMoreSessions) return;
+    const el = e.currentTarget;
+    // 末尾に近づいたら古い会話を追加読み込みする。
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - 80) return;
+    onLoadMoreSessions();
+  };
+
   const sidebarContent = (
     <>
 
@@ -220,7 +234,10 @@ export function AgentSidebar({
               className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
             />
           </div>
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          <div
+            onScroll={handleSessionListScroll}
+            className="flex-1 overflow-y-auto p-2 space-y-1"
+          >
             {sessionSearchQuery.trim() ? (
               isSessionSearchLoading ? (
                 <p className="p-3 text-center text-xs text-slate-400">検索中…</p>
@@ -351,6 +368,20 @@ export function AgentSidebar({
                   </div>
                 </div>
               ))
+            )}
+            {!sessionSearchQuery.trim() && isLoadingMoreSessions && (
+              <p className="p-3 text-center text-xs text-slate-400" aria-live="polite">
+                読み込み中…
+              </p>
+            )}
+            {!sessionSearchQuery.trim() && hasMoreSessions && !isLoadingMoreSessions && (
+              <button
+                type="button"
+                onClick={onLoadMoreSessions}
+                className="w-full rounded px-3 py-2 text-center text-xs text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                さらに読み込む
+              </button>
             )}
           </div>
         </div>

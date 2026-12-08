@@ -346,10 +346,19 @@ def delete_agent(agent_id: str) -> Dict[str, Any]:
 
 
 @router.get("/agents/{agent_id}/sessions")
-def list_sessions(agent_id: str) -> Dict[str, Any]:
+def list_sessions(
+    agent_id: str,
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> Dict[str, Any]:
     try:
-        sessions = agent_service.list_sessions(agent_id)
-        return {"sessions": sessions}
+        if limit is None:
+            sessions = agent_service.list_sessions(agent_id, offset=offset)
+            return {"sessions": sessions, "has_more": False}
+        # Fetch one extra row to report whether another page exists without a
+        # separate count query.
+        page = agent_service.list_sessions(agent_id, limit=limit + 1, offset=offset)
+        return {"sessions": page[:limit], "has_more": len(page) > limit}
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
 

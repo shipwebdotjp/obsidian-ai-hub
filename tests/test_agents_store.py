@@ -335,15 +335,16 @@ def test_search_messages_across_agents_returns_message_results_and_literal_query
         store.search_messages("   ")
 
 
-def test_list_sessions_returns_only_persistent_web_chat():
+def test_list_sessions_includes_legacy_null_source_as_web_chat():
     agent = store.create_agent(name="Session Source Filter", system_prompt="Prompt")
     chat = store.create_session(agent["agent_id"], title="Webチャット")
     store.create_session(agent["agent_id"], title="一時会話", ephemeral=True)
     store.create_session(agent["agent_id"], title="Task t1 step 1", source="task")
     store.create_session(agent["agent_id"], title="Workflow run1", source="workflow")
 
-    # Sessions created before the source column existed carry NULL and are
-    # not identifiable as Web chat.
+    # Sessions created before the source column existed carry NULL. They are
+    # human Web chats and stay visible in the history list (the v65 NULL
+    # handling remains for memory extraction only).
     conn = get_db_connection()
     try:
         with conn:
@@ -362,8 +363,42 @@ def test_list_sessions_returns_only_persistent_web_chat():
         conn.close()
 
     assert [s["session_id"] for s in store.list_sessions(agent["agent_id"])] == [
-        chat["session_id"]
+        chat["session_id"],
+        "asess_legacy_source_null",
     ]
+
+
+def test_list_sessions_paginates_without_duplicates():
+    agent = store.create_agent(name="Session Pagination", system_prompt="Prompt")
+    created = [
+        store.create_session(agent["agent_id"], title=f"会話 {index}")
+        for index in range(5)
+    ]
+    # 一意な並び順にする（作成が同一タイムスタンプになっても安定させる）。
+    conn = get_db_connection()
+    try:
+        with conn:
+            for index, session in enumerate(created):
+                conn.execute(
+                    "UPDATE agent_sessions SET updated_at = ? WHERE session_id = ?",
+                    (f"2026-01-0{index + 1}T00:00:00+00:00", session["session_id"]),
+                )
+    finally:
+        conn.close()
+
+    first_page = store.list_sessions(agent["agent_id"], limit=2, offset=0)
+    second_page = store.list_sessions(agent["agent_id"], limit=2, offset=2)
+    third_page = store.list_sessions(agent["agent_id"], limit=2, offset=4)
+
+    assert [s["session_id"] for s in first_page] == [
+        created[4]["session_id"],
+        created[3]["session_id"],
+    ]
+    assert [s["session_id"] for s in second_page] == [
+        created[2]["session_id"],
+        created[1]["session_id"],
+    ]
+    assert [s["session_id"] for s in third_page] == [created[0]["session_id"]]
 
 
 def test_search_and_daily_overviews_include_task_and_workflow_sessions():

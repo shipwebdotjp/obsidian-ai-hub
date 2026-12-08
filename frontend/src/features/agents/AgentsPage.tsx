@@ -537,6 +537,13 @@ export default function AgentsPage() {
         onSelectAgentRow={handleSelectAgentRow}
         onToggleAgentPin={catalog.handleToggleAgentPin}
         sessions={sessions.sessions}
+        hasMoreSessions={sessions.hasMoreSessions}
+        isLoadingMoreSessions={sessions.isLoadingMoreSessions}
+        onLoadMoreSessions={() => {
+          if (catalog.selectedAgentId) {
+            void sessions.loadMoreSessions(catalog.selectedAgentId);
+          }
+        }}
         selectedSessionId={sessions.selectedSessionId}
         onSelectSession={handleSelectSession}
         onCreateSession={handleCreateSessionAndFocus}
