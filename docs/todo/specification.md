@@ -35,6 +35,7 @@ DB 正本にしなかった理由は `ai_wiki/10-Decisions-Architecture.md` の
 todo:
   vault_id: main          # 省略時は primary Vault
   path: moc/ToDo.md       # 省略時は moc/ToDo.md
+  ai_write: false         # 14の T2a で追加。AI の直接書込み（追加・切替）を許可する
 ```
 
 - `utils/config.py` が `todo.vault_id` / `todo.path` を読み、検証する。既定値は
@@ -42,6 +43,9 @@ todo:
 - 検証（Vault Registry と同じ起動時検証に乗せる）: `todo` 節が辞書であること、
   `vault_id` が Registry に存在すること、`path` が Vault 相対の `.md` で絶対パス・
   `..` を含まないこと。不正な場合は起動時に失敗させる（黙って既定へ戻さない）。
+- 将来の AI 直接書込み（14の T2a）を有効化する場合のみ `todo.ai_write: true` を
+  指定する。省略時は `false`。`true` のとき対象 Vault の `ai_access` が `none` なら
+  起動時に失敗させる。
 - サービス層は設定解決済みの（vault_id, 相対パス）1組だけを対象とし、リクエスト
   からパス・Vault を受け取らない（下記6の認可境界に沿う）。GET 応答には表示用に
   設定中の相対パスを含める。
@@ -104,8 +108,11 @@ todo:
   と同一である。
 - 書き込みは既存の `write_vault_file(actor="human")` を再利用する
   （`src/obsidian_ai_hub/web/services/vault.py`）。これは人間の Web 操作であり、
-  汎用 AI 書込みの拒否規則には触れない。AI ツール公開は14の計画に従い、直接書込
-  みツールを登録しない。
+  汎用 AI 書込みの拒否規則には触れない。
+- AI ツールへは、読取に加えて追加・チェック切替を直接書込みとして公開する計画と
+  する（14参照）。ただし認可は config の `todo.ai_write` と解決済み対象パスから
+  導出し、呼出側がフラグや actor を付け替えて例外を得ることはできない。本文編集は
+  HITL 提案、削除は公開しない。
 
 ## 7. API
 
@@ -153,13 +160,14 @@ todo:
 
 | 責務 | 配置 |
 |---|---|
-| 対象ファイルの config（`todo.vault_id` / `todo.path` と起動時検証） | `src/obsidian_ai_hub/utils/config.py`、`config/config.example.yml` |
+| 対象ファイルの config（`todo.vault_id` / `todo.path` / 将来の `todo.ai_write` と起動時検証） | `src/obsidian_ai_hub/utils/config.py`、`config/config.example.yml` |
 | 純粋パース／行編集（セクション判定、ブロック移動、revision 計算） | `src/obsidian_ai_hub/todo/markdown.py` |
 | read-modify-write、ロック、Vault 読書きの再利用 | `src/obsidian_ai_hub/web/services/todo.py` |
 | HTTP 薄いルーター | `src/obsidian_ai_hub/web/routes/todo.py`（`web/api.py` へ登録） |
 | 入出力スキーマ | `src/obsidian_ai_hub/web/schemas.py` の `Todo*` モデル |
 | 画面 | `frontend/src/features/todo/TodoPage.tsx`、API クライアントは `frontend/src/api/client.ts`、ルートは `frontend/src/constants/routes.ts` |
-| （将来）AI 読取・提案ツール | `agents/registry.py` への組み込み登録、`src/obsidian_ai_hub/todo/hitl.py`（14参照。初版には含めない） |
+| （将来）AI 読取・直接書込みツール（追加・切替） | `agents/registry.py` への組み込み登録、`todo.ai_write` の起動時検証、`check_ai_write_access` の明示的な例外規則（14参照。初版には含めない） |
+| （将来）AI 編集提案ツール（HITL） | `src/obsidian_ai_hub/todo/hitl.py`（14参照。初版には含めない） |
 
 スキーママイグレーションは不要（DB テーブルを作らない）。
 
@@ -190,29 +198,52 @@ todo:
 
 ## 14. 将来計画: ToDo 管理の AI ツール公開
 
-将来、AI エージェントから ToDo を参照・変更提案できるようにする。公開方式は
-既存の Apple 連携の前例（`calendar_create_proposal` / `reminder_create_proposal`）に
-従い、**直接書込みツールは作らない**。汎用 AI の `main` Vault 書込み拒否
-（`agents/registry.py` の境界、`check_ai_write_access`）を迂回しないことが前提である。
+AI ツールへ公開するかどうかは「宛先が Vault か」ではなく、書込みの**有界性**と
+**可逆性**で決める。`main` Vault への**汎用** AI 書込みは引き続き拒否し、本節の
+例外は設定で固定した ToDo ノートの行編集に限定する。判断の理由は
+`ai_wiki/10-Decisions-Architecture.md` の「Multi-Vault v1 の導入と認可・設定・
+起動境界」および「ToDo の正本を Obsidian Markdown にする」に記録する。
 
 ### Phase T1: 読取ツール（先行）
 
 - `agents/registry.py` の `_BUILTIN_TOOL_DEFINITIONS` へ `todo_list` を追加する
   （登録は `resolve_tools()` の単一入口経由のみ。handler を直接公開しない）。
 - 応答は構造化ビュー（セクション別アイテムと `item_id` / 本文 / チェック状態、
-  および提案連携用の `file_revision`）。ファイル全文は返さず、対象外セクション
+  および書込み連携用の `file_revision`）。ファイル全文は返さず、対象外セクション
   （メモ）の本文も含めない。
 - actor は `agent` として読み取り、設定中 Vault の `ai_access` が `none` の場合は
   拒否する。対象ファイルは設定（3）で解決し、ツール引数で Vault・パスを指定させない。
 - エージェントのツール選択画面には既存のカタログから自動で現れるため、画面側の
   追加作業はない。
 
-### Phase T2: 書込み提案ツール（HITL 経由）
+### Phase T2: 操作別の公開方式
 
-- 追加・完了/戻し・本文編集の提案ツール（例: `todo_add_proposal`、
-  `todo_complete_proposal`、`todo_edit_proposal`）を登録する。各ツールは Vault へ
-  書かず、`src/obsidian_ai_hub/todo/hitl.py` の登録関数（`calendar/hitl.py` と同型）
-  で HITL Run を作るだけとする。
+| 操作 | 公開方式 | 理由 |
+|---|---|---|
+| 追加・チェック切替 | 直接書込みツール | 1行の追加・移動で、1クリックで戻せる。revision と `expected_text` で二重適用と取りこぼしは検出できる。 |
+| 本文編集 | HITL 提案 | 既存行の意味が静かに変わる唯一の操作。書いたのが LLM 自身なので revision 照合では検出できない。 |
+| 削除・セクション移動 | 公開しない | 削除は不可逆。移動は画面操作で足りる。 |
+
+#### T2a: 直接書込み（追加・チェック切替）
+
+- ツールは `todo_add` / `todo_toggle` とし、Vault へは既存の行編集サービスだけを
+  通す。応答は GET と同形＋新しい `file_revision`。
+- 次のすべてを満たす場合に限る: 対象が config 解決の1ファイル、パス・Vault 引数
+  なし、`file_revision` 必須、`expected_text` 照合、プロセス内ロック、本文は1行に
+  正規化、完了・未完了セクション不存在は 422 で無書込み。
+- 認可は config の `todo.ai_write: true`（既定 `false`）で明示的に有効化した場合
+  だけ与える。対象 Vault の `ai_access` が `none` の場合は有効化できず、起動時
+  検証で失敗させる。例外は config の（vault_id, 相対パス）とフラグから導出し、
+  呼出側が渡すフラグや `actor="internal"` の付け替えでは与えない。
+- revision 不一致の 409 は再送しない（画面と同じ契約）。
+- 本文編集・削除・任意パスの書込みはこのツールに持たせない。能力の境界は引数
+  スキーマで表し、service 側でも操作種別を固定する。
+
+#### T2b: 本文編集の提案（HITL 経由）
+
+- `todo_edit_proposal` を登録する。ツールは Vault へ書かず、
+  `src/obsidian_ai_hub/todo/hitl.py` の登録関数（`calendar/hitl.py` と同型）で
+  HITL Run を作るだけとする。
   - handler 名: `todo.apply_approved_change`
   - 表示種別: `ToDo変更`
   - Run ID は操作種別＋対象 item_id＋expected_text＋revision のハッシュから決定的に
@@ -222,18 +253,36 @@ todo:
   対象が消えていたりすれば書き込まずに失敗として理由を残す（承認時の文脈と
   現在状態のずれを黙って適用しない）。
 - 実行主体は承認済み操作として `internal`（設定で固定した1ファイルのみ）で書き、
-  汎用 AI 書込み拒否はそのまま維持する。
+  汎用 AI 書込み拒否はそのまま維持する。人間の承認が認可になるため、T2b に
+  `todo.ai_write` は不要（T2a の直接書込みだけがこのフラグを要する）。
 - Task Agent からも使えるようにする場合は、Capability の既定ポリシーで
   `plan_required` を既定とし、既存の書込み系ツールと同じ扱いに合わせる（実装時に
   manifest 側の既定を確認する）。
-- 削除とセクション移動は Phase T2 には含めない。削除は不可逆性が高く、画面からの
-  人間操作で足りるため、必要性が具体化した時点で別途判断する。
+
+#### 公開しない操作
+
+- 削除は不可逆性が高く、画面からの人間操作で足りるためツール化しない。
+- セクション移動も画面操作で足りるため Phase T2 には含めない。必要性が具体化した
+  時点で、削除と同じ基準（可逆性・可視性）で別途判断する。
 
 ### Phase T2 の契約テスト
 
-- 提案ツールはファイルを変更しないこと（HITL 登録のみ）。
-- 承認で1回だけ適用され、再実行・再登録で二重適用されないこと。
-- revision/本文ドリフト時は無書込みで失敗し、その理由が Run に残ること。
-- `ai_access=none` の Vault では読取ツールも提案ツールも拒否されること。
+- T2a: `todo.ai_write=false` で追加・切替ツールが無書込みで拒否されること。有効時
+  も revision 不一致・本文不一致で 409 となり無書込みであること。
+- T2a: 同一リクエストの再送が revision 不一致で 409 になり、二重適用されないこと。
+- T2a: ツール引数に Vault・パス・任意行の指定が無いこと（スキーマで表す）。
+- T2b: 提案ツールはファイルを変更しないこと（HITL 登録のみ）。
+- T2b: 承認で1回だけ適用され、再実行・再登録で二重適用されないこと。
+- T2b: revision/本文ドリフト時は無書込みで失敗し、その理由が Run に残ること。
+- `ai_access=none` の Vault では読取ツールも T2a/T2b も拒否されること。
+- 削除・セクション移動のツールが registry に存在しないこと。
 - Internal な固定ワークフロー（将来 Planner 文脈等）から読む場合は、registry を
   経由せず read-only なサービス関数を直接 import してよい（registry 冒頭の既存方針）。
+
+### 実装順序
+
+1. `todo.ai_write` の config 検証と `check_ai_write_access` の明示的な例外規則を
+   入れ、拒否側のテストを先に固める（ツール実装より先に境界を確定する）。
+2. Phase T1（読取）。
+3. Phase T2a（追加・チェック切替の直接書込み）。
+4. Phase T2b（本文編集の HITL 提案）。

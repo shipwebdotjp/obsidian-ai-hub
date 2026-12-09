@@ -67,7 +67,8 @@
 - [画像編集の入力契約（media_id 正本 + 入口での自動取り込み）](../docs/image-generation/adr/image-edit-input-contract.md)（ADR、2026-09-26）
 - [生成メディアの削除ポリシー（親連動削除 + 手動削除）](../docs/image-generation/adr/media-deletion-policy.md)（ADR、2026-09-26）
 - [Activity・サマリーの正本を SQLite へ移行（JSONL 廃止）](10-Decisions-Architecture.md#activityサマリーの正本を-sqlite-へ移行jsonl-廃止)
-- [ToDo の正本を Obsidian Markdown にする](10-Decisions-Architecture.md#todo-の正本を-obsidian-markdown-にする)（2026-12-09）。仕様は [docs/todo/specification.md](../docs/todo/specification.md)
+- [ToDo の正本を Obsidian Markdown にする](10-Decisions-Architecture.md#todo-の正本を-obsidian-markdown-にする)（2026-12-09）。仕様は [docs/todo/specification.md](../docs/todo/specification.md)。AI ツールは読取、追加・チェック切替の直接書込み（`todo.ai_write` の明示時のみ）、本文編集の HITL 提案とする
+- [AI の Vault 書込みは宛先ではなく有界性と可逆性で許可する](10-Decisions-Architecture.md#multi-vault-v1-の導入と認可設定起動境界)（2026-12-09 追記）
 - [エージェント／コーディング会話の送信キューはクライアント側に置く](10-Decisions-Web.md#エージェント会話の送信キューはクライアント側に置く)（2026-09-17）
 - [一覧のページングはページ送りを標準、会話履歴のみ逆方向キーセット](10-Decisions-Web.md#一覧のページングはページ送りを標準会話履歴のみ逆方向キーセット)（2026-09-19）
 - [Agent Skills 明示呼び出しの Per-Run 文脈注入設計](../docs/adr/agent-skills-explicit-per-run-context-injection.md)（ADR）

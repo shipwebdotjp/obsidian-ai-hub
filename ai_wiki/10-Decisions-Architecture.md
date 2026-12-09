@@ -111,7 +111,8 @@ permission request により turn が failed したことを受けて修正し�
 
 - Web API は SSE で assistant のテキストをストリーミングし、終了時に確定応答と書込み提案の HITL Run ID を送る。初期版では進捗表示・中止・承認後の自動会話再開は扱わない。
 - 読み取りは Web 検索、本文抽出、Vault 検索・ファイル読取、Calendar / Reminders 読取に限定する。
-- 書込みは Calendar / Reminders の**新規作成だけ**とする。エージェント用の書込みツールは直接作成ツールを公開せず、既存の HITL 登録関数を呼び、チャットに承認待ちを返す。
+- Apple への書込みは Calendar / Reminders の**新規作成だけ**とする。Apple 書込みは承認前に外部副作用が確定するため、エージェント用の書込みツールは直接作成ツールを公開せず、既存の HITL 登録関数を呼び、チャットに承認待ちを返す。
+- 追記（2026-12-09）: Vault 内の書込みは外部サービスへの副作用を持たないため、別の基準（有界性と可逆性）で公開範囲を決める。汎用書込み（任意パス・ファイル全体・任意内容）は拒否し、固定対象・行単位・revision 照合付きで、人間が1クリックで戻せる編集だけを、config で明示的に有効化した対象に限り直接許可する。ToDo では追加・チェック切替がこれに当たり、本文編集は HITL 提案、削除は公開しない（仕様14章）。
 - セッション履歴は直近件数に制限して LLM へ与えるが、SQLite 上の履歴は削除されるまで残す。これによりコンテキスト上限と利用者の記録保持を分離する。
 
 ### トレードオフ
@@ -130,15 +131,15 @@ permission request により turn が failed したことを受けて修正し�
 
 ### 結論に至った経緯
 
-`handler/` には Web / Vault の read-only アダプタだけでなく、HITL 承認後や Planner 昇格から使う Apple 直接書込みツールもある。これを一般的な agent tool の正本にすると、将来のエージェントが直接書込みを誤って公開し、HITL 境界を迂回できる。
+`handler/` には Web / Vault の read-only アダプタだけでなく、HITL 承認後や Planner 昇格から使う Apple 直接書込みツールもある。これを一般的な agent tool の正本にすると、将来のエージェントが汎用書込みを誤って公開し、HITL 境界を迂回できる。
 
 一方、`research/runner.py` の Web 調査は、`web_search` と `web_extract` だけを使う固定・read-only の内部ワークフローであり、ユーザー設定可能なエージェントの tool ID・実行履歴・HITL Run 記録を必要としない。共有化のためだけに registry を経由させる必要はない。
 
 ### 構造と運用
 
-- ドメイン処理は domain package に置く。Apple 直接書込みは HITL 承認後または Planner 昇格だけが呼び、新しい直接書込み API を LLM `@tool` として追加しない。
+- ドメイン処理は domain package に置く。Apple 直接書込みは HITL 承認後または Planner 昇格だけが呼び、新しい**汎用**書込み API を LLM `@tool` として追加しない。固定対象・行単位・revision 照合付きの有界な編集は、config で有効化された対象に限り例外とする（2026-12-09 追記。仕様14章）。
 - `BaseTool` は LLM 境界のアダプタとし、Pydantic 入力スキーマ、引数上限、安定した JSON 結果を持たせる。LangChain の tool API は `langchain_core.tools` に統一する。
-- 設定可能なエージェントは安定した tool ID のみを保存し、registry の allowlist から解決する。直接 Apple 書込みは registry に登録しない。
+- 設定可能なエージェントは安定した tool ID のみを保存し、registry の allowlist から解決する。Apple 直接書込みは registry に登録しない。Vault の書込みツールは、固定対象・行単位・revision 照合付きで可逆なものだけを登録する（2026-12-09 追記）。
 - `generate_llm_response_with_tools()` は同期の汎用 tool executor に留める。HITL、権限、allowlist、実行履歴の記録は呼出側の policy layer が所有する。
 
 ### トレードオフ
@@ -1013,12 +1014,13 @@ Web Push はブラウザや OS の通知許可・集中モードの影響で気�
 - **静的 Vault Registry**: Vault 構成は `config.yml` 内の `vaults` (小文字 ID、絶対パス、表示名、`role`、`ai_access`) および `primary_vault` (インボックスや日次ノート等のフォルダ名定義) で直接定義し、`.env` に Vault パスは置かない。
 - **破壊的な切り替えと非互換**: 旧 `VAULT_PATH` や旧 `vault:` 単数設定は互換レイヤーを設けず完全に廃止する。`main` Vault は必須かつ唯一の `role: primary` とする。重複パス・入れ子パス・存在しないディレクトリ・不正な `ai_access` 値は Web 起動時の検証で即座にエラーとする。
 - **起動状態の可視化**: 起動状態 (`starting` / `ready` / `failed`) と具体的なエラー要約を `~/.config/obsidian-ai-hub/web_status.json` に保存し、`make status-web` で表示可能にする。
-- **`ai_access` 認可上限**: `ai_access` は `none` / `read` / `write` の 3 値とし、LLM ツールを通じた操作に対してサーバー側で強制する。`main` Vault への汎用 Agent による書込みは一律拒否し、`blog` や `ai` Vault への直接書込みのみを無承認で許可する。ただしコード上で対象を primary Vault に固定した既存ドメインフロー（日次処理や人物同期等）は維持する。
+- **`ai_access` 認可上限**: `ai_access` は `none` / `read` / `write` の 3 値とし、LLM ツールを通じた操作に対してサーバー側で強制する。拒否の対象は**汎用**書込み（任意パス・ファイル全体・任意内容）であり、宛先が `main` かどうかは本質ではない。理由は、LLM が見た内容に引きずられて任意の場所を書き換える経路を残さないため。`blog` や `ai` Vault への直接書込みは無承認で許可する。`main` Vault でも、コード上で対象を固定したドメインフロー（日次処理や人物同期等）は維持する。加えて 2026-12-09、設定で固定した ToDo ノートの行編集に限り、`todo.ai_write: true` を明示した場合だけ有界な AI 書込みを許可する（追加・チェック切替のみ。本文編集は HITL、削除は公開しない。`expected_text` と revision で取りこぼしを検出し、1クリックで戻せることを条件とする。詳細は仕様14章）。
 
 ### Consequences
 
 - 設定エラー時は Web サーバーが起動せず、`make status-web` だけで障害原因を迅速に特定できる。
 - AI 操作における Vault 境界がサーバー側で強制され、main Vault の意図しない上書きを防げる。
+- 2026-12-09 追記: コードの `check_ai_write_access` は main を actor 基準で一律拒否しており、決定より厳しい。ToDo の例外を実装する際に（vault_id, 相対パス）と `todo.ai_write` で判定する形へ変更し、コードと決定を一致させる。
 - 旧設定形式を使用している環境は `config.yml` の手動移行が必要となる（非互換）。
 
 ### Alternatives
@@ -1126,7 +1128,7 @@ Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.7
 |------|------|
 | 決定日 | 2026-12-09 |
 | カテゴリ | アーキテクチャ・運用 / 期限なしタスク |
-| 決定内容 | 期限のないタスクの正本を DB ではなく Obsidian Markdown とする。対象ファイルは `config.yml` の `todo.vault_id` / `todo.path` で指定し（既定は primary Vault の `moc/ToDo.md`）、AI Hub の `/todo` 画面は Markdown を毎回読み、ファイル全体の SHA-256（revision）と序数ペアで対象行を特定して外科的に書き込み、既存の `write_vault_file(actor="human")` で原子置換する。DB へは保存しない（将来の検索キャッシュは派生情報に限る）。AI ツール公開は直接書込みせず、読取ツール＋HITL 提案に限定する計画とする。 |
+| 決定内容 | 期限のないタスクの正本を DB ではなく Obsidian Markdown とする。対象ファイルは `config.yml` の `todo.vault_id` / `todo.path` で指定し（既定は primary Vault の `moc/ToDo.md`）、AI Hub の `/todo` 画面は Markdown を毎回読み、ファイル全体の SHA-256（revision）と序数ペアで対象行を特定して外科的に書き込み、既存の `write_vault_file(actor="human")` で原子置換する。DB へは保存しない（将来の検索キャッシュは派生情報に限る）。AI ツール公開は段階分けし、読取、追加・チェック切替の直接書込み（`todo.ai_write: true` の明示時のみ）、本文編集の HITL 提案とし、削除は公開しない計画とする。 |
 
 ### 背景
 
@@ -1136,7 +1138,8 @@ Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.7
 
 - **Markdown が正本、DB は作らない**: DB を正本にして Markdown へ投影する方式は、Obsidian（モバイル含む）での自由編集と DB のどちらを正とするかという双方向同期・競合解決を持ち込み、数十件のタスクに対して過剰である。ファイル全体 SHA-256 の楽観的競合検出（不一致は 409・無書込み）で十分である。
 - **識別子は序数ペア**: `section_ordinal:item_ordinal` を識別子とし、見出し名と本文は表示・照合用に限る。セクション判定は見出し内の部分一致（「完了」＝完了、「メモ」＝対象外、それ以外＝未完了）とし、戻し先は名前に依存せずファイル順の先頭未完了セクションとする。
-- **書込み境界**: 対象は config（`todo.vault_id` / `todo.path`）で解決する1ファイルのみとし、既存の人間操作向け `write_vault_file` を再利用する。パス・Vault はクライアントから受け取らず、起動時に検証する。汎用 AI 書込みの拒否規則には触れず、AI ツールは読取と HITL 提案のみ公開する計画とする（直接書込みツールを登録しない。詳細は仕様14章）。
+- **書込み境界**: 対象は config（`todo.vault_id` / `todo.path`）で解決する1ファイルのみとし、既存の人間操作向け `write_vault_file` を再利用する。パス・Vault はクライアントから受け取らず、起動時に検証する。汎用 AI 書込みの拒否規則は維持し、例外は解決済みの（vault_id, 相対パス）と `todo.ai_write` から導出する（呼出側のフラグや actor 文字列では与えない）。AI ツールは読取、追加・チェック切替の直接書込み、本文編集の HITL 提案を公開し、削除は公開しない計画とする（詳細は仕様14章）。
+- **AI 書込みの段階分け**: 公開可否は宛先が Vault かではなく、有界性と可逆性で決める。追加・チェック切替は1行の移動で1クリックで戻せ、revision と `expected_text` で二重適用を検出できるため直接可。本文編集は既存行の意味が静かに変わり、書いたのが LLM 自身のため revision 照合では検出できないため HITL。削除は不可逆のため人間操作のみ。
 - **代替案**: DB 正本＋Markdown 投影（安定 ID・完了日・統計が付くが同期コストが高いため不採用。必要になった時点で、Markdown のみの正本を変更するかを別途判断する）、DB キャッシュのみの同期（正本が二重化するため不採用）。
 
 詳細な操作シナリオ契約・API・画面仕様は [`docs/todo/specification.md`](../docs/todo/specification.md) を正とする。
