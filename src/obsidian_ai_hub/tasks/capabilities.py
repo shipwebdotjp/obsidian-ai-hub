@@ -99,11 +99,13 @@ AUTO_POLICY_TOOL_IDS: frozenset[str] = frozenset(
         "gmail_search_messages",
         "gmail_read_message",
         "planner_list_categories",
+        "todo_list",
         # Proposal tools only register an existing HITL approval run and never
         # write directly, so auto execution still requires human approval via
         # that HITL. Defaulting to auto avoids a redundant plan confirmation.
         "calendar_create_proposal",
         "reminder_create_proposal",
+        "todo_edit_proposal",
         "research_theme_propose",
     }
 )
@@ -135,6 +137,7 @@ READ_ONLY_TOOL_IDS: frozenset[str] = frozenset(
         "gmail_read_message",
         "list_published_workflows",
         "planner_list_categories",
+        "todo_list",
     }
 )
 """Capabilities that only read data (no direct write, proposal, job or run).

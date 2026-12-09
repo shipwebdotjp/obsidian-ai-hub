@@ -5,7 +5,7 @@ vaults:
     path: /Users/you/Documents/Obsidian
     display_name: Personal
     role: primary
-    ai_access: read
+    ai_access: write
   blog:
     path: /Users/you/Documents/Blog
     display_name: Blog

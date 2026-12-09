@@ -348,6 +348,57 @@ class ReminderCreateProposalInput(BaseModel):
     )
 
 
+class TodoListInput(BaseModel):
+    """No arguments: the configured ToDo note is the only target."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class TodoAddInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section_ordinal: int = Field(
+        description="Target section ordinal from todo_list (open or completed)."
+    )
+    text: str = Field(
+        description=(
+            "One-line task text. Newlines are rejected; it is normalized to "
+            "'- [ ] text' in open sections and '- [x] text' in completed sections."
+        )
+    )
+    file_revision: str = Field(
+        description="file_revision returned by the latest todo_list."
+    )
+
+
+class TodoToggleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: str = Field(description="item_id from todo_list (section_ordinal:item_ordinal).")
+    expected_text: str = Field(
+        description="The item's current text; a mismatch stops without writing."
+    )
+    checked: bool = Field(
+        description="True moves the item to the completed section, false back to the first open section."
+    )
+    file_revision: str = Field(
+        description="file_revision returned by the latest todo_list."
+    )
+
+
+class TodoEditProposalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: str = Field(description="item_id from todo_list.")
+    expected_text: str = Field(
+        description="The item's current text; a mismatch stops the proposal."
+    )
+    new_text: str = Field(description="Replacement one-line text.")
+    file_revision: str = Field(
+        description="file_revision returned by the latest todo_list."
+    )
+
+
 class MemorySearchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1985,6 +2036,146 @@ def reminder_create_proposal(
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
 
+@tool(args_schema=TodoListInput)
+def todo_list() -> str:
+    """List the configured no-deadline ToDo note (sections, items, file_revision).
+
+    Returns the structured view used by the ToDo screen. The note path and
+    Vault come from config, never from tool arguments. Excluded (memo) sections
+    and the raw file body are not returned.
+    """
+    try:
+        from obsidian_ai_hub.web.services import todo as todo_service
+
+        return json.dumps(todo_service.get_todo(actor="agent"), ensure_ascii=False)
+    except (LookupError, *EXPECTED_TOOL_EXCEPTIONS) as exc:
+        logger.warning("todo_list failed: %s", exc)
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+
+@tool(args_schema=TodoAddInput)
+def todo_add(section_ordinal: int, text: str, file_revision: str) -> str:
+    """Append one task line to a ToDo section.
+
+    The configured ToDo note is the only writable target. Requires the current
+    file_revision; a stale revision stops with an error and writes nothing.
+    """
+    try:
+        from obsidian_ai_hub.web.services import todo as todo_service
+
+        result = todo_service.add_item(
+            section_ordinal, text, file_revision, actor="agent"
+        )
+        return json.dumps(result, ensure_ascii=False)
+    except (LookupError, *EXPECTED_TOOL_EXCEPTIONS) as exc:
+        logger.warning("todo_add failed: %s", exc)
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+
+@tool(args_schema=TodoToggleInput)
+def todo_toggle(
+    item_id: str, expected_text: str, checked: bool, file_revision: str
+) -> str:
+    """Check or uncheck a ToDo item by moving it between sections.
+
+    Checking moves the item to the completed section; unchecking moves it back
+    to the first open section. The item identity and expected_text are verified
+    before writing.
+    """
+    try:
+        from obsidian_ai_hub.web.services import todo as todo_service
+
+        result = todo_service.toggle_item(
+            item_id, expected_text, checked, file_revision, actor="agent"
+        )
+        return json.dumps(result, ensure_ascii=False)
+    except (LookupError, *EXPECTED_TOOL_EXCEPTIONS) as exc:
+        logger.warning("todo_toggle failed: %s", exc)
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+
+@tool(args_schema=TodoEditProposalInput)
+def todo_edit_proposal(
+    item_id: str, expected_text: str, new_text: str, file_revision: str
+) -> str:
+    """Propose an edit to an existing ToDo line (HITL approval required).
+
+    IMPORTANT: This tool does NOT write the ToDo note. It registers a
+    Human-In-The-Loop approval run. The edit is applied only after the user
+    approves, and only if the item still matches expected_text.
+    """
+    try:
+        from obsidian_ai_hub.todo import hitl as todo_hitl
+        from obsidian_ai_hub.web.services import todo as todo_service
+        from obsidian_ai_hub.todo.markdown import validate_item_text
+
+        view = todo_service.get_todo(actor="agent")
+        if view["file_revision"] != file_revision:
+            return json.dumps(
+                {"error": "The ToDo file changed since it was read; reload and retry."},
+                ensure_ascii=False,
+            )
+        target = None
+        for section in view["sections"]:
+            for item in section["items"]:
+                if item["id"] == item_id:
+                    target = item
+                    break
+            if target is not None:
+                break
+        if target is None:
+            return json.dumps(
+                {"error": f"Item {item_id!r} not found"}, ensure_ascii=False
+            )
+        if target["text"] != expected_text:
+            return json.dumps(
+                {"error": f"Item {item_id!r} text changed; reload and retry."},
+                ensure_ascii=False,
+            )
+        cleaned = validate_item_text(new_text)
+        registration = todo_hitl.register_todo_edit_approval(
+            item_id,
+            expected_text,
+            cleaned,
+            file_revision,
+            item_label=target["text"],
+        )
+        if registration is None:
+            return json.dumps(
+                {"error": "Failed to register HITL ToDo proposal"},
+                ensure_ascii=False,
+            )
+        if not registration.created:
+            return json.dumps(
+                {
+                    "status": "not_registered",
+                    "hitl_run_id": registration.run_id,
+                    "message": (
+                        "同じ変更の承認は既に終了しているか回答済みのため、"
+                        "新しい承認リクエストは作成していません。"
+                    ),
+                    "item_id": item_id,
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {
+                "status": "proposed",
+                "hitl_run_id": registration.run_id,
+                "message": (
+                    "ToDo本文変更の承認リクエスト（HITL）を作成しました "
+                    f"(ID: {registration.run_id})"
+                ),
+                "item_id": item_id,
+                "new_text": cleaned,
+            },
+            ensure_ascii=False,
+        )
+    except (LookupError, *EXPECTED_TOOL_EXCEPTIONS) as exc:
+        logger.warning("todo_edit_proposal failed: %s", exc)
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+
 @tool(args_schema=PeopleSearchInput)
 def people_search(query: str, limit: int = 10) -> str:
     """確定済み人物（people + person_aliases）を名前・別名の部分一致で検索します。未解決候補は除外。"""
@@ -2895,6 +3086,30 @@ _BUILTIN_TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "description": "リマインダーへのタスク追加をユーザーへ承認申請（HITL）します。",
         "get_tool": lambda: reminder_create_proposal,
     },
+    "todo_list": {
+        "tool_id": "todo_list",
+        "name": "ToDo一覧",
+        "description": "設定中の期限なしToDo（Obsidianノート）のセクション・アイテム・file_revisionを取得します。メモ節は含みません。",
+        "get_tool": lambda: todo_list,
+    },
+    "todo_add": {
+        "tool_id": "todo_add",
+        "name": "ToDo追加",
+        "description": "設定中のToDoノートの指定セクション末尾へ1行追加します。file_revision必須（不一致は無書込み）。",
+        "get_tool": lambda: todo_add,
+    },
+    "todo_toggle": {
+        "tool_id": "todo_toggle",
+        "name": "ToDoチェック切替",
+        "description": "ToDoアイテムの完了・未完了を切り替えます（完了節と先頭の未完了節の間で移動）。",
+        "get_tool": lambda: todo_toggle,
+    },
+    "todo_edit_proposal": {
+        "tool_id": "todo_edit_proposal",
+        "name": "ToDo本文変更提案 (HITL)",
+        "description": "既存ToDo本文の変更をユーザーへ承認申請（HITL）します。Vaultへは書きません。",
+        "get_tool": lambda: todo_edit_proposal,
+    },
     "memory_search": {
         "tool_id": "memory_search",
         "name": "長期記憶検索",
@@ -3116,13 +3331,16 @@ TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = dict(_BUILTIN_TOOL_DEFINITIONS)
 # existed keep working without the user re-saving their tool selection.
 TOOL_COMPANIONS: Dict[str, tuple[str, ...]] = {
     "planner_add_time_entry": ("planner_list_categories",),
+    "todo_add": ("todo_list",),
+    "todo_toggle": ("todo_list",),
+    "todo_edit_proposal": ("todo_list",),
 }
 
 # Companions are granted implicitly (they are not opt-in per agent), so only
 # read-only tools may appear here. Listing them explicitly makes a future
 # mutating companion fail at import instead of silently widening permissions.
 READ_ONLY_COMPANION_TOOL_IDS: frozenset[str] = frozenset(
-    {"planner_list_categories"}
+    {"planner_list_categories", "todo_list"}
 )
 
 _NON_READ_ONLY_COMPANIONS = {
@@ -3152,13 +3370,18 @@ def _expand_tool_ids(tool_ids: Sequence[str]) -> List[str]:
 
 # Tools that are never offered as an independent checkbox: ask_user is always
 # granted, and companions are granted with their primary tool (a checkbox that
-# cannot be turned off would be misleading).
+# cannot be turned off would be misleading). ``todo_list`` is also useful on
+# its own (read-only ToDo access), so it stays selectable while still being
+# auto-granted with the ToDo write tools.
+_OPTIONAL_COMPANION_TOOL_IDS: frozenset[str] = frozenset({"todo_list"})
+
 EXCLUDED_CATALOG_TOOL_IDS: frozenset[str] = frozenset(
     {"ask_user"}
     | {
         companion
         for companions in TOOL_COMPANIONS.values()
         for companion in companions
+        if companion not in _OPTIONAL_COMPANION_TOOL_IDS
     }
 )
 

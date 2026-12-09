@@ -209,7 +209,7 @@ vaults:
     path: /Users/you/Documents/Obsidian
     display_name: Personal
     role: primary
-    ai_access: read      # AI の検索・読取りは可、汎用書込みは不可
+    ai_access: write     # 書込み可。main は ToDo ノートの追加・切替だけ直接書込み可
   blog:
     path: /Users/you/Documents/Blog
     display_name: Blog
@@ -222,6 +222,7 @@ vaults:
 
 `ai_access` は `none`（AI の検索・読取りも不可）/ `read` / `write` のいずれかです。
 `main` への汎用 AI 書込みは常に拒否されます（対象を primary に固定した日次・Inbox 等の内部フローは除く）。
+`main` を `write` にした場合も、設定中の ToDo ノート（`todo.path`）への追加・チェック切替だけが直接書き込めます。
 設定が不正だと Web は起動せず、`make status-web` に理由が表示されます（[トラブルシューティング](../troubleshooting.md#サーバーが起動しない)）。
 
 `--sync-vault` / `--rebuild-vault` / `--vault-search` は `--vault <id>` で対象を絞り込めます。

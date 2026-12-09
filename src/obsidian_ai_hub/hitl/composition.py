@@ -47,6 +47,10 @@ HANDLER_TARGETS: Dict[str, Tuple[str, str]] = {
         "obsidian_ai_hub.reminders.hitl",
         "add_approved_reminder",
     ),
+    "todo.apply_approved_change": (
+        "obsidian_ai_hub.todo.hitl",
+        "apply_approved_todo_change",
+    ),
     "agents.ask_user": (
         "obsidian_ai_hub.agents.ask_user_handler",
         "handle_agent_ask_user",

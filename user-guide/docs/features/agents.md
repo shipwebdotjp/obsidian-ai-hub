@@ -176,7 +176,8 @@ URL に `?prompt=...` を付けると、その文面が入力欄にあらかじ�
 - 入力は `vault_id`（対象 Vault。省略時は primary Vault）、`relative_path`（Vault からの相対パス、必須）、
   `content`（書き込む本文、必須）、`overwrite`（既存ファイルの上書き。既定 `false`）です。
 - `blog` / `ai`（`ai_access: write`）への通常 Agent の書込みは無承認で実行されます。
-  `main` への汎用書込みは常に拒否されます。Task Agent・ワークフロー経由の書込みは従来どおり承認（`plan_required`）が必要です。
+  `main` への汎用書込みは常に拒否されます。`main` が `ai_access: write` の場合は、設定中の ToDo ノートへの追加・チェック切替（[ToDo](todo.md#aiエージェントから使う)）だけが直接書き込めます。
+  Task Agent・ワークフロー経由の書込みは従来どおり承認（`plan_required`）が必要です。
 - 絶対パスや `..`、Vault 外へ逃げるシンボリックリンクは拒否されます。
 - 存在するファイルへの書き込みは、`overwrite` を明示的に `true` にしない限り失敗し、ファイルは変更されません。
 - 存在しない親ディレクトリは自動作成され、書き込みは一時ファイル経由で原子的に行われます。

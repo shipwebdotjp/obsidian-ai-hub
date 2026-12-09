@@ -65,12 +65,46 @@ def check_ai_read_access(vault_id: str, actor: ActorKind = "human") -> None:
         )
 
 
-def check_ai_write_access(vault_id: str, actor: ActorKind = "human") -> None:
+TODO_OPERATION_ADD = "todo_add"
+TODO_OPERATION_TOGGLE = "todo_toggle"
+_BOUNDED_TODO_OPERATIONS = frozenset({TODO_OPERATION_ADD, TODO_OPERATION_TOGGLE})
+
+
+def _bounded_todo_target(
+    vault_id: str, relative_path: str | None, operation: str | None
+) -> bool:
+    """True for a bounded ToDo write (the only AI write path inside ``main``).
+
+    The exemption requires all three: an operation only the ToDo service
+    emits (add/toggle), the resolved config target, and the matching Vault.
+    The generic ``vault_write_file`` tool cannot opt in, so whole-file
+    replacement of the note stays refused and deletion/move remain unexposed.
+    """
+    if operation not in _BOUNDED_TODO_OPERATIONS or not relative_path:
+        return False
+    todo_vault_id = getattr(config, "TODO_VAULT_ID", None)
+    todo_path = getattr(config, "TODO_NOTE_PATH", None)
+    if not todo_vault_id or not todo_path:
+        return False
+    if vault_id != str(todo_vault_id):
+        return False
+    return Path(relative_path).as_posix() == Path(str(todo_path)).as_posix()
+
+
+def check_ai_write_access(
+    vault_id: str,
+    actor: ActorKind = "human",
+    relative_path: str | None = None,
+    bounded_operation: str | None = None,
+) -> None:
     """Raise when an AI actor may not write *vault_id* (side-effect gate).
 
-    Generic Agent/Task/Workflow writes to ``main`` are always refused, even
-    when ``main`` would otherwise allow writes: only fixed-target internal
-    flows (actor ``internal``) may write the primary Vault.
+    Generic Agent/Task/Workflow writes to ``main`` are refused, even when
+    ``main`` would otherwise allow writes: only fixed-target internal flows
+    (actor ``internal``) and the bounded ToDo add/toggle path may write the
+    primary Vault. That exemption requires ``ai_access: write``, an exact
+    match with the configured ``todo.path``, and a ``bounded_operation`` the
+    ToDo service alone supplies; a path match by itself is not enough.
     """
     if actor in _HUMAN_ACTORS:
         return
@@ -82,7 +116,9 @@ def check_ai_write_access(vault_id: str, actor: ActorKind = "human") -> None:
             f"AI write to vault '{descriptor.vault_id}' is not allowed "
             f"(ai_access={descriptor.ai_access!r})"
         )
-    if descriptor.vault_id == "main":
+    if descriptor.vault_id == "main" and not _bounded_todo_target(
+        descriptor.vault_id, relative_path, bounded_operation
+    ):
         raise PermissionError(
             "Generic AI writes to the 'main' vault are not allowed"
         )
@@ -402,12 +438,67 @@ def write_vault_file(
     ``ai_access`` immediately before the side effect; ``main`` is refused
     for generic AI writes.
     """
+    return _write_vault_file(
+        relative_path,
+        content,
+        overwrite=overwrite,
+        vault_id=vault_id,
+        actor=actor,
+    )
+
+
+def write_todo_note(
+    content: str, operation: str, actor: ActorKind = "human"
+) -> dict:
+    """Write the configured ToDo note through the bounded AI path.
+
+    The target comes from config, not from the caller, and ``operation`` must
+    be one of the ToDo service's bounded operations (add/toggle). This is the
+    only route to the ``main`` exemption; the generic ``write_vault_file``
+    cannot grant it, so whole-file replacement stays refused.
+    """
+    if operation not in _BOUNDED_TODO_OPERATIONS:
+        raise ValueError(f"Unsupported bounded ToDo operation: {operation}")
+    vault_id = str(getattr(config, "TODO_VAULT_ID", "main") or "main")
+    relative_path = str(getattr(config, "TODO_NOTE_PATH", "moc/ToDo.md"))
+    return _write_vault_file(
+        relative_path,
+        content,
+        overwrite=True,
+        vault_id=vault_id,
+        actor=actor,
+        bounded_operation=operation,
+    )
+
+
+def _write_vault_file(
+    relative_path: str,
+    content: str,
+    overwrite: bool = False,
+    vault_id: str | None = None,
+    actor: ActorKind = "human",
+    bounded_operation: str | None = None,
+) -> dict:
+    """Write UTF-8 text to a Vault-relative file atomically.
+
+    Creates missing parent directories inside the Vault. Existing files are
+    only replaced when ``overwrite`` is explicitly ``True``; otherwise a
+    ``FileExistsError`` is raised and the existing file is left untouched.
+    ``vault_id`` defaults to the primary Vault. AI actors are gated by
+    ``ai_access`` immediately before the side effect; ``main`` is refused
+    for generic AI writes.
+    """
     if not isinstance(content, str):
         raise TypeError("content must be a string")
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be a boolean")
     descriptor = _resolve_vault_descriptor(vault_id)
-    check_ai_write_access(descriptor.vault_id, actor)
+    check_ai_write_access(
+        descriptor.vault_id,
+        actor,
+        relative_path=relative_path,
+        bounded_operation=bounded_operation,
+    )
     vault_dir = _resolve_vault_dir(descriptor.vault_id)
     try:
         vault_dir.mkdir(parents=True, exist_ok=True)

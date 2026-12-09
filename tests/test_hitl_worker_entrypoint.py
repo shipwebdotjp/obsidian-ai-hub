@@ -20,6 +20,7 @@ EXPECTED_HANDLERS = {
     "coach.apply_weekly_checkin",
     "calendar.add_approved_event",
     "reminders.add_approved_reminder",
+    "todo.apply_approved_change",
     "agents.ask_user",
     "coding.ask_user",
     "summary.apply_person_candidates",

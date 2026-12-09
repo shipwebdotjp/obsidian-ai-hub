@@ -227,7 +227,8 @@ AI ツールへ公開するかどうかは「宛先が Vault か」ではなく�
   通す。応答は GET と同形＋新しい `file_revision`。
 - 次のすべてを満たす場合に限る: 対象が config 解決の1ファイル、パス・Vault 引数
   なし、`file_revision` 必須、`expected_text` 照合、プロセス内ロック、本文は1行に
-  正規化、完了・未完了セクション不存在は 422 で無書込み。
+  正規化、完了・未完了セクション不存在は 422 相当のエラーで無書込み（ツールは
+  `{"error": ...}` を返す）。
 - 認可は既存の2つで行う。対象 Vault の `ai_access: write`（Vault 単位の上限）と、
   エージェント単位のツール選択（`tool_ids`、既定は空）。ToDo 専用の config フラグ
   は置かない。到達性（どのエージェントが呼べるか）と Vault の許可は別の層なので、
@@ -258,9 +259,10 @@ AI ツールへ公開するかどうかは「宛先が Vault か」ではなく�
 - 実行主体は承認済み操作として `internal`（設定で固定した1ファイルのみ）で書き、
   汎用 AI 書込み拒否はそのまま維持する。認可は人間の承認そのものであり、ツール
   選択にも依存しない。
-- Task Agent からも使えるようにする場合は、Capability の既定ポリシーで
-  `plan_required` を既定とし、既存の書込み系ツールと同じ扱いに合わせる（実装時に
-  manifest 側の既定を確認する）。
+- Task Agent では `todo_edit_proposal` を既存の提案ツール（`calendar_create_proposal` /
+  `reminder_create_proposal`）と同じ `auto` ポリシーとする。Vault へ書かず、HITL
+  承認が実行条件になるため plan 確認を重ねない。直接書込みの `todo_add` /
+  `todo_toggle` は既定どおり `plan_required` とする。
 
 #### 公開しない操作
 
