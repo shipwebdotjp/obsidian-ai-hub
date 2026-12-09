@@ -192,6 +192,9 @@ export default function Sidebar({
         <NavLink to={ROUTES.PLANNER} className={linkClass} onClick={onClose}>
           プランナー
         </NavLink>
+        <NavLink to={ROUTES.TODO} className={linkClass} onClick={onClose}>
+          ToDo
+        </NavLink>
         <NavLink to={ROUTES.HEALTHCARE} className={linkClass} onClick={onClose}>
           ヘルスケア
         </NavLink>

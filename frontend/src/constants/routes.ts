@@ -33,6 +33,7 @@ export const ROUTES = {
   MEDIA: "/media",
   NOTIFICATIONS: "/notifications",
   PLANNER: "/planner",
+  TODO: "/todo",
   SETTINGS: "/settings",
 } as const;
 

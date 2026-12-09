@@ -23,6 +23,7 @@ from obsidian_ai_hub.web.routes import (
     scheduler_jobs,
     stt,
     task_agent,
+    todo,
     trends,
     tts,
     vault,
@@ -55,5 +56,6 @@ router.include_router(execution_logs.router)
 router.include_router(task_agent.router)
 router.include_router(hitl.router)
 router.include_router(planner.router)
+router.include_router(todo.router)
 router.include_router(healthcare.router)
 router.include_router(workflow_routes.router)

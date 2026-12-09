@@ -35,6 +35,7 @@ import JobStatePage from "./features/execution-logs/JobStatePage";
 import MediaGalleryPage from "./features/media/MediaGalleryPage";
 import { NotificationsPage } from "./features/notifications/NotificationsPage";
 import PlannerPage from "./features/planner/PlannerPage";
+import TodoPage from "./features/todo/TodoPage";
 import SettingsPage from "./features/settings/SettingsPage";
 import {
   health,
@@ -318,6 +319,7 @@ export default function App() {
           <Route path={ROUTES.EXECUTION_LOGS_LOGS} element={<ExecutionLogPage />} />
           <Route path={ROUTES.EXECUTION_LOGS_JOB_STATES} element={<JobStatePage />} />
           <Route path={ROUTES.PLANNER} element={<PlannerPage />} />
+          <Route path={ROUTES.TODO} element={<TodoPage />} />
           <Route path={ROUTES.SETTINGS} element={<SettingsPage />} />
           <Route path="*" element={<Navigate to={ROUTES.MEMORIES} replace />} />
         </Routes>

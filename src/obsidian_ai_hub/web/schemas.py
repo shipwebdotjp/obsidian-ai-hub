@@ -2808,3 +2808,52 @@ class CoachThreadEvent(BaseModel):
 class CoachThreadResponse(BaseModel):
     items: list[CoachThreadEvent]
     total: int
+
+
+class TodoItem(BaseModel):
+    id: str
+    text: str
+    checked: bool
+
+
+class TodoSection(BaseModel):
+    ordinal: int
+    heading: str
+    kind: Literal["open", "completed"]
+    items: list[TodoItem]
+
+
+class TodoView(BaseModel):
+    vault_id: str
+    path: str
+    file_revision: str
+    sections: list[TodoSection]
+
+
+class TodoAddRequest(BaseModel):
+    section_ordinal: int
+    text: str
+    file_revision: str
+
+
+class TodoEditRequest(BaseModel):
+    expected_text: str
+    text: str
+    file_revision: str
+
+
+class TodoToggleRequest(BaseModel):
+    expected_text: str
+    checked: bool
+    file_revision: str
+
+
+class TodoMoveRequest(BaseModel):
+    expected_text: str
+    target_section_ordinal: int
+    file_revision: str
+
+
+class TodoDeleteRequest(BaseModel):
+    expected_text: str
+    file_revision: str

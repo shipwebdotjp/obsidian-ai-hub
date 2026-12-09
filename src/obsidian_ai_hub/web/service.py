@@ -227,6 +227,15 @@ from obsidian_ai_hub.web.services.scheduler_jobs import (
     run_recurring_job_now,
     update_recurring_jobs,
 )
+from obsidian_ai_hub.web.services.todo import (
+    TodoRevisionConflict,
+    add_item as add_todo_item,
+    delete_item as delete_todo_item,
+    edit_item as edit_todo_item,
+    get_todo,
+    move_item as move_todo_item,
+    toggle_item as toggle_todo_item,
+)
 from obsidian_ai_hub.web.services.vault import (
     get_vault_file,
     list_vault_files,

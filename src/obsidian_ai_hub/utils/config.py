@@ -277,6 +277,12 @@ class VaultDescriptor:
 
 
 @dataclass(frozen=True)
+class TodoConfig:
+    vault_id: str | None = None
+    path: str = "moc/ToDo.md"
+
+
+@dataclass(frozen=True)
 class PrimaryVaultConfig:
     inbox: str = "inbox"
     daily: str = "daily"
@@ -291,10 +297,14 @@ class PrimaryVaultConfig:
 
 class VaultRegistry:
     def __init__(
-        self, vaults: dict[str, VaultDescriptor], primary_config: PrimaryVaultConfig
+        self,
+        vaults: dict[str, VaultDescriptor],
+        primary_config: PrimaryVaultConfig,
+        todo_config: TodoConfig | None = None,
     ):
         self._vaults = dict(vaults)
         self._primary_config = primary_config
+        self._todo_config = todo_config or TodoConfig()
 
     def get(self, vault_id: str) -> VaultDescriptor:
         if vault_id not in self._vaults:
@@ -313,6 +323,10 @@ class VaultRegistry:
     @property
     def primary_config(self) -> PrimaryVaultConfig:
         return self._primary_config
+
+    @property
+    def todo_config(self) -> TodoConfig:
+        return self._todo_config
 
 
 def validate_vault_registry(
@@ -467,7 +481,40 @@ def validate_vault_registry(
         dashboard=str(primary_cfg_dict.get("dashboard", "dashboard")),
     )
 
-    return VaultRegistry(descriptors, primary_config)
+    raw_todo = raw_config_map.get("todo", {})
+    if raw_todo is not None and not isinstance(raw_todo, dict):
+        raise VaultValidationError("'todo' section must be a dictionary")
+    todo_dict = raw_todo or {}
+    todo_vault_raw = todo_dict.get("vault_id")
+    if todo_vault_raw is not None and not isinstance(todo_vault_raw, str):
+        raise VaultValidationError("'todo.vault_id' must be a string")
+    todo_vault_id = (todo_vault_raw or "").strip() or None
+    if todo_vault_id is not None and todo_vault_id not in descriptors:
+        raise VaultValidationError(
+            f"'todo.vault_id' refers to unknown vault '{todo_vault_id}'"
+        )
+    if todo_vault_id is None:
+        todo_vault_id = next(
+            vid for vid, desc in descriptors.items() if desc.role == "primary"
+        )
+    todo_path_raw = todo_dict.get("path", "moc/ToDo.md")
+    if not isinstance(todo_path_raw, str) or not todo_path_raw.strip():
+        raise VaultValidationError("'todo.path' must be a non-empty string")
+    todo_path_obj = Path(todo_path_raw.strip())
+    if (
+        todo_path_obj.is_absolute()
+        or ".." in todo_path_obj.parts
+        or "\x00" in todo_path_raw
+        or todo_path_obj.suffix.lower() != ".md"
+    ):
+        raise VaultValidationError(
+            "'todo.path' must be a Vault-relative .md path without '..'"
+        )
+    todo_config = TodoConfig(
+        vault_id=todo_vault_id, path=todo_path_obj.as_posix()
+    )
+
+    return VaultRegistry(descriptors, primary_config, todo_config)
 
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
@@ -513,6 +560,8 @@ if VAULT_REGISTRY is not None:
     WEBCLIP_DIR_NAME = VAULT_REGISTRY.primary_config.webclip
     PEOPLE_DIR_NAME = VAULT_REGISTRY.primary_config.people
     DASHBOARD_DIR_NAME = VAULT_REGISTRY.primary_config.dashboard
+    TODO_VAULT_ID = VAULT_REGISTRY.todo_config.vault_id or "main"
+    TODO_NOTE_PATH = VAULT_REGISTRY.todo_config.path
 else:
     PRIMARY_VAULT = None
     PRIMARY_VAULT_PATH = Path(".").expanduser()
@@ -525,6 +574,8 @@ else:
     WEBCLIP_DIR_NAME = "webclip"
     PEOPLE_DIR_NAME = "people"
     DASHBOARD_DIR_NAME = "dashboard"
+    TODO_VAULT_ID = "main"
+    TODO_NOTE_PATH = "moc/ToDo.md"
 
 DAILY_TEMPLATE_FILENAME = str(_config_value("files", "daily_note", default="daily.md"))
 WEEKLY_TEMPLATE_FILENAME = str(

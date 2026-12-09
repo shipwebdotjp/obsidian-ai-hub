@@ -861,6 +861,55 @@ export interface PlannerRecurringItem {
   all_day: boolean;
 }
 
+export interface TodoItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export interface TodoSection {
+  ordinal: number;
+  heading: string;
+  kind: "open" | "completed";
+  items: TodoItem[];
+}
+
+export interface TodoView {
+  vault_id: string;
+  path: string;
+  file_revision: string;
+  sections: TodoSection[];
+}
+
+export interface TodoAddPayload {
+  section_ordinal: number;
+  text: string;
+  file_revision: string;
+}
+
+export interface TodoEditPayload {
+  expected_text: string;
+  text: string;
+  file_revision: string;
+}
+
+export interface TodoTogglePayload {
+  expected_text: string;
+  checked: boolean;
+  file_revision: string;
+}
+
+export interface TodoMovePayload {
+  expected_text: string;
+  target_section_ordinal: number;
+  file_revision: string;
+}
+
+export interface TodoDeletePayload {
+  expected_text: string;
+  file_revision: string;
+}
+
 export interface PlannerCategory {
   category_id: string;
   name: string;

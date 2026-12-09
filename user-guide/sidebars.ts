@@ -61,6 +61,7 @@ const sidebars: SidebarsConfig = {
         'features/coding',
         'features/task-agent',
         'features/planner',
+        'features/todo',
         'features/jobs',
         'features/hitl',
         'features/vault-search',

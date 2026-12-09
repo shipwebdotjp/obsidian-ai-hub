@@ -67,6 +67,7 @@
 - [画像編集の入力契約（media_id 正本 + 入口での自動取り込み）](../docs/image-generation/adr/image-edit-input-contract.md)（ADR、2026-09-26）
 - [生成メディアの削除ポリシー（親連動削除 + 手動削除）](../docs/image-generation/adr/media-deletion-policy.md)（ADR、2026-09-26）
 - [Activity・サマリーの正本を SQLite へ移行（JSONL 廃止）](10-Decisions-Architecture.md#activityサマリーの正本を-sqlite-へ移行jsonl-廃止)
+- [ToDo の正本を Obsidian Markdown にする](10-Decisions-Architecture.md#todo-の正本を-obsidian-markdown-にする)（2026-12-09）。仕様は [docs/todo/specification.md](../docs/todo/specification.md)
 - [エージェント／コーディング会話の送信キューはクライアント側に置く](10-Decisions-Web.md#エージェント会話の送信キューはクライアント側に置く)（2026-09-17）
 - [一覧のページングはページ送りを標準、会話履歴のみ逆方向キーセット](10-Decisions-Web.md#一覧のページングはページ送りを標準会話履歴のみ逆方向キーセット)（2026-09-19）
 - [Agent Skills 明示呼び出しの Per-Run 文脈注入設計](../docs/adr/agent-skills-explicit-per-run-context-injection.md)（ADR）

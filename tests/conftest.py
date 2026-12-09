@@ -255,6 +255,8 @@ def _filesystem_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app_config, "REGISTRY_ERROR", None)
     monkeypatch.setattr(app_config, "PRIMARY_VAULT", test_registry.get_primary())
     monkeypatch.setattr(app_config, "PRIMARY_VAULT_PATH", main_vault)
+    monkeypatch.setattr(app_config, "TODO_VAULT_ID", test_registry.todo_config.vault_id)
+    monkeypatch.setattr(app_config, "TODO_NOTE_PATH", test_registry.todo_config.path)
     vault = main_vault
 
     monkeypatch.setattr(app_config, "VAULT_PATH", vault)

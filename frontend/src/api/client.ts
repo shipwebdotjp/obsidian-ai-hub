@@ -35,6 +35,12 @@ import type {
   PlannerAppleEventConfirmPayload,
   PlannerCategory,
   PlannerCategoryCreatePayload,
+  TodoAddPayload,
+  TodoDeletePayload,
+  TodoEditPayload,
+  TodoMovePayload,
+  TodoTogglePayload,
+  TodoView,
   PlannerCategoryUpdatePayload,
   PlannerProposal,
   PlannerProposalListResponse,
@@ -1981,6 +1987,52 @@ export function exportWorkflowUserTemplate(
   return requestText(
     `/api/v1/workflows/user-templates/${encodeURIComponent(templateId)}/export?format=${format}`,
   );
+}
+
+export function getTodo(): Promise<TodoView> {
+  return request<TodoView>("/api/v1/todo");
+}
+
+export function addTodoItem(payload: TodoAddPayload): Promise<TodoView> {
+  return request<TodoView>("/api/v1/todo/items", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function editTodoItem(itemId: string, payload: TodoEditPayload): Promise<TodoView> {
+  return request<TodoView>(`/api/v1/todo/items/${encodeURIComponent(itemId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function toggleTodoItem(itemId: string, payload: TodoTogglePayload): Promise<TodoView> {
+  return request<TodoView>(`/api/v1/todo/items/${encodeURIComponent(itemId)}/toggle`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function moveTodoItem(itemId: string, payload: TodoMovePayload): Promise<TodoView> {
+  return request<TodoView>(`/api/v1/todo/items/${encodeURIComponent(itemId)}/move`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteTodoItem(itemId: string, payload: TodoDeletePayload): Promise<TodoView> {
+  // POST (not DELETE with a body) so the optimistic-concurrency guard in the
+  // request body survives intermediaries that may strip DELETE bodies.
+  return request<TodoView>(`/api/v1/todo/items/${encodeURIComponent(itemId)}/delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export function importWorkflowDefinition(

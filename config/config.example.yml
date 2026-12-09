@@ -26,6 +26,12 @@ primary_vault:
   people: people
   dashboard: dashboard
 
+todo:
+  # Optional. Vault-relative Markdown file managed as the no-deadline task list.
+  # vault_id defaults to the primary vault; path defaults to moc/ToDo.md.
+  # vault_id: main
+  # path: moc/ToDo.md
+
 files:
   daily_note: daily.md
   weekly_template: Weekly Template.md
