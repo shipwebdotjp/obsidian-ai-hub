@@ -97,7 +97,7 @@ def test_action_required_notifies_without_waiting_for_retry():
 
 
 def test_stale_success_notifies():
-    old = iso(timedelta(hours=-27))
+    old = iso(timedelta(hours=-49))
     decision = evaluate(
         NOW,
         make_run(status="success", finished_at=old, failed_rooms=0),
@@ -106,6 +106,18 @@ def test_stale_success_notifies():
     )
     assert decision is not None
     assert decision.kind == "stale"
+    assert "48時間" in decision.title
+
+
+def test_success_within_48_hours_does_not_notify():
+    old = iso(timedelta(hours=-47))
+    decision = evaluate(
+        NOW,
+        make_run(status="success", finished_at=old, failed_rooms=0),
+        make_inv(finished_at=old),
+        make_state(last_success_at=old),
+    )
+    assert decision is None
 
 
 def test_recent_success_does_not_notify():
@@ -198,7 +210,7 @@ def test_no_history_becomes_stale_after_first_seen():
         NOW,
         None,
         None,
-        make_state(first_seen_at=iso(timedelta(hours=-27))),
+        make_state(first_seen_at=iso(timedelta(hours=-49))),
     )
     assert decision is not None
     assert decision.kind == "stale"
@@ -378,3 +390,24 @@ def test_dedupe_window():
     )
     assert should_notify(decision, old, NOW) is True
     assert should_notify(decision, recent, NOW, force=True) is True
+
+
+def test_stale_notifies_once_per_episode():
+    decision = Decision(
+        kind="stale",
+        title="t",
+        body="b",
+        category="failure",
+        key="stale:no-success",
+    )
+    success = iso(timedelta(hours=-50))
+    state = make_state(last_success_at=success, last_stale_for=success)
+    # 同じ停滞のあいだは、どれだけ経っても一度しか鳴らさない。
+    assert should_notify(decision, state, NOW) is False
+    # 他の通知が割り込んでも（last_notified_key が上書きされても）鳴らさない。
+    state["last_notified_key"] = "retry_exhausted:timeout"
+    state["last_notified_at"] = iso(timedelta(minutes=-5))
+    assert should_notify(decision, state, NOW) is False
+    # 成功して停滞が変われば、次の停滞は鳴らす。
+    state["last_success_at"] = iso(timedelta(hours=-1))
+    assert should_notify(decision, state, NOW) is True

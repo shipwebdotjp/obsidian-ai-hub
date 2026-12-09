@@ -152,14 +152,15 @@ uv run -m obsidian_ai_hub.line.cli search --context <message_ref> --before 5 --a
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.cli inventory --all-rooms'
 ```
 
-line-bridge の `daily` 自体の失敗も監視できます。`line_export_retry` が一時的な失敗を約30分後に1回だけ再実行し、`line_export_watchdog` が「再実行しても失敗」「権限などの要対処エラー」「26時間成功なし」のときだけ通知します。
+line-bridge の `daily` 自体の失敗も監視できます。`line_export_retry` が一時的な失敗を同じ時間帯の35分後に1回だけ再実行し、`line_export_watchdog` が「再実行しても失敗」「権限などの要対処エラー」「48時間成功なし」のときだけ通知します。`daily.sh` は `--scheduled` 付きで動き、在席・音声再生・動画や会議・ロック中は実行を見送ります（見送りは失敗ではないので通知しません）。
 
 ```yaml
 - id: line_export_retry
   enabled: true
   schedule:
-    type: hourly
-    minute: "20,50"
+    type: daily
+    minute: 20
+    hour: 13,18
   command: bash /path/to/line-bridge/bin/daily-if-needed.sh
 
 - id: line_export_watchdog

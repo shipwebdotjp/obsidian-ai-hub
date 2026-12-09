@@ -28,7 +28,7 @@ STATUS_FILENAME = "last_run.json"
 INVOCATION_FILENAME = "last_invocation.json"
 STATE_FILENAME = "line_export_watchdog_state.json"
 
-MAX_SUCCESS_AGE = timedelta(hours=26)
+MAX_SUCCESS_AGE = timedelta(hours=48)
 RUNNING_TIMEOUT = timedelta(hours=3)
 # スリープや長時間ジョブでリトライが遅れることがあるため、2時間ではなく6時間待つ。
 RETRY_GRACE = timedelta(hours=6)
@@ -139,6 +139,14 @@ def _version_note(run: Optional[dict], state: dict[str, Any]) -> str:
     return ""
 
 
+def _skip_note(run: Optional[dict]) -> str:
+    """直近の実行が見送りなら、その理由を添える（在席・ロックなど）。"""
+    if not run or run.get("status") != "skipped":
+        return ""
+    reason = " ".join(str(run.get("reason") or "").split())[:40]
+    return f" / 直近は見送り（{reason}）" if reason else ""
+
+
 def _short_reason(reason: Any) -> str:
     text = " ".join(str(reason or "").split())
     normalized = text.lower().replace("_", " ")
@@ -229,14 +237,15 @@ def _stale_decision(
     state: dict[str, Any],
     max_success_age: timedelta,
 ) -> Optional[Decision]:
+    hours = int(max_success_age.total_seconds() // 3600)
     last_success = _latest_success(run, state)
     if last_success is None:
         first_seen = _parse_time(state.get("first_seen_at"))
         if first_seen and now - first_seen > max_success_age:
             return Decision(
                 kind="stale",
-                title="【停止】LINEエクスポートが26時間動いていません",
-                body="成功した実行の記録がありません / 26時間以上経過しています",
+                title=f"【停止】LINEエクスポートが{hours}時間成功していません",
+                body=f"成功した実行の記録がありません / {hours}時間以上経過しています",
                 category="failure",
                 key="stale:no-success",
             )
@@ -244,12 +253,13 @@ def _stale_decision(
 
     if now - last_success > max_success_age:
         note = _version_note(run, state)
+        skip = _skip_note(run)
         return Decision(
             kind="stale",
-            title="【停止】LINEエクスポートが26時間動いていません",
+            title=f"【停止】LINEエクスポートが{hours}時間成功していません",
             body=(
                 f"最終成功 {last_success.astimezone():%m/%d %H:%M} / "
-                f"26時間以上成功していません{note}"
+                f"{hours}時間以上成功していません{skip}{note}"
             ),
             category="failure",
             key="stale:no-success",
@@ -377,6 +387,11 @@ def should_notify(
 ) -> bool:
     if force:
         return True
+    if decision.kind == "stale" and "last_stale_for" in state:
+        # 同じ停滞（同じ最終成功）では一度だけ。他の種類の通知が割り込んでも
+        # last_notified_key は上書きされるため、専用のマーカーで抑止する。
+        if state.get("last_stale_for") == (state.get("last_success_at") or ""):
+            return False
     last_key = state.get("last_notified_key")
     last_at = _parse_time(state.get("last_notified_at"))
     if last_key == decision.key and last_at and now - last_at < DEDUPE_WINDOW:
@@ -482,6 +497,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     if result.inbox_created:
         state["last_notified_key"] = decision.key
         state["last_notified_at"] = now.isoformat()
+        if decision.kind == "stale":
+            # この停滞に対する通知済みマーカー。成功するまで変わらない。
+            state["last_stale_for"] = state.get("last_success_at") or ""
     _save_json(state_path, state)
 
     if not result.delivered:
