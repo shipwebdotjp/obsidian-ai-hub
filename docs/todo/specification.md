@@ -35,7 +35,6 @@ DB 正本にしなかった理由は `ai_wiki/10-Decisions-Architecture.md` の
 todo:
   vault_id: main          # 省略時は primary Vault
   path: moc/ToDo.md       # 省略時は moc/ToDo.md
-  ai_write: false         # 14の T2a で追加。AI の直接書込み（追加・切替）を許可する
 ```
 
 - `utils/config.py` が `todo.vault_id` / `todo.path` を読み、検証する。既定値は
@@ -43,9 +42,6 @@ todo:
 - 検証（Vault Registry と同じ起動時検証に乗せる）: `todo` 節が辞書であること、
   `vault_id` が Registry に存在すること、`path` が Vault 相対の `.md` で絶対パス・
   `..` を含まないこと。不正な場合は起動時に失敗させる（黙って既定へ戻さない）。
-- 将来の AI 直接書込み（14の T2a）を有効化する場合のみ `todo.ai_write: true` を
-  指定する。省略時は `false`。`true` のとき対象 Vault の `ai_access` が `none` なら
-  起動時に失敗させる。
 - サービス層は設定解決済みの（vault_id, 相対パス）1組だけを対象とし、リクエスト
   からパス・Vault を受け取らない（下記6の認可境界に沿う）。GET 応答には表示用に
   設定中の相対パスを含める。
@@ -110,9 +106,10 @@ todo:
   （`src/obsidian_ai_hub/web/services/vault.py`）。これは人間の Web 操作であり、
   汎用 AI 書込みの拒否規則には触れない。
 - AI ツールへは、読取に加えて追加・チェック切替を直接書込みとして公開する計画と
-  する（14参照）。ただし認可は config の `todo.ai_write` と解決済み対象パスから
-  導出し、呼出側がフラグや actor を付け替えて例外を得ることはできない。本文編集は
-  HITL 提案、削除は公開しない。
+  する（14参照）。認可は既存の2つで行う。対象 Vault の `ai_access: write` と、
+  エージェント単位のツール選択（既定は空）。ToDo 専用の config フラグは置かない。
+  書込み service は固定対象と追加・切替だけを表現できる形にして例外を構造で担保
+  する。本文編集は HITL 提案、削除は公開しない。
 
 ## 7. API
 
@@ -160,13 +157,13 @@ todo:
 
 | 責務 | 配置 |
 |---|---|
-| 対象ファイルの config（`todo.vault_id` / `todo.path` / 将来の `todo.ai_write` と起動時検証） | `src/obsidian_ai_hub/utils/config.py`、`config/config.example.yml` |
+| 対象ファイルの config（`todo.vault_id` / `todo.path` と起動時検証） | `src/obsidian_ai_hub/utils/config.py`、`config/config.example.yml` |
 | 純粋パース／行編集（セクション判定、ブロック移動、revision 計算） | `src/obsidian_ai_hub/todo/markdown.py` |
 | read-modify-write、ロック、Vault 読書きの再利用 | `src/obsidian_ai_hub/web/services/todo.py` |
 | HTTP 薄いルーター | `src/obsidian_ai_hub/web/routes/todo.py`（`web/api.py` へ登録） |
 | 入出力スキーマ | `src/obsidian_ai_hub/web/schemas.py` の `Todo*` モデル |
 | 画面 | `frontend/src/features/todo/TodoPage.tsx`、API クライアントは `frontend/src/api/client.ts`、ルートは `frontend/src/constants/routes.ts` |
-| （将来）AI 読取・直接書込みツール（追加・切替） | `agents/registry.py` への組み込み登録、`todo.ai_write` の起動時検証、`check_ai_write_access` の明示的な例外規則（14参照。初版には含めない） |
+| （将来）AI 読取・直接書込みツール（追加・切替） | `agents/registry.py` への組み込み登録、`check_ai_write_access` の明示的な例外規則（14参照。初版には含めない） |
 | （将来）AI 編集提案ツール（HITL） | `src/obsidian_ai_hub/todo/hitl.py`（14参照。初版には含めない） |
 
 スキーママイグレーションは不要（DB テーブルを作らない）。
@@ -231,10 +228,16 @@ AI ツールへ公開するかどうかは「宛先が Vault か」ではなく�
 - 次のすべてを満たす場合に限る: 対象が config 解決の1ファイル、パス・Vault 引数
   なし、`file_revision` 必須、`expected_text` 照合、プロセス内ロック、本文は1行に
   正規化、完了・未完了セクション不存在は 422 で無書込み。
-- 認可は config の `todo.ai_write: true`（既定 `false`）で明示的に有効化した場合
-  だけ与える。対象 Vault の `ai_access` が `none` の場合は有効化できず、起動時
-  検証で失敗させる。例外は config の（vault_id, 相対パス）とフラグから導出し、
-  呼出側が渡すフラグや `actor="internal"` の付け替えでは与えない。
+- 認可は既存の2つで行う。対象 Vault の `ai_access: write`（Vault 単位の上限）と、
+  エージェント単位のツール選択（`tool_ids`、既定は空）。ToDo 専用の config フラグ
+  は置かない。到達性（どのエージェントが呼べるか）と Vault の許可は別の層なので、
+  二重スイッチにはならない。
+- `ai_access: read` の Vault（既定の main）では直接書込みを提供しない。直接書込みを
+  使う場合は main を `write` にするか、ToDo を `write` の Vault に置く。main の
+  `write` は汎用書込みを解禁せず、この bounded 経路だけを解禁する。
+- ゲートの例外は「この service は任意のパス・内容の書込みを表現できない」という
+  構造で与える。service は固定対象と追加・チェック切替だけを公開し、呼出側の
+  `actor="internal"` の付け替えでは例外を得られない。
 - revision 不一致の 409 は再送しない（画面と同じ契約）。
 - 本文編集・削除・任意パスの書込みはこのツールに持たせない。能力の境界は引数
   スキーマで表し、service 側でも操作種別を固定する。
@@ -253,8 +256,8 @@ AI ツールへ公開するかどうかは「宛先が Vault か」ではなく�
   対象が消えていたりすれば書き込まずに失敗として理由を残す（承認時の文脈と
   現在状態のずれを黙って適用しない）。
 - 実行主体は承認済み操作として `internal`（設定で固定した1ファイルのみ）で書き、
-  汎用 AI 書込み拒否はそのまま維持する。人間の承認が認可になるため、T2b に
-  `todo.ai_write` は不要（T2a の直接書込みだけがこのフラグを要する）。
+  汎用 AI 書込み拒否はそのまま維持する。認可は人間の承認そのものであり、ツール
+  選択にも依存しない。
 - Task Agent からも使えるようにする場合は、Capability の既定ポリシーで
   `plan_required` を既定とし、既存の書込み系ツールと同じ扱いに合わせる（実装時に
   manifest 側の既定を確認する）。
@@ -267,8 +270,12 @@ AI ツールへ公開するかどうかは「宛先が Vault か」ではなく�
 
 ### Phase T2 の契約テスト
 
-- T2a: `todo.ai_write=false` で追加・切替ツールが無書込みで拒否されること。有効時
-  も revision 不一致・本文不一致で 409 となり無書込みであること。
+- T2a: ToDo ツールを選択していないエージェントでは tool が bind されないこと。
+- T2a: `ai_access: read` の Vault では直接書込みが無書込みで拒否されること。
+- T2a: `ai_access: write` の Vault では追加・切替が適用されること。main でも
+  `ai_access: write` なら bounded 経路だけが通り、汎用書込みは拒否されること。
+- T2a: service が固定対象以外のパスや、追加・切替以外の操作を表現できないこと。
+- T2a: revision 不一致・本文不一致で 409 となり無書込みであること。
 - T2a: 同一リクエストの再送が revision 不一致で 409 になり、二重適用されないこと。
 - T2a: ツール引数に Vault・パス・任意行の指定が無いこと（スキーマで表す）。
 - T2b: 提案ツールはファイルを変更しないこと（HITL 登録のみ）。
@@ -281,8 +288,9 @@ AI ツールへ公開するかどうかは「宛先が Vault か」ではなく�
 
 ### 実装順序
 
-1. `todo.ai_write` の config 検証と `check_ai_write_access` の明示的な例外規則を
-   入れ、拒否側のテストを先に固める（ツール実装より先に境界を確定する）。
+1. 固定対象と追加/切替だけを公開する ToDo 書込み entry point と、
+   `ai_access: write` を前提に main の bounded 経路だけを許可する
+   `check_ai_write_access` の例外規則を入れ、拒否側のテストを先に固める。
 2. Phase T1（読取）。
 3. Phase T2a（追加・チェック切替の直接書込み）。
 4. Phase T2b（本文編集の HITL 提案）。
