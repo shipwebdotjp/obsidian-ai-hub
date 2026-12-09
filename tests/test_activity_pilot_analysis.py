@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from obsidian_ai_hub.activity.pilot_analysis import (
@@ -16,6 +16,7 @@ from obsidian_ai_hub.activity.pilot_analysis import (
     compare_with_planner,
     format_duration,
     format_percent,
+    is_screen_inferable_entry,
     load_planner_entries,
     load_samples,
 )
@@ -367,6 +368,7 @@ def _make_db(path):
             end_at TEXT NOT NULL,
             title TEXT NOT NULL,
             category TEXT,
+            category_id TEXT,
             source TEXT NOT NULL,
             status TEXT NOT NULL
         )
@@ -400,7 +402,7 @@ def test_load_planner_entries_filters_to_recorded_manual_and_recurring(tmp_path)
     ]
     for entry_id, entry_date, source, status in rows:
         conn.execute(
-            "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 entry_id,
                 entry_date,
@@ -408,6 +410,7 @@ def test_load_planner_entries_filters_to_recorded_manual_and_recurring(tmp_path)
                 _at(10, 30).isoformat(),
                 "work",
                 "開発",
+                None,
                 source,
                 status,
             ),
@@ -442,7 +445,7 @@ def test_analyze_builds_report_with_planner_comparison(tmp_path):
     db_path = tmp_path / "memory.sqlite3"
     conn = _make_db(db_path)
     conn.execute(
-        "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             "e1",
             "2026-12-06",
@@ -450,6 +453,7 @@ def test_analyze_builds_report_with_planner_comparison(tmp_path):
             _at(10, 9).isoformat(),
             "work",
             "開発",
+            None,
             "manual",
             "recorded",
         ),
@@ -469,6 +473,184 @@ def test_analyze_builds_report_with_planner_comparison(tmp_path):
     assert report["planner_entry_count"] == 1
     assert report["comparison"]["pilot"]["coverage_mean"] == 1.0
     assert report["daily"][0]["date"] == "2026-12-06"
+
+
+def test_analyze_separates_life_categories(tmp_path):
+    pilot_dir = tmp_path / "pilot"
+    pilot_dir.mkdir()
+    samples = []
+    for minute in range(60):
+        samples.append(
+            {
+                "sampled_at": (
+                    _at(10, 0) + timedelta(minutes=minute)
+                ).isoformat(),
+                "app_name": "Code",
+                "window_title": "file.py",
+                "idle_seconds": 1,
+                "is_locked": False,
+            }
+        )
+    (pilot_dir / "2026-12-06.jsonl").write_text(
+        "\n".join(json.dumps(item) for item in samples) + "\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "memory.sqlite3"
+    conn = _make_db(db_path)
+    rows = [
+        ("e1", "10:00", "10:30", "開発", "work"),
+        ("e2", "10:30", "11:00", "食事", "meal"),
+    ]
+    for entry_id, start, end, category, title in rows:
+        conn.execute(
+            "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                entry_id,
+                "2026-12-06",
+                _at(*map(int, start.split(":"))).isoformat(),
+                _at(*map(int, end.split(":"))).isoformat(),
+                title,
+                category,
+                None,
+                "manual",
+                "recorded",
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+    report = analyze(
+        pilot_dir=pilot_dir,
+        db_path=db_path,
+        start_date=date(2026, 12, 6),
+        end_date=date(2026, 12, 6),
+    )
+
+    assert report["entry_counts"] == {"all": 2, "screen": 1, "life": 1}
+    assert report["comparison"]["pilot"]["entry_count"] == 1
+    assert report["comparison_life"]["pilot"]["entry_count"] == 1
+    assert report["comparison_all"]["pilot"]["entry_count"] == 2
+
+
+def test_is_screen_inferable_entry_normalizes_fallback_names():
+    flags = {"by_id": {}, "by_name": {}}
+
+    assert not is_screen_inferable_entry({"category": " 食事 "}, flags)
+    assert not is_screen_inferable_entry({"category": "食事"}, flags)
+    assert is_screen_inferable_entry({"category": "開発"}, flags)
+    assert is_screen_inferable_entry({"category": None}, flags)
+
+
+def test_load_planner_entries_without_category_id_column(tmp_path):
+    db_path = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE planner_time_entries (
+            entry_id TEXT PRIMARY KEY,
+            entry_date TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT,
+            source TEXT NOT NULL,
+            status TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "e1",
+            "2026-12-06",
+            _at(10, 0).isoformat(),
+            _at(10, 30).isoformat(),
+            "work",
+            "開発",
+            "manual",
+            "recorded",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    entries = load_planner_entries(db_path, date(2026, 12, 6), date(2026, 12, 6))
+
+    assert len(entries) == 1
+    assert entries[0]["category"] == "開発"
+    assert entries[0]["category_id"] is None
+
+
+def test_analyze_uses_category_activity_flags_as_source_of_truth(tmp_path):
+    pilot_dir = tmp_path / "pilot"
+    pilot_dir.mkdir()
+    samples = []
+    for minute in range(60):
+        samples.append(
+            {
+                "sampled_at": (
+                    _at(10, 0) + timedelta(minutes=minute)
+                ).isoformat(),
+                "app_name": "Code",
+                "window_title": "file.py",
+                "idle_seconds": 1,
+                "is_locked": False,
+            }
+        )
+    (pilot_dir / "2026-12-06.jsonl").write_text(
+        "\n".join(json.dumps(item) for item in samples) + "\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "memory.sqlite3"
+    conn = _make_db(db_path)
+    conn.execute(
+        """
+        CREATE TABLE categories (
+            category_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            activity_enabled INTEGER NOT NULL
+        )
+        """
+    )
+    conn.executemany(
+        "INSERT INTO categories VALUES (?, ?, ?)",
+        [("c1", "朝食", 0), ("c2", "開発2", 1), ("c3", "謎カテゴリ", 0)],
+    )
+    rows = [
+        ("e1", "10:00", "10:20", "朝食", "c1"),
+        ("e2", "10:20", "10:40", "開発2", "c2"),
+        ("e3", "10:40", "11:00", "謎カテゴリ", "c3"),
+    ]
+    for entry_id, start, end, category, category_id in rows:
+        conn.execute(
+            "INSERT INTO planner_time_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                entry_id,
+                "2026-12-06",
+                _at(*map(int, start.split(":"))).isoformat(),
+                _at(*map(int, end.split(":"))).isoformat(),
+                category,
+                category,
+                category_id,
+                "manual",
+                "recorded",
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+    report = analyze(
+        pilot_dir=pilot_dir,
+        db_path=db_path,
+        start_date=date(2026, 12, 6),
+        end_date=date(2026, 12, 6),
+    )
+
+    assert report["entry_counts"] == {"all": 3, "screen": 1, "life": 2}
+    assert report["comparison"]["pilot"]["entry_count"] == 1
+    assert report["comparison_life"]["pilot"]["entry_count"] == 2
 
 
 def test_format_helpers():

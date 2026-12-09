@@ -53,8 +53,16 @@ rm -f ~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.activity-sampler.plist
   context switches per active hour;
 - top applications by active time;
 - coverage and boundary error against `planner_time_entries` (`manual` and
-  `recurring`, `status='recorded'`);
+  `recurring`, `status='recorded'`) for **screen-inferable categories**;
 - the same metrics for the current 15-minute `activity_logs` baseline.
+
+Categories whose activity classification is disabled are excluded from the
+main comparison. The seeded examples are sleep/naps, meals, bathing, and
+grooming, because screen activity cannot infer them. They appear in a separate
+reference table; low coverage there is expected. User-created categories are
+also excluded when activity classification is off. The report also shows the
+all-category number for continuity, but the screen-inferable comparison is the
+one to judge.
 
 The planner records are the closest available ground truth, but they are not
 complete. An "undeclared" pilot session is therefore a candidate for review,

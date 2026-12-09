@@ -22,6 +22,8 @@ from statistics import mean, median
 from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
+from obsidian_ai_hub.activity.categories import LIFE_CATEGORIES
+
 logger = logging.getLogger(__name__)
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -34,6 +36,7 @@ DEFAULT_BASELINE_GAP_MINUTES = 30
 DEFAULT_BASELINE_TAIL_MINUTES = 15
 MIN_COMPARISON_OVERLAP_SECONDS = 300.0
 UNDECLARED_RATIO = 0.1
+LIFE_CATEGORIES_FOLDED = frozenset(item.casefold() for item in LIFE_CATEGORIES)
 
 AWAY_APPS = {"loginwindow", "screensaverengine", "screenlocker"}
 PASSIVE_APPS = {
@@ -536,20 +539,37 @@ def load_planner_entries(
         logger.warning("cannot open planner database read-only: %s", exc)
         return []
 
+    select_with_category_id = """
+        SELECT entry_id, entry_date, start_at, end_at, title, category,
+               category_id, source, status
+        FROM planner_time_entries
+        WHERE status = 'recorded'
+          AND source IN ('manual', 'recurring')
+          AND start_at < ?
+          AND end_at > ?
+        ORDER BY start_at ASC
+    """
+    select_without_category_id = """
+        SELECT entry_id, entry_date, start_at, end_at, title, category,
+               NULL AS category_id, source, status
+        FROM planner_time_entries
+        WHERE status = 'recorded'
+          AND source IN ('manual', 'recurring')
+          AND start_at < ?
+          AND end_at > ?
+        ORDER BY start_at ASC
+    """
+    params = (end_bound, start_bound)
     try:
-        rows = conn.execute(
-            """
-            SELECT entry_id, entry_date, start_at, end_at, title, category,
-                   source, status
-            FROM planner_time_entries
-            WHERE status = 'recorded'
-              AND source IN ('manual', 'recurring')
-              AND start_at < ?
-              AND end_at > ?
-            ORDER BY start_at ASC
-            """,
-            (end_bound, start_bound),
-        ).fetchall()
+        try:
+            rows = conn.execute(select_with_category_id, params).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such column: category_id" not in str(exc).casefold():
+                raise
+            logger.warning(
+                "planner_time_entries has no category_id; using category names"
+            )
+            rows = conn.execute(select_without_category_id, params).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc).casefold():
             logger.warning("planner_time_entries table is missing")
@@ -568,6 +588,68 @@ def load_planner_entries(
             continue
         entries.append(item)
     return entries
+
+
+def load_category_activity_flags(
+    db_path: Path | None,
+) -> dict[str, dict[str, bool]]:
+    """Return category_id / name -> activity_enabled mappings.
+
+    The user-managed ``categories`` table is the source of truth for whether a
+    category is used by activity classification. Life categories are seeded
+    with ``activity_enabled = 0``; users can add their own non-screen
+    categories. Missing or older tables yield an empty mapping so callers can
+    fall back to the legacy ``LIFE_CATEGORIES`` names.
+    """
+    empty = {"by_id": {}, "by_name": {}}
+    if db_path is None:
+        return empty
+    path = Path(db_path)
+    if not path.exists():
+        return empty
+
+    try:
+        conn = _readonly_connection(path)
+    except sqlite3.Error as exc:
+        logger.warning("cannot open category database read-only: %s", exc)
+        return empty
+
+    try:
+        rows = conn.execute(
+            "SELECT category_id, name, activity_enabled FROM categories"
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        message = str(exc).casefold()
+        if "no such table" in message or "no such column" in message:
+            return empty
+        raise
+    finally:
+        conn.close()
+
+    by_id: dict[str, bool] = {}
+    by_name: dict[str, bool] = {}
+    for row in rows:
+        enabled = bool(row["activity_enabled"])
+        by_id[str(row["category_id"])] = enabled
+        by_name[str(row["name"]).casefold()] = enabled
+    return {"by_id": by_id, "by_name": by_name}
+
+
+def is_screen_inferable_entry(
+    entry: dict[str, Any],
+    category_flags: dict[str, dict[str, bool]],
+) -> bool:
+    category_id = entry.get("category_id")
+    if category_id:
+        key = str(category_id)
+        if key in category_flags["by_id"]:
+            return category_flags["by_id"][key]
+
+    name = (entry.get("category") or "").strip().casefold()
+    if name and name in category_flags["by_name"]:
+        return category_flags["by_name"][name]
+
+    return name not in LIFE_CATEGORIES_FOLDED
 
 
 def load_baseline_rows(
@@ -989,6 +1071,14 @@ def analyze(
         tail_minutes=baseline_tail_minutes,
     )
     entries = load_planner_entries(db_path, start_date, end_date)
+    category_flags = load_category_activity_flags(db_path)
+    screen_entries: list[dict[str, Any]] = []
+    life_entries: list[dict[str, Any]] = []
+    for entry in entries:
+        if is_screen_inferable_entry(entry, category_flags):
+            screen_entries.append(entry)
+        else:
+            life_entries.append(entry)
 
     pilot_window: tuple[datetime, datetime] | None = None
     if samples:
@@ -1003,7 +1093,23 @@ def analyze(
         sessions,
         intervals,
         baseline_sessions,
+        screen_entries,
+        min_session_seconds=min_session_seconds,
+        window=pilot_window,
+    )
+    comparison_all = compare_with_planner(
+        sessions,
+        intervals,
+        baseline_sessions,
         entries,
+        min_session_seconds=min_session_seconds,
+        window=pilot_window,
+    )
+    comparison_life = compare_with_planner(
+        sessions,
+        intervals,
+        baseline_sessions,
+        life_entries,
         min_session_seconds=min_session_seconds,
         window=pilot_window,
     )
@@ -1040,10 +1146,17 @@ def analyze(
         "session_count": len(sessions),
         "baseline_session_count": len(baseline_sessions),
         "planner_entry_count": len(entries),
+        "entry_counts": {
+            "all": len(entries),
+            "screen": len(screen_entries),
+            "life": len(life_entries),
+        },
         "daily": build_daily_breakdown(samples, intervals, sessions),
         "top_apps": top_apps(intervals),
         "comparison_available": comparison_available,
         "comparison": comparison,
+        "comparison_all": comparison_all,
+        "comparison_life": comparison_life,
         "sample_sessions": [_session_to_dict(item) for item in sample_sessions],
     }
 
@@ -1094,7 +1207,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(f"- 区間数: {report['interval_count']}")
     lines.append(f"- パイロットセッション数: {report['session_count']}")
     lines.append(f"- 現行15分ログのセッション数: {report['baseline_session_count']}")
-    lines.append(f"- 読み込んだプランナー記録: {report['planner_entry_count']}")
+    entry_counts = report.get("entry_counts", {})
+    lines.append(
+        f"- 読み込んだプランナー記録: {report['planner_entry_count']}"
+        f"（画面判定可能 {entry_counts.get('screen', '-')} / 対象外 {entry_counts.get('life', '-')}）"
+    )
     if report.get("pilot_window"):
         lines.append(
             "- パイロット観測: {start} .. {end}（比較はこの範囲にクリップ）".format(
@@ -1130,7 +1247,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     comparison = report["comparison"]
     pilot = comparison["pilot"]
     baseline = comparison["baseline"]
-    lines.append("## プランナー記録との比較")
+    all_comparison = report.get("comparison_all")
+    lines.append("## プランナー記録との比較（画面判定可能カテゴリ）")
+    lines.append("")
+    lines.append(
+        "活動分類の対象外カテゴリは、"
+        "画面活動から判定できないため主指標から除外しています。"
+    )
     lines.append("")
     if not report.get("comparison_available", True):
         lines.append(
@@ -1141,14 +1264,22 @@ def render_markdown(report: dict[str, Any]) -> str:
             "比較できるプランナー記録（manual / recurring の recorded）がありません。"
             "記録がある日に再実行すると、カバレッジと境界誤差が出ます。"
         )
+    elif entry_counts.get("screen", 0) == 0:
+        lines.append(
+            "活動分類の対象となるプランナー記録がありません。"
+            "対象外カテゴリの記録は下の参考値を確認してください。"
+        )
     elif pilot["entry_count"] == 0:
         lines.append(
-            "パイロット観測と5分以上重なるプランナー記録がありません。"
+            "活動分類の対象となるプランナー記録が、パイロット観測と5分以上重なりません。"
             "サンプラーをしばらく動かした後に再実行してください。"
         )
     else:
         lines.append("| 指標 | 現行15分ログ | パイロット |")
         lines.append("|---|---:|---:|")
+        lines.append(
+            f"| 比較対象（5分以上） | {baseline['entry_count']}件 | {pilot['entry_count']}件 |"
+        )
         lines.append(
             f"| 平均カバレッジ（区間） | {format_percent(baseline['coverage_mean'])} | {format_percent(pilot['coverage_mean'])} |"
         )
@@ -1164,8 +1295,18 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| 終了時刻の誤差（中央値） | {format_minutes(baseline['end_error_median_minutes'])} | {format_minutes(pilot['end_error_median_minutes'])} |"
         )
+        undeclared = (
+            all_comparison["pilot"]["undeclared"]
+            if all_comparison
+            else pilot["undeclared"]
+        )
+        undeclared_baseline = (
+            all_comparison["baseline"]["undeclared"]
+            if all_comparison
+            else baseline["undeclared"]
+        )
         lines.append(
-            f"| 未宣言セッション | {baseline['undeclared']['count']}件 / {format_duration(baseline['undeclared']['seconds'])} | {pilot['undeclared']['count']}件 / {format_duration(pilot['undeclared']['seconds'])} |"
+            f"| 未宣言セッション（全記録基準） | {undeclared_baseline['count']}件 / {format_duration(undeclared_baseline['seconds'])} | {undeclared['count']}件 / {format_duration(undeclared['seconds'])} |"
         )
         lines.append(
             f"| 短時間記録（30分以下）の平均カバレッジ | {format_percent(baseline['short_entry_coverage_mean'])} | {format_percent(pilot['short_entry_coverage_mean'])} |"
@@ -1178,6 +1319,48 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"- パイロットで悪化した記録: {comparison['regressed_entries']}件"
         )
     lines.append("")
+
+    life_comparison = report.get("comparison_life")
+    if (
+        report.get("comparison_available")
+        and life_comparison
+        and life_comparison["pilot"]["entry_count"] > 0
+    ):
+        life_pilot = life_comparison["pilot"]
+        life_baseline = life_comparison["baseline"]
+        lines.append("## 参考: 活動分類の対象外カテゴリ")
+        lines.append("")
+        lines.append(
+            "活動分類の対象外カテゴリは、"
+            "画面活動から判定できないため低いカバレッジは想定内です。"
+        )
+        lines.append("")
+        lines.append("| 指標 | 現行15分ログ | パイロット |")
+        lines.append("|---|---:|---:|")
+        lines.append(
+            f"| 比較対象（5分以上） | {life_baseline['entry_count']}件 | {life_pilot['entry_count']}件 |"
+        )
+        lines.append(
+            f"| 平均カバレッジ | {format_percent(life_baseline['coverage_mean'])} | {format_percent(life_pilot['coverage_mean'])} |"
+        )
+        lines.append(
+            f"| 80%以上カバーした記録 | {life_baseline['covered_80']} | {life_pilot['covered_80']} |"
+        )
+        lines.append("")
+
+    if (
+        report.get("comparison_available")
+        and all_comparison
+        and all_comparison["pilot"]["entry_count"] > 0
+    ):
+        all_pilot = all_comparison["pilot"]
+        all_baseline = all_comparison["baseline"]
+        lines.append(
+            "- 全カテゴリ（生活含む、参考）: パイロット "
+            f"{format_percent(all_pilot['coverage_mean'])} / 現行 "
+            f"{format_percent(all_baseline['coverage_mean'])}"
+        )
+        lines.append("")
 
     lines.append("## アプリ別エンゲージ時間（アクティブ＋パッシブ）")
     lines.append("")
@@ -1209,6 +1392,12 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("")
     lines.append(
         "- 正解データはプランナーの manual / recurring 記録です。すべての作業を記録しているわけではないため、未宣言セッションは誤りとは限りません。"
+    )
+    lines.append(
+        "- 主比較は画面判定可能カテゴリのみです。生活カテゴリは参考値で、低カバレッジは想定内です。"
+    )
+    lines.append(
+        "- 終了時刻の誤差は、記録より長いセッション（追加の作業を拾った場合）でも大きくなります。候補確定時に編集する前提で見てください。"
     )
     lines.append(
         "- `passive_engaged` はアプリ名・ウィンドウタイトルのヒューリスティックです。読書・動画・会議の判定精度は、実データを見ながら調整してください。"
