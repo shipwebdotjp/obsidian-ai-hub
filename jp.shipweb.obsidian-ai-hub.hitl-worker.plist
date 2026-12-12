@@ -13,7 +13,8 @@
         <string>{{PWD}}/.venv/bin/python3</string>
         <string>-m</string>
         <string>obsidian_ai_hub</string>
-        <string>--hitl-worker</string>
+        <string>hitl</string>
+        <string>worker</string>
     </array>
 
     <key>WorkingDirectory</key>

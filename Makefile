@@ -266,14 +266,14 @@ npm-dev:
 
 # Web UI の開発サーバ（OBSIDIAN_AI_HUB_API_TOKEN が必須。localhost bind 固定）
 serve:
-	uv run -m obsidian_ai_hub --serve
+	uv run -m obsidian_ai_hub ops serve
 
 serve-restart:
 	lsof -ti :8765 | xargs kill
-	uv run -m obsidian_ai_hub --serve
+	uv run -m obsidian_ai_hub ops serve
 
 serve-debug:
-	uv run -m obsidian_ai_hub --serve --debug
+	uv run -m obsidian_ai_hub ops serve --debug
 
 # 隔離サンドボックス（別DB・別Vault・別ポート、worker 有効。実データを変更しない）
 opcheck-serve:

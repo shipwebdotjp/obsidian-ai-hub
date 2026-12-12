@@ -50,6 +50,9 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
 ]
 
+[project.scripts]
+aihub = "obsidian_ai_hub.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

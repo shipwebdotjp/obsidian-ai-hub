@@ -10,14 +10,19 @@ CLI は 1 回限りの処理を実行するためのコマンドです。多く�
 ## 呼び出し方
 
 ```bash
-uv run -m obsidian_ai_hub --merge-inbox
+uv run -m obsidian_ai_hub inbox merge
 ```
 
-引数なしで実行するとヘルプが表示されます。
+`グループ コマンド` の形で実行します。引数なしで実行するとグループ一覧、
+`<group> --help` でそのグループのコマンド一覧が出ます。
 
 ```bash
 uv run -m obsidian_ai_hub
+uv run -m obsidian_ai_hub memory --help
 ```
+
+以前のフラグ形式（`--merge-inbox` など）も引き続き動作します。ジョブ定義や LaunchAgent は
+そのまま動きます。対応表は [CLI リファレンス](../reference/cli.md#旧フラグとの対応) を参照してください。
 
 ## テストモードで安全に試す
 
@@ -42,12 +47,12 @@ ENV=test uv run -m obsidian_ai_hub --merge-inbox
 
 | カテゴリ | 例 |
 | --- | --- |
-| デイリーノート | `--merge-inbox`、`--make-target`、`--write-today-schedule` |
-| サマリ | `--summerize-day`、`--summerize-week`、`--summerize-month`、`--review-draft` |
-| 予定・提案 | `--notify-today-schedule`、`--generate-planner-proposals`、`--planner-dry-run`、`--materialize-planner-recurring` |
-| バックアップ・同期 | `--backup`、`--sync-vault`、`--sync-knowledge`、`--sync-people`、`--rebuild-vault`、`--rebuild-retrieval-index` |
-| リサーチ | `--research-agent`、`--add-research-theme`、`--suggest-research-theme` |
-| メモリ | `--memory-extract`、`--memory-interview`、`--memory-review`、`--memory-compile`、`--memory-delete`、`--memory-maintain`、`--render-copilot-profile` |
+| デイリーノート | `inbox merge`、`daily target`、`daily schedule-write` |
+| サマリ | `summary day`、`summary week`、`summary month`、`summary review-draft`、`summary search` |
+| 予定・提案 | `daily schedule-notify`、`planner proposals`、`planner dry-run`、`planner materialize` |
+| バックアップ・同期 | `backup run`、`sync vault`、`sync knowledge`、`sync people`、`vault rebuild`、`sync retrieval-index` |
+| リサーチ | `research run`、`research theme-add`、`research theme-suggest` |
+| メモリ | `memory extract`、`memory interview`、`memory review`、`memory search`、`memory propose`、`memory compile`、`memory delete`、`memory maintain`、`memory profile` |
 | ヘルスケア | `--import-apple-health` |
 | キャプチャ・活動 | `--screenshot`、`--scan-line-inbox`、`--log-activity` |
 | Vault | `--vault-search`、`--vault-write` |

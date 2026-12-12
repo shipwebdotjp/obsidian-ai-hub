@@ -365,6 +365,21 @@ def create_memory_candidate(
         "dedup_assessment": None,
     }
 
+    return insert_memory_candidate(cand, actor="agent")
+
+
+def insert_memory_candidate(cand: Dict[str, Any], *, actor: str = "agent") -> dict:
+    """Persist a memory candidate atomically.
+
+    Returns a duplicate marker instead of raising when identical content
+    already exists, so callers can report it as a normal outcome.
+    """
+    memory_id = cand["memory_id"]
+    status = cand.get("status", "candidate")
+    if status != "candidate":
+        raise ValueError(
+            f"insert_memory_candidate only stores candidates; got status={status!r}"
+        )
     cand_norm = normalize_content(cand["content"])
 
     # ---- Atomic duplicate check + insert ----
@@ -439,9 +454,9 @@ def create_memory_candidate(
             event_type="created",
             memory_id=memory_id,
             previous_status=None,
-            new_status="candidate",
+            new_status=status,
             conn=conn,
-            actor="agent",
+            actor=actor,
         )
         conn.commit()
     except Exception as e:

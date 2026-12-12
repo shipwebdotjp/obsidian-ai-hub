@@ -29,7 +29,7 @@
   schedule:
     type: minutely
     second: 0
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --merge-inbox'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub inbox merge'
 
 - id: sample_hourly_basic
   enabled: true
@@ -70,7 +70,7 @@
     weekday: 6 # Sunday
     hour: 21
     minute: 30
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --review-draft'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub summary review-draft'
 
 # Enable to create long-term-memory candidates from the most recently completed week.
 - id: memory_extract_monday_early
@@ -80,7 +80,7 @@
     weekday: 0 # Monday
     hour: 0
     minute: 15
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --memory-extract'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub memory extract'
 
 # Daily 06:00 AI planner proposals. Only explicit items written in daily notes
 # become candidates; zero proposals is the normal outcome.
@@ -90,7 +90,7 @@
     type: daily
     hour: 6
     minute: 0
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --generate-planner-proposals'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub planner proposals'
 
 - id: sample_monthly
   enabled: true
@@ -117,7 +117,7 @@
   schedule:
     type: minutely
     second: [0, 30]
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --hitl-dispatch'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub hitl dispatch'
 
 - id: cleanup_line_webhooks_daily
   enabled: true
@@ -125,7 +125,7 @@
     type: daily
     hour: 3
     minute: 15
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --cleanup-line-webhooks'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub line cleanup-webhooks'
 
 # Daily failure diagnosis over CLI/LLM execution logs. Requires
 # system_maintenance.project_id in config.yml (a registered project id).
@@ -135,7 +135,7 @@
     type: daily
     hour: 7
     minute: 0
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --system-maintenance'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub ops system-maintenance'
 
 - id: cleanup_execution_logs_daily
   enabled: true
@@ -143,7 +143,7 @@
     type: daily
     hour: 3
     minute: 20
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --cleanup-execution-logs'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub ops cleanup-execution-logs'
 
 # LINE conversation store: copy the latest line-bridge exports into the AI Hub
 # database. Run this after `linebridge daily --source export` finishes.
@@ -173,4 +173,4 @@
     type: daily
     hour: 8
     minute: 40
-  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --health-summaries'
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub health summaries'

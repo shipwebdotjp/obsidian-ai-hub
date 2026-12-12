@@ -23,6 +23,8 @@ from obsidian_ai_hub import (
     search_obsidian_vault,
     review_draft,
 )
+from obsidian_ai_hub.cli.args import validate_date, validate_month
+from obsidian_ai_hub.cli.runtime import emit_progress
 from obsidian_ai_hub.coach import weekly_checkin
 from obsidian_ai_hub.handler import add_research_theme
 
@@ -44,8 +46,13 @@ def register_hitl_handlers():
     _register()
 
 
-def main():
-    register_hitl_handlers()
+def build_parser() -> argparse.ArgumentParser:
+    """Build the legacy flat-flag parser.
+
+    Kept as the single definition of every flag: subcommands
+    (``obsidian_ai_hub.cli``) reuse it to seed a full default namespace and
+    then dispatch through the same code path.
+    """
     parser = argparse.ArgumentParser(description="Obsidian Daily Merge Tool")
     parser.add_argument(
         "--merge-inbox",
@@ -70,15 +77,6 @@ def main():
         action="store_true",
         help="空の result:: を持つ週次ノートにレビュー下書きを保存し、週次チェックインをHITLに登録",
     )
-
-    def validate_date(value):
-        try:
-            datetime.strptime(value, "%Y-%m-%d")
-        except ValueError:
-            raise argparse.ArgumentTypeError(
-                f"Invalid date format: {value}. Expected YYYY-MM-DD"
-            )
-        return value
 
     parser.add_argument(
         "--week-date",
@@ -226,15 +224,6 @@ def main():
         default=None,
         help="--research-agent の調査モード（既定: auto）。project は --project-id 必須",
     )
-
-    def validate_month(value):
-        import re
-
-        if not re.match(r"^\d{4}-\d{2}$", value):
-            raise argparse.ArgumentTypeError(
-                f"Invalid month format: {value}. Expected YYYY-MM"
-            )
-        return value
 
     parser.add_argument(
         "--month",
@@ -528,7 +517,15 @@ def main():
         nargs="*",
         help="プロンプト本文（複数可、 --coding で使用。空白で結合、stdin併用時は \\n\\nで連結）",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Validate and execute one operation from a fully populated namespace."""
+    from obsidian_ai_hub.cli.parser import wants_json
+    from obsidian_ai_hub.cli.runtime import set_json_mode
+
+    set_json_mode(wants_json(args))
     ran = False
 
     def run_and_log(fn, name: str, cmd_args: dict = None, job_id: str = None,
@@ -544,7 +541,7 @@ def main():
                 execution_logger.record_backup_run_targets(run_id, report.targets)
 
         execution_logger.start_command_run(run_id, name, cmd_args or {})
-        print(f"[START] {name} at {datetime.now().isoformat()}")
+        emit_progress(f"[START] {name} at {datetime.now().isoformat()}")
         try:
             res = fn()
             record_backup_targets(res)
@@ -557,7 +554,7 @@ def main():
             return res
         except SystemExit as e:
             if e.code is not None and e.code != 0:
-                print(f"[ERROR] {name}: SystemExit({e.code})")
+                emit_progress(f"[ERROR] {name}: SystemExit({e.code})")
                 execution_logger.fail_command_run(run_id, e)
                 if job_id is not None:
                     execution_logger.upsert_job_state(job_id, error=e)
@@ -569,7 +566,7 @@ def main():
                 )
             raise
         except Exception as e:
-            print(f"[ERROR] {name}: {type(e).__name__}")
+            emit_progress(f"[ERROR] {name}: {type(e).__name__}")
             if backup_report and isinstance(e, do_backup.BackupError) and e.report is not None:
                 record_backup_targets(e.report)
                 execution_logger.fail_command_run(
@@ -584,11 +581,11 @@ def main():
             # KeyboardInterrupt and friends bypass `except Exception`; record
             # them as failed with the real traceback instead of leaking a
             # `running` row.
-            print(f"[ERROR] {name}: {type(e).__name__}")
+            emit_progress(f"[ERROR] {name}: {type(e).__name__}")
             execution_logger.fail_command_run(run_id, e)
             raise
         finally:
-            print(f"[END] {name} at {datetime.now().isoformat()}")
+            emit_progress(f"[END] {name} at {datetime.now().isoformat()}")
             # Backstop for any path that skipped finalization above.
             execution_logger.finalize_command_run_unless_terminal(run_id)
             execution_logger.current_run_id.reset(token)
@@ -1356,6 +1353,18 @@ def main():
         )
     if not ran:
         parser.print_help()
+
+
+def main(argv=None) -> None:
+    """Run the legacy flat-flag CLI.
+
+    ``argv`` defaults to ``sys.argv[1:]`` so existing callers and tests keep
+    working unchanged.
+    """
+    register_hitl_handlers()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    dispatch(parser, args)
 
 
 if __name__ == "__main__":
