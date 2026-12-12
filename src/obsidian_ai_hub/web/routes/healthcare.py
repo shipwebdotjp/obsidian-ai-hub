@@ -57,6 +57,31 @@ def get_healthcare_import_status(_=Depends(require_bearer_token)):
     return hc_service.get_import_status()
 
 
+@router.get(
+    "/healthcare/summaries",
+    response_model=schemas.HealthcareSummaryListResponse,
+)
+def list_healthcare_summaries(
+    limit: int = Query(24, ge=1, le=100),
+    _=Depends(require_bearer_token),
+):
+    """Return stored period summaries (month / quarter / year), newest first."""
+    return {"items": hc_service.list_health_summaries(limit)}
+
+
+@router.get(
+    "/healthcare/summaries/{period_type}/{period_key}",
+    response_model=schemas.HealthcareSummaryItem,
+)
+def get_healthcare_summary(period_type: str, period_key: str, _=Depends(require_bearer_token)):
+    if period_type not in ("month", "quarter", "year"):
+        raise HTTPException(status_code=400, detail="Unsupported period_type")
+    item = hc_service.get_health_summary(period_type, period_key)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Summary not found")
+    return item
+
+
 @router.post(
     "/healthcare/import",
     response_model=schemas.HealthcareImportResponse,

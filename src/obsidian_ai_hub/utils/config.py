@@ -1706,6 +1706,30 @@ HEALTHCARE_IMPORT_STALE_DAYS = int(
 if HEALTHCARE_IMPORT_STALE_DAYS <= 0:
     HEALTHCARE_IMPORT_STALE_DAYS = 30
 
+# Period summaries (month / quarter / year). The model only sees the
+# deterministic aggregate built in healthcare/summaries.py.
+HEALTHCARE_SUMMARY_LOOKBACK_MONTHS = int(
+    _config_value("healthcare", "summary_lookback_months", default=12)
+)
+if HEALTHCARE_SUMMARY_LOOKBACK_MONTHS <= 0:
+    HEALTHCARE_SUMMARY_LOOKBACK_MONTHS = 12
+HEALTHCARE_SUMMARY_PROVIDER = str(
+    _config_value(
+        "llm", "healthcare_summary", "provider", default=MAKE_TODAY_TARGET_PROVIDER
+    )
+)
+HEALTHCARE_SUMMARY_MODEL = str(
+    _config_value("llm", "healthcare_summary", "model", default=MAKE_TODAY_TARGET_MODEL)
+)
+HEALTHCARE_SUMMARY_MAX_TOKENS = int(
+    _config_value("llm", "healthcare_summary", "max_tokens", default=4096)
+)
+HEALTHCARE_SUMMARY_PROMPT_PATH = _optional_path(
+    "HEALTHCARE_SUMMARY_PROMPT_PATH", "llm", "healthcare_summary", "prompt_path"
+)
+if HEALTHCARE_SUMMARY_PROMPT_PATH is None:
+    HEALTHCARE_SUMMARY_PROMPT_PATH = BASE_DIR / "config" / "prompts" / "health_summary.md"
+
 # LINE conversation store (ingested copy of the line-bridge SQLite database)
 _LINE_BRIDGE_DB_PATH_RAW = _optional_path(
     "LINE_BRIDGE_DB_PATH", "line", "bridge_db_path"

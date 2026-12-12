@@ -2,7 +2,7 @@
 import argparse
 import logging
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 from obsidian_ai_hub import (
     do_backup,
@@ -348,6 +348,15 @@ def main():
         action="store_true",
         help="Apple Health exportをhealthcare.sqlite3にインポート（分離DB・全種raw・ECGファイル参照）",
     )
+    parser.add_argument(
+        "--health-summaries",
+        action="store_true",
+        help="ヘルスケアの期間要約（暦月・四半期・年）のうち未生成のものを作成",
+    )
+    parser.add_argument(
+        "--health-summaries-from",
+        help="遡及開始月を YYYY-MM で指定（既定: config の summary_lookback_months）",
+    )
     # AI Agent Chat command
     parser.add_argument(
         "--gmail-authorize",
@@ -396,6 +405,16 @@ def main():
         "--healthcare-dry-run",
         action="store_true",
         help="--import-apple-healthでDB書き込みせず件数カウントのみ",
+    )
+    parser.add_argument(
+        "--health-summaries-dry-run",
+        action="store_true",
+        help="--health-summariesでLLMを呼ばず入力だけ表示",
+    )
+    parser.add_argument(
+        "--health-summaries-force",
+        action="store_true",
+        help="--health-summariesで既存の要約も再生成",
     )
     parser.add_argument(
         "--coding",
@@ -786,6 +805,29 @@ def main():
         parser.error("--healthcare-* requires --import-apple-health")
     if args.healthcare_batch_size is not None and args.healthcare_batch_size <= 0:
         parser.error("--healthcare-batch-size must be a positive integer")
+    if (
+        args.health_summaries_from is not None
+        or args.health_summaries_dry_run
+        or args.health_summaries_force
+    ) and not args.health_summaries:
+        parser.error("--health-summaries-* requires --health-summaries")
+
+    health_summaries_lookback = None
+    if args.health_summaries_from is not None:
+        try:
+            _from_year, _from_month = args.health_summaries_from.split("-")
+            if len(_from_year) != 4 or len(_from_month) != 2:
+                raise ValueError(args.health_summaries_from)
+            _from_first = date(int(_from_year), int(_from_month), 1)
+        except ValueError:
+            parser.error("--health-summaries-from must be YYYY-MM")
+        _this_month = date.today().replace(day=1)
+        health_summaries_lookback = (
+            (_this_month.year - _from_first.year) * 12
+            + (_this_month.month - _from_first.month)
+        )
+        if health_summaries_lookback <= 0:
+            parser.error("--health-summaries-from must be before this month")
 
     if getattr(args, "coding", False):
         if getattr(args, "resume_session", None) and getattr(args, "project_id", None) is not None:
@@ -1141,6 +1183,42 @@ def main():
             _healthcare_main,
             "import_apple_health",
             {"export_dir": str(export_dir), "batch_size": batch_size, "dry_run": dry_run},
+        )
+        ran = True
+    if getattr(args, "health_summaries", False):
+        from obsidian_ai_hub.healthcare import summaries as _health_summaries
+
+        def _health_summaries_main():
+            prepared = _health_summaries.ensure_summaries(
+                lookback_months=health_summaries_lookback,
+                force=bool(args.health_summaries_force),
+                dry_run=bool(args.health_summaries_dry_run),
+            )
+            if args.health_summaries_dry_run:
+                import json
+
+                for item in prepared:
+                    print(
+                        json.dumps(
+                            {
+                                "period_type": item["period_type"],
+                                "period_key": item["period_key"],
+                                "input": item["input"],
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+            return prepared
+
+        run_and_log(
+            _health_summaries_main,
+            "health_summaries",
+            {
+                "from": args.health_summaries_from,
+                "force": bool(args.health_summaries_force),
+                "dry_run": bool(args.health_summaries_dry_run),
+            },
         )
         ran = True
     if getattr(args, "gmail_authorize", False):

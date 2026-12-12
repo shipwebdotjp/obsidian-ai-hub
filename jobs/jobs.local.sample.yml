@@ -164,3 +164,13 @@
     hour: 9
     minute: 0
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.healthcare.import_watchdog'
+
+# Healthcare period summaries (month -> quarter -> year). Fills only completed
+# periods that have no summary yet, so most days do nothing.
+- id: health_summaries
+  enabled: false
+  schedule:
+    type: daily
+    hour: 8
+    minute: 40
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --health-summaries'

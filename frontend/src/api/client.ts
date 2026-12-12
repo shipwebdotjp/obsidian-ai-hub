@@ -74,6 +74,7 @@ import type {
   HealthcareCorrelationResponse,
   HealthcareImportResponse,
   HealthcareImportStatusResponse,
+  HealthcareSummaryListResponse,
   NotificationCategory,
   AgentPromptTemplate,
   SlashInvocation,
@@ -1052,6 +1053,14 @@ export function getHealthcareCorrelation(params: {
 }): Promise<HealthcareCorrelationResponse> {
   return request<HealthcareCorrelationResponse>(
     withQuery("/api/v1/healthcare/correlation", params),
+  );
+}
+
+export function listHealthcareSummaries(
+  limit: number,
+): Promise<HealthcareSummaryListResponse> {
+  return request<HealthcareSummaryListResponse>(
+    withQuery("/api/v1/healthcare/summaries", { limit }),
   );
 }
 

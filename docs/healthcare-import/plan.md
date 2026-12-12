@@ -71,20 +71,29 @@ fingerprint は `SHA256(type|syncId)`（syncId 存在時）、無ければ
 - しきい値は `healthcare.import_stale_days`（既定 30、`HEALTHCARE_IMPORT_STALE_DAYS` で上書き）。
   実績間隔が 26/39/42 日なので、通知が多い場合は 40 に上げる。`--dry-run` で判定だけ確認できる。
 
-## 期間要約（決定済み・未実装）
+## 期間要約（実装済み・スキーマ v2）
 
-- 期間は暦の month / quarter / year（week は作らない）。daily ジョブが「完了済みで未生成の期間」だけを
-  month → quarter → year の順に埋める。子の要約が欠けていれば上位は生成しない。
-- 入力は LLM へ渡す前に SQL で集計する（11指標の統計、睡眠は stage 別、ワークアウトは種別、欠損日数を明示）。
-  直近30日で 52,153 行 ≒ 120 万トークン超のため生レコードは渡さない。
-- 保存先は `healthcare.sqlite3` の `health_summaries`（`UNIQUE(period_type, period_key)`、`input_json` を保持）。
+- 期間は暦の month / quarter / year（week は作らない）。daily ジョブ（`health_summaries`、08:40）が
+  「完了済みで未生成の期間」だけを month → quarter → year の順に埋める。子の要約が欠けていれば上位は
+  生成せず翌日リトライする（不完全な上位要約を作らない）。
+- 入力は LLM へ渡す前に SQL で集計する（11指標の `days_with_data` / `mean` / `median` / `min` / `max` /
+  `total` / `days_missing`、ワークアウトは種別とセッション数・時間）。直近30日で 52,153 行 ≒ 120 万
+  トークン超のため生レコードは渡さない。四半期・年次は子の要約（narrative・highlights・指標の要約）を
+  入力にする。
+- 保存先は `healthcare.sqlite3` の `health_summaries`（`UNIQUE(period_type, period_key)`、`input_json` を
+  保持）。再生成は上書き。
 - 外部 LLM へ送るのは集計 JSON のみ。`Me`・`HKDevice`・ECG 波形・生レコードは送らない。
-- 初回の遡及は直近12か月＋当年に限定する。
+- しきい値と遡及は `healthcare.summary_lookback_months`（既定 12）。年次は前年全年の子が必要なので、
+  1月の実行では既定の12か月で足りる。取りこぼしても子が保存済みなら後から生成できる。
+- モデル出力は JSON として検証し、narrative が空・非 JSON のときは保存しない（1回だけ再試行）。ある期間が
+  失敗しても他の期間の生成は止めず、失敗した期間だけを次回リトライする。
+- 手動実行: `uv run -m obsidian_ai_hub --health-summaries [--health-summaries-from YYYY-MM]
+  [--health-summaries-dry-run] [--health-summaries-force]`。LLM は `llm.healthcare_summary`
+  （既定は `make_today_target` と同じ provider/model）。
 
 ## 未実装の将来拡張
 
 - `health_daily_metrics` の VIEW / refresh ジョブ（睡眠・歩数・心拍の日次集計）。
-- `health_summaries`（スキーマ v2）と月次・四半期・年次の要約生成ジョブ。
 - `export_cda.xml` の `health_clinical_records` 対応（現状は `stats_json.cda_skipped=true`）。
 - ダッシュボード / `summerize_day` への健康集計の自動注入（集計のみ・opt-in）。
 - `job_runner` への定期差分 import 登録。

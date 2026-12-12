@@ -7,6 +7,7 @@ vi.mock("../../api/client", () => ({
   getHealthcareOverview: vi.fn(),
   getHealthcareCorrelation: vi.fn(),
   getHealthcareImportStatus: vi.fn(),
+  listHealthcareSummaries: vi.fn(),
   importHealthcareZip: vi.fn(),
   ApiError: class ApiError extends Error {
     status: number;
@@ -21,12 +22,14 @@ import {
   getHealthcareCorrelation,
   getHealthcareImportStatus,
   getHealthcareOverview,
+  listHealthcareSummaries,
 } from "../../api/client";
 import type { HealthcareCorrelationResponse, HealthcareOverviewResponse } from "../../api/types";
 
 const mockGetOverview = vi.mocked(getHealthcareOverview);
 const mockGetCorrelation = vi.mocked(getHealthcareCorrelation);
 const mockGetImportStatus = vi.mocked(getHealthcareImportStatus);
+const mockListSummaries = vi.mocked(listHealthcareSummaries);
 
 function makeBucket(key: string, display_label: string, value: number | null) {
   return {
@@ -143,6 +146,7 @@ describe("HealthcarePage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetCorrelation.mockResolvedValue(sampleCorrelation);
+    mockListSummaries.mockResolvedValue({ items: [] });
     mockGetImportStatus.mockResolvedValue({
       last_import_id: "himp_fresh",
       last_finished_at: "2026-08-07T09:00:00+09:00",
@@ -157,6 +161,7 @@ describe("HealthcarePage", () => {
 
   it("shows the import status and a stale warning", async () => {
     mockGetOverview.mockResolvedValue(sampleOverview);
+    mockListSummaries.mockResolvedValue({ items: [] });
     mockGetImportStatus.mockResolvedValue({
       last_import_id: "himp_stale",
       last_finished_at: "2026-11-01T09:00:00+09:00",
@@ -171,6 +176,33 @@ describe("HealthcarePage", () => {
     expect(await screen.findByText(/41日前/)).toBeInTheDocument();
     expect(screen.getByText(/30日以上取り込んでいません/)).toBeInTheDocument();
     expect(screen.getByText(/1,234 件/)).toBeInTheDocument();
+  });
+
+  it("lists period summaries in the summaries tab", async () => {
+    mockGetOverview.mockResolvedValue(sampleOverview);
+    mockListSummaries.mockResolvedValue({
+      items: [
+        {
+          summary_id: "hsum_1",
+          period_type: "month",
+          period_key: "2026-08",
+          period_label: "2026年8月",
+          period_start: "2026-08-01",
+          period_end: "2026-08-31",
+          generated_at: "2026-09-01T00:00:00+00:00",
+          provider: "opencode_go",
+          model: "test",
+          narrative: "8月の振り返り本文",
+          highlights: ["歩数は1日分のみ"],
+          flags: {},
+        },
+      ],
+    });
+    render(<HealthcarePage />);
+    await userEvent.click(screen.getByRole("button", { name: "要約" }));
+    expect(await screen.findByText("8月の振り返り本文")).toBeInTheDocument();
+    expect(screen.getByText("月次")).toBeInTheDocument();
+    expect(screen.getByText("歩数は1日分のみ")).toBeInTheDocument();
   });
 
   it("renders title and loads data on mount", async () => {

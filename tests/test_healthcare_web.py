@@ -353,3 +353,51 @@ def test_healthcare_import_status_without_import_uses_grace(
     )
     data = healthcare_client.get("/api/v1/healthcare/import-status").json()
     assert data["is_stale"] is True
+
+
+def test_healthcare_summaries_empty(healthcare_client):
+    res = healthcare_client.get("/api/v1/healthcare/summaries")
+    assert res.status_code == 200
+    assert res.json()["items"] == []
+
+
+def test_healthcare_summaries_list_and_detail(healthcare_client):
+    from obsidian_ai_hub.healthcare import store as hc_store
+
+    hc_store.upsert_health_summary(
+        {
+            "summary_id": "hsum_test",
+            "period_type": "month",
+            "period_key": "2026-08",
+            "period_start": "2026-08-01",
+            "period_end": "2026-08-31",
+            "generated_at": "2026-09-01T00:00:00+00:00",
+            "provider": "opencode_go",
+            "model": "test-model",
+            "input_json": '{"period": {"start": "2026-08-01"}}',
+            "narrative": "8月の振り返り",
+            "highlights_json": '["歩数は1日分のみ"]',
+            "flags_json": '{"days_in_period": 31}',
+        }
+    )
+
+    listing = healthcare_client.get("/api/v1/healthcare/summaries").json()
+    assert len(listing["items"]) == 1
+    item = listing["items"][0]
+    assert item["period_key"] == "2026-08"
+    assert item["period_label"] == "2026年8月"
+    assert item["highlights"] == ["歩数は1日分のみ"]
+    assert item["flags"] == {"days_in_period": 31}
+
+    detail = healthcare_client.get("/api/v1/healthcare/summaries/month/2026-08")
+    assert detail.status_code == 200
+    assert detail.json()["narrative"] == "8月の振り返り"
+
+    assert (
+        healthcare_client.get("/api/v1/healthcare/summaries/week/2026-W01").status_code
+        == 400
+    )
+    assert (
+        healthcare_client.get("/api/v1/healthcare/summaries/month/2026-07").status_code
+        == 404
+    )

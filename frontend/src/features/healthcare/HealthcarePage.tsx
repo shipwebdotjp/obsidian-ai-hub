@@ -5,17 +5,28 @@ import {
   getHealthcareCorrelation,
   getHealthcareImportStatus,
   getHealthcareOverview,
+  listHealthcareSummaries,
 } from "../../api/client";
 import type {
   HealthcareCorrelationResponse,
   HealthcareImportStatusResponse,
   HealthcareOverviewResponse,
+  HealthcareSummaryItem,
 } from "../../api/types";
 import HealthcareImportDialog from "./HealthcareImportDialog";
 import { HealthcareScatterChart } from "./HealthcareScatterChart";
 import { MetricCard } from "./MetricCard";
 
 type Preset = "7" | "30" | "90" | "year" | "custom";
+
+// Keep in sync with the backend maximum (GET /healthcare/summaries).
+const SUMMARIES_LIMIT = 100;
+
+const PERIOD_TYPE_LABEL: Record<HealthcareSummaryItem["period_type"], string> = {
+  month: "月次",
+  quarter: "四半期",
+  year: "年次",
+};
 type MetricKey = HealthcareOverviewResponse["metrics"][number]["key"];
 const DEFAULT_CORR_X: MetricKey = "steps";
 const DEFAULT_CORR_Y: MetricKey = "sleep";
@@ -34,7 +45,9 @@ function subtractDaysISO(days: number): string {
 }
 
 export default function HealthcarePage() {
-  const [activeTab, setActiveTab] = useState<"trend" | "correlation">("trend");
+  const [activeTab, setActiveTab] = useState<"trend" | "correlation" | "summaries">(
+    "trend",
+  );
   const [preset, setPreset] = useState<Preset>("30");
   const [startDate, setStartDate] = useState(() => subtractDaysISO(29));
   const [endDate, setEndDate] = useState(() => toISODate(new Date()));
@@ -49,9 +62,13 @@ export default function HealthcarePage() {
   const [importOpen, setImportOpen] = useState(false);
   const [importStatus, setImportStatus] = useState<HealthcareImportStatusResponse | null>(null);
   const [importStatusError, setImportStatusError] = useState<string | null>(null);
+  const [summaries, setSummaries] = useState<HealthcareSummaryItem[]>([]);
+  const [summariesLoading, setSummariesLoading] = useState(false);
+  const [summariesError, setSummariesError] = useState<string | null>(null);
 
   const requestRef = useRef(0);
   const statusRequestRef = useRef(0);
+  const summariesRequestRef = useRef(0);
   const corrRequestRef = useRef(0);
 
   const load = useCallback((start: string, end: string) => {
@@ -117,6 +134,29 @@ export default function HealthcarePage() {
     if (activeTab !== "correlation") return;
     loadCorrelation(startDate, endDate, corrMetricX, corrMetricY);
   }, [activeTab, startDate, endDate, corrMetricX, corrMetricY, loadCorrelation]);
+
+  const loadSummaries = useCallback(() => {
+    const reqId = ++summariesRequestRef.current;
+    setSummariesLoading(true);
+    setSummariesError(null);
+    listHealthcareSummaries(SUMMARIES_LIMIT)
+      .then((res) => {
+        if (reqId !== summariesRequestRef.current) return;
+        setSummaries(res.items);
+      })
+      .catch((e) => {
+        if (reqId !== summariesRequestRef.current) return;
+        setSummariesError(getApiErrorMessage(e, "要約の取得に失敗しました"));
+      })
+      .finally(() => {
+        if (reqId === summariesRequestRef.current) setSummariesLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "summaries") return;
+    loadSummaries();
+  }, [activeTab, loadSummaries]);
 
   const handlePreset = (p: Preset) => {
     setPreset(p);
@@ -225,7 +265,8 @@ export default function HealthcarePage() {
           <p className="text-xs text-rose-600">{importStatusError}</p>
         )}
 
-        {/* Filter bar */}
+        {/* Filter bar (the summaries tab is period based, not range based) */}
+        {activeTab !== "summaries" && (
         <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-slate-500 mr-2">集計期間:</span>
@@ -285,6 +326,7 @@ export default function HealthcarePage() {
             </button>
           </div>
         </div>
+        )}
 
         {/* Tab nav */}
         <div className="flex gap-1 border-b border-slate-200">
@@ -299,6 +341,12 @@ export default function HealthcarePage() {
             className={`rounded-t px-4 py-2 text-sm font-semibold ${activeTab === "correlation" ? "border-b-2 border-slate-900 bg-white text-slate-900" : "text-slate-500 hover:bg-slate-100"} cursor-pointer`}
           >
             相関
+          </button>
+          <button
+            onClick={() => setActiveTab("summaries")}
+            className={`rounded-t px-4 py-2 text-sm font-semibold ${activeTab === "summaries" ? "border-b-2 border-slate-900 bg-white text-slate-900" : "text-slate-500 hover:bg-slate-100"} cursor-pointer`}
+          >
+            要約
           </button>
         </div>
 
@@ -413,6 +461,81 @@ export default function HealthcarePage() {
             {!corrLoading && !corrError && !corrData && (
               <p className="text-sm text-slate-500">期間と2指標を選択すると散布図が表示されます。</p>
             )}
+          </div>
+        )}
+        {activeTab === "summaries" && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-800">期間要約</h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    暦月・四半期・年ごとに、集計値から作成した振り返りです。四半期・年次は下位の要約をまとめて作ります。日次ジョブが未作成の期間だけを生成します。
+                  </p>
+                </div>
+                <button
+                  onClick={loadSummaries}
+                  disabled={summariesLoading}
+                  data-testid="healthcare-summaries-refresh"
+                  className="shrink-0 rounded bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                >
+                  再読み込み
+                </button>
+              </div>
+            </div>
+
+            {summariesLoading && <p className="text-sm text-slate-500">要約をロード中…</p>}
+            {summariesError && <p className="text-sm text-red-600">{summariesError}</p>}
+
+            {!summariesLoading && !summariesError && summaries.length === 0 && (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+                <p className="text-sm font-semibold text-slate-700">まだ要約がありません</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  定期ジョブ（health_summaries）が完了済みの期間を作成します。手動で作る場合は
+                  <code className="mx-1 rounded bg-slate-100 px-1 py-0.5">
+                    uv run -m obsidian_ai_hub --health-summaries
+                  </code>
+                  を実行してください。
+                </p>
+              </div>
+            )}
+
+            {summaries.length >= SUMMARIES_LIMIT && (
+              <p className="text-xs text-slate-500">
+                最新 {SUMMARIES_LIMIT} 件までを表示しています。それより前の要約は API
+                （/healthcare/summaries/&#123;period_type&#125;/&#123;period_key&#125;）で取得できます。
+              </p>
+            )}
+
+            {summaries.map((item) => (
+              <article
+                key={item.summary_id}
+                data-testid="healthcare-summary-item"
+                className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-sm font-bold text-slate-800">
+                    {item.period_label}
+                  </h4>
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                    {PERIOD_TYPE_LABEL[item.period_type]}
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    {item.period_start} 〜 {item.period_end}
+                  </span>
+                </div>
+                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
+                  {item.narrative}
+                </p>
+                {item.highlights.length > 0 && (
+                  <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-600">
+                    {item.highlights.map((highlight, index) => (
+                      <li key={index}>{highlight}</li>
+                    ))}
+                  </ul>
+                )}
+              </article>
+            ))}
           </div>
         )}
       </div>

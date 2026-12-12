@@ -870,6 +870,25 @@ class HealthcareImportStatusResponse(BaseModel):
     is_stale: bool
 
 
+class HealthcareSummaryItem(BaseModel):
+    summary_id: str
+    period_type: Literal["month", "quarter", "year"]
+    period_key: str
+    period_label: str
+    period_start: str
+    period_end: str
+    generated_at: str
+    provider: str
+    model: str
+    narrative: str
+    highlights: list[str] = Field(default_factory=list)
+    flags: dict[str, Any] = Field(default_factory=dict)
+
+
+class HealthcareSummaryListResponse(BaseModel):
+    items: list[HealthcareSummaryItem] = Field(default_factory=list)
+
+
 # --- People Management schemas ---
 
 

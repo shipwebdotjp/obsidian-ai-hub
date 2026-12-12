@@ -620,7 +620,7 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 |------|------|
 | 決定日 | 2026-12-12 |
 | カテゴリ | ヘルスケア・通知・不可逆変更（migration） |
-| 決定内容 | `health_imports` の最新 `succeeded` を起点に、30日以上取り込まれていなければ `reminder` カテゴリで1回だけ通知する。`/healthcare` に同じ数値を表示する。期間要約は暦月・暦四半期・暦年の3種を、毎日「完了済みで未生成の期間」だけ埋める方式にする（未実装）。 |
+| 決定内容 | `health_imports` の最新 `succeeded` を起点に、30日以上取り込まれていなければ `reminder` カテゴリで1回だけ通知する。`/healthcare` に同じ数値を表示する。期間要約は暦月・暦四半期・暦年の3種を、毎日「完了済みで未生成の期間」だけ埋める方式にする。 |
 
 ### 結論に至った経緯
 
@@ -646,13 +646,14 @@ at-most-once の単位は「停滞エピソード（同じ最終成功取込）�
 3. **監視**: `obsidian_ai_hub.healthcare.import_watchdog`（`line/export_watchdog.py` と同型）。`--dry-run` / `--force` / `--stale-days`。ジョブ `healthcare_import_watchdog`（daily 09:00）。
 4. **閾値**: `healthcare.import_stale_days`（既定 30、`HEALTHCARE_IMPORT_STALE_DAYS` でも上書き可）。実績が 39/42 日を含むため、通知が煩ければ 40 に上げる。
 
-### 期間要約の設計（決定済み・未実装）
+### 期間要約（実装済み・スキーマ v2）
 
 - 期間: `month`（`2026-11`）/ `quarter`（`2026-Q4`）/ `year`（`2026`）。生成順は month → quarter → year で、子の要約が欠けていれば生成しない（不完全な上位要約を作らない）。
-- 入力: 生レコードではなく SQL 集計（11指標の `days_with_data / mean / p50 / min / max / 欠損日数`、睡眠は stage 別、ワークアウトは種別）。直近30日で 52,153 行 ≒ 120 万トークン超のため生投入は不可。
+- 入力: 生レコードではなく SQL 集計（11指標の `days_with_data / mean / median / min / max / total / days_missing`、ワークアウトは種別とセッション数）。四半期・年次は子の要約を入力にする。直近30日で 52,153 行 ≒ 120 万トークン超のため生投入は不可。
 - 保存: `healthcare.sqlite3` に `health_summaries`（`UNIQUE(period_type, period_key)`、`input_json` を残す）。memory.sqlite3 の `summaries` は day/week/month 前提が dashboard/search に波及するため拡張しない。
-- 外部送信: 集計 JSON のみを既存の外部 LLM に送る。`Me`（生年月日）・`HKDevice`・ECG 波形・生レコードは送らない。
-- 遡及: 初回は直近12か月＋当年に限定。
+- 外部送信: 集計 JSON のみを既存の外部 LLM に送る。`Me`（生年月日）・`HKDevice`・ECG 波形・生レコードは送らない。出力は narrative と highlights だけで、モデル出力は保存前に JSON として検証する（narrative 空・非 JSON は保存せず1回だけ再試行）。ある期間が失敗しても他の期間は生成し、失敗分は次回リトライする。
+- 遡及: `healthcare.summary_lookback_months`（既定 12）。年次は前年全年の子が必要で、1月の実行なら既定で足りる。取りこぼしても子が保存済みなら後から生成できる。
+- 操作: `--health-summaries`（daily ジョブ `health_summaries` 08:40）、`--from` / `--dry-run` / `--force`。`/healthcare` の「要約」タブと `GET /api/v1/healthcare/summaries` で読む。
 
 ### トレードオフ
 

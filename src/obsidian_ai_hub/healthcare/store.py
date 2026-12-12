@@ -15,7 +15,7 @@ from pathlib import Path
 
 from obsidian_ai_hub.utils import config
 
-HEALTHCARE_SCHEMA_VERSION = 1
+HEALTHCARE_SCHEMA_VERSION = 2
 
 
 def _assert_test_healthcare_is_not_production(db_path: Path) -> None:
@@ -77,14 +77,21 @@ def get_healthcare_db_connection() -> sqlite3.Connection:
 
     if current_version == 0:
         _create_schema_v1(conn)
+        _create_schema_v2(conn)
         conn.execute(f"PRAGMA user_version = {HEALTHCARE_SCHEMA_VERSION};")
         conn.commit()
     elif current_version < HEALTHCARE_SCHEMA_VERSION:
-        # Future migrations go here: if current_version <= 1: run_migration_v2(conn)
-        raise RuntimeError(
-            f"Unsupported healthcare DB version {current_version} "
-            f"(expected {HEALTHCARE_SCHEMA_VERSION}); migration not implemented"
-        )
+        if current_version < 2:
+            _create_schema_v2(conn)
+            current_version = 2
+        if current_version < HEALTHCARE_SCHEMA_VERSION:
+            # Fail loudly instead of silently leaving an old version behind.
+            raise RuntimeError(
+                f"Unsupported healthcare DB version {current_version} "
+                f"(expected {HEALTHCARE_SCHEMA_VERSION}); migration not implemented"
+            )
+        conn.execute(f"PRAGMA user_version = {HEALTHCARE_SCHEMA_VERSION};")
+        conn.commit()
     elif current_version > HEALTHCARE_SCHEMA_VERSION:
         raise RuntimeError(
             f"Healthcare DB version {current_version} is newer than code "
@@ -381,3 +388,141 @@ def read_ecg_samples(ecg_file_path: Path, *, limit: int | None = None) -> list[f
     if not samples:
         raise ValueError(f"No numeric ECG samples found in {ecg_file_path}")
     return samples
+
+
+def _create_schema_v2(conn: sqlite3.Connection) -> None:
+    """Add period summaries (schema v2).
+
+    Summaries live in the healthcare DB so the health domain stays self
+    contained. ``input_json`` keeps the exact aggregate sent to the model, so a
+    stored narrative can be audited or regenerated later.
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS health_summaries (
+            summary_id TEXT PRIMARY KEY,
+            period_type TEXT NOT NULL CHECK (period_type IN ('month', 'quarter', 'year')),
+            period_key TEXT NOT NULL,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            generated_at TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            input_json TEXT NOT NULL,
+            narrative TEXT NOT NULL,
+            highlights_json TEXT NOT NULL DEFAULT '[]',
+            flags_json TEXT NOT NULL DEFAULT '{}',
+            UNIQUE(period_type, period_key)
+        );
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_health_summaries_period "
+        "ON health_summaries(period_type, period_start DESC);"
+    )
+
+
+def upsert_health_summary(
+    record: dict,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Insert or replace one summary keyed by (period_type, period_key)."""
+    owns_connection = conn is None
+    if conn is None:
+        conn = get_healthcare_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO health_summaries (
+                summary_id, period_type, period_key, period_start, period_end,
+                generated_at, provider, model, schema_version, input_json,
+                narrative, highlights_json, flags_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(period_type, period_key) DO UPDATE SET
+                summary_id = excluded.summary_id,
+                period_start = excluded.period_start,
+                period_end = excluded.period_end,
+                generated_at = excluded.generated_at,
+                provider = excluded.provider,
+                model = excluded.model,
+                schema_version = excluded.schema_version,
+                input_json = excluded.input_json,
+                narrative = excluded.narrative,
+                highlights_json = excluded.highlights_json,
+                flags_json = excluded.flags_json
+            """,
+            (
+                record["summary_id"],
+                record["period_type"],
+                record["period_key"],
+                record["period_start"],
+                record["period_end"],
+                record["generated_at"],
+                record["provider"],
+                record["model"],
+                int(record.get("schema_version", 1)),
+                record["input_json"],
+                record["narrative"],
+                record.get("highlights_json", "[]"),
+                record.get("flags_json", "{}"),
+            ),
+        )
+        if owns_connection:
+            # A caller-supplied connection keeps its own transaction open.
+            conn.commit()
+        row = conn.execute(
+            "SELECT * FROM health_summaries WHERE period_type = ? AND period_key = ?",
+            (record["period_type"], record["period_key"]),
+        ).fetchone()
+        return dict(row) if row is not None else {}
+    finally:
+        if owns_connection:
+            conn.close()
+
+
+def get_health_summary(
+    period_type: str,
+    period_key: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict | None:
+    owns_connection = conn is None
+    if conn is None:
+        conn = get_healthcare_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM health_summaries WHERE period_type = ? AND period_key = ?",
+            (period_type, period_key),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        if owns_connection:
+            conn.close()
+
+
+def list_health_summaries(
+    *,
+    limit: int = 24,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict]:
+    """Return summaries newest first (period_start desc, month/quarter/year mixed)."""
+    owns_connection = conn is None
+    if conn is None:
+        conn = get_healthcare_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT summary_id, period_type, period_key, period_start, period_end,
+                   generated_at, provider, model, schema_version,
+                   narrative, highlights_json, flags_json
+            FROM health_summaries
+            ORDER BY period_start DESC,
+                     CASE period_type WHEN 'year' THEN 0 WHEN 'quarter' THEN 1 ELSE 2 END
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        if owns_connection:
+            conn.close()

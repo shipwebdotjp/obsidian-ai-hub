@@ -558,6 +558,25 @@ export interface HealthcareImportResponse {
   stats: HealthcareImportStats;
 }
 
+export interface HealthcareSummaryItem {
+  summary_id: string;
+  period_type: "month" | "quarter" | "year";
+  period_key: string;
+  period_label: string;
+  period_start: string;
+  period_end: string;
+  generated_at: string;
+  provider: string;
+  model: string;
+  narrative: string;
+  highlights: string[];
+  flags: Record<string, unknown>;
+}
+
+export interface HealthcareSummaryListResponse {
+  items: HealthcareSummaryItem[];
+}
+
 export interface HealthcareImportStatusResponse {
   last_import_id: string | null;
   last_finished_at: string | null;
