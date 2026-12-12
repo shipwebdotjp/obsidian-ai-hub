@@ -6,6 +6,7 @@ import {
   markAllNotificationsAsRead,
   markNotificationAsRead,
 } from "../../api/client";
+import type { NotificationCategory } from "../../api/types";
 
 interface NotificationsPageProps {
   onUnreadCountChanged?: () => void | Promise<void>;
@@ -41,7 +42,7 @@ export function NotificationsPage({ onUnreadCountChanged }: NotificationsPagePro
 
   const [statusFilter, setStatusFilter] = useState<"all" | "unread">("all");
   const [categoryFilter, setCategoryFilter] = useState<
-    "all" | "action_required" | "failure"
+    "all" | NotificationCategory
   >("all");
 
   const [selectedItem, setSelectedItem] = useState<NotificationInboxItem | null>(null);
@@ -141,13 +142,29 @@ export function NotificationsPage({ onUnreadCountChanged }: NotificationsPagePro
   const renderCategoryBadge = (category: string) => {
     if (category === "action_required") {
       return (
-        <span className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
+        <span
+          data-testid="notification-category-badge"
+          className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800"
+        >
           要対応
         </span>
       );
     }
+    if (category === "reminder") {
+      return (
+        <span
+          data-testid="notification-category-badge"
+          className="inline-flex items-center rounded bg-blue-100 px-2 py-0.5 text-xs font-semibold text-blue-800"
+        >
+          リマインダー
+        </span>
+      );
+    }
     return (
-      <span className="inline-flex items-center rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
+      <span
+          data-testid="notification-category-badge"
+          className="inline-flex items-center rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800"
+        >
         失敗
       </span>
     );
@@ -257,6 +274,20 @@ export function NotificationsPage({ onUnreadCountChanged }: NotificationsPagePro
               }`}
             >
               要対応
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCategoryFilter("reminder");
+                setPage(1);
+              }}
+              className={`border-y border-r border-slate-300 px-3 py-1.5 text-xs font-medium ${
+                categoryFilter === "reminder"
+                  ? "bg-slate-900 text-white border-slate-900"
+                  : "bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              リマインダー
             </button>
             <button
               type="button"

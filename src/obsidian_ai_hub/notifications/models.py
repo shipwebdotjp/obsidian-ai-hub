@@ -4,7 +4,15 @@ from dataclasses import dataclass
 from typing import Literal
 
 
-NotificationCategory = Literal["action_required", "failure"]
+NotificationCategory = Literal["action_required", "failure", "reminder"]
+
+# Single source of truth for runtime checks. The DB CHECK constraint mirrors
+# this ordering; update the migration when adding a category.
+NOTIFICATION_CATEGORIES: tuple[NotificationCategory, ...] = (
+    "action_required",
+    "failure",
+    "reminder",
+)
 
 
 @dataclass(frozen=True)

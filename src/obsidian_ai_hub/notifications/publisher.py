@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from obsidian_ai_hub.notifications.adapters.line import send_line_push_result
 from obsidian_ai_hub.notifications.adapters.ntfy import send_ntfy_result
 from obsidian_ai_hub.notifications.adapters.web_push import send_web_push_result
-from obsidian_ai_hub.notifications.models import NotificationEvent
+from obsidian_ai_hub.notifications.models import (
+    NOTIFICATION_CATEGORIES,
+    NotificationEvent,
+)
 from obsidian_ai_hub.notifications.store import (
     create_inbox_notification,
     get_notification_settings,
@@ -49,7 +52,7 @@ def publish_notification_result(event: NotificationEvent) -> NotificationPublish
     intentionally skipped.  Must be called after the caller's transaction
     commits and never raises to that caller.
     """
-    if event.category not in ("action_required", "failure"):
+    if event.category not in NOTIFICATION_CATEGORIES:
         return NotificationPublishResult(inbox_created=False, delivered=False)
 
     notification_id: str | None = None

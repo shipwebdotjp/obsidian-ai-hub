@@ -294,3 +294,62 @@ def test_healthcare_import_rejects_concurrent_run(healthcare_client, tmp_path):
     finally:
         hc_import._import_lock.release()
     assert res.status_code == 409
+
+
+def test_healthcare_import_status_requires_auth(test_healthcare_db_path, api_token):
+    app = create_app(token=api_token)
+    client = TestClient(app)
+    res = client.get("/api/v1/healthcare/import-status")
+    assert res.status_code == 401
+
+
+def test_healthcare_import_status_reports_recent_import(healthcare_client):
+    res = healthcare_client.get("/api/v1/healthcare/import-status")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["last_import_id"]
+    assert data["days_since"] == 0
+    assert data["is_stale"] is False
+    assert data["record_count"] > 0
+    assert data["stale_after_days"] == 30
+    assert data["latest_record_date"] is not None
+
+
+def test_healthcare_import_status_marks_stale(healthcare_client, monkeypatch):
+    from obsidian_ai_hub.utils import config
+
+    monkeypatch.setattr(config, "HEALTHCARE_IMPORT_STALE_DAYS", 0)
+    res = healthcare_client.get("/api/v1/healthcare/import-status")
+    assert res.status_code == 200
+    assert res.json()["is_stale"] is True
+
+
+def test_healthcare_import_status_without_import_uses_grace(
+    healthcare_client, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from obsidian_ai_hub.healthcare import import_watchdog
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.web.services.healthcare.hc_store.get_last_successful_import",
+        lambda **_: None,
+    )
+    monkeypatch.setattr(import_watchdog, "load_state", lambda *a, **k: {})
+
+    data = healthcare_client.get("/api/v1/healthcare/import-status").json()
+    assert data["last_import_id"] is None
+    assert data["is_stale"] is False
+
+    # The watchdog's grace window applies to the card as well.
+    monkeypatch.setattr(
+        import_watchdog,
+        "load_state",
+        lambda *a, **k: {
+            "first_seen_at": (
+                datetime.now(timezone.utc) - timedelta(days=31)
+            ).isoformat()
+        },
+    )
+    data = healthcare_client.get("/api/v1/healthcare/import-status").json()
+    assert data["is_stale"] is True

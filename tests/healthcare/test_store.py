@@ -8,6 +8,7 @@ from obsidian_ai_hub.healthcare.store import (
     create_import_row,
     finish_import_row,
     get_healthcare_db_connection,
+    get_last_successful_import,
     read_ecg_samples,
 )
 from obsidian_ai_hub.utils import config
@@ -192,3 +193,47 @@ def test_read_ecg_samples(tmp_path: Path):
     mod.write_ecg_csv(dest, samples=[9.9, 8.8])
     assert read_ecg_samples(dest) == [9.9, 8.8]
     assert read_ecg_samples(dest, limit=1) == [9.9]
+
+
+def test_get_last_successful_import_ignores_failed_imports(test_healthcare_db_path: Path):
+    conn = get_healthcare_db_connection()
+    try:
+        create_import_row(
+            conn,
+            import_id="himp_success",
+            export_dir="/tmp/export",
+            started_at="2026-01-01T00:00:00",
+        )
+        finish_import_row(
+            conn,
+            import_id="himp_success",
+            finished_at="2026-01-01T00:10:00",
+            status="succeeded",
+        )
+        create_import_row(
+            conn,
+            import_id="himp_failed",
+            export_dir="/tmp/export",
+            started_at="2026-02-01T00:00:00",
+        )
+        finish_import_row(
+            conn,
+            import_id="himp_failed",
+            finished_at="2026-02-01T00:10:00",
+            status="failed",
+        )
+        conn.commit()
+
+        last = get_last_successful_import()
+        assert last is not None
+        assert last["import_id"] == "himp_success"
+        assert last["finished_at"] == "2026-01-01T00:10:00"
+    finally:
+        conn.close()
+
+    # The open connection is also accepted, so callers can reuse a transaction.
+    conn = get_healthcare_db_connection()
+    try:
+        assert get_last_successful_import(conn=conn)["import_id"] == "himp_success"
+    finally:
+        conn.close()

@@ -7,10 +7,13 @@ start_date/end_date/value_text.
 from __future__ import annotations
 
 import calendar
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
+from obsidian_ai_hub.healthcare import import_watchdog as watchdog
 from obsidian_ai_hub.healthcare import queries as hc_queries
+from obsidian_ai_hub.healthcare import store as hc_store
 from obsidian_ai_hub.healthcare.store import get_healthcare_db_connection
+from obsidian_ai_hub.utils import config
 
 # Curated metrics: Phase 1 Quantity + Phase 2 Category (sleep/stand).
 # Category metrics are derived from start_date/end_date/value_text durations
@@ -480,3 +483,60 @@ def get_healthcare_correlation(
         }
     finally:
         conn.close()
+
+
+def get_import_status() -> dict:
+    """Return import freshness shared by the healthcare screen and the watchdog.
+
+    ``is_stale`` is derived from the watchdog's own ``evaluate`` so the card
+    cannot disagree with the reminder (including the no-import grace window).
+    """
+    stale_after_days = config.HEALTHCARE_IMPORT_STALE_DAYS
+    last = hc_store.get_last_successful_import()
+    finished = hc_store.parse_healthcare_timestamp(last["finished_at"]) if last else None
+    stale = (
+        watchdog.evaluate(
+            datetime.now(timezone.utc),
+            last,
+            watchdog.load_state(),
+            stale_after_days=stale_after_days,
+        )
+        is not None
+    )
+
+    conn = get_healthcare_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) AS total, MAX(start_date) AS latest FROM health_records"
+        ).fetchone()
+        record_count = int(row["total"] or 0)
+        latest_raw = str(row["latest"] or "")
+    finally:
+        conn.close()
+
+    latest_record_date = latest_raw[:10] or None
+    if finished is None:
+        return {
+            "last_import_id": None,
+            "last_finished_at": None,
+            "last_export_date": None,
+            "days_since": None,
+            "latest_record_date": latest_record_date,
+            "record_count": record_count,
+            "stale_after_days": stale_after_days,
+            "is_stale": stale,
+        }
+
+    days_since = max(
+        0, (datetime.now(timezone.utc) - finished.astimezone(timezone.utc)).days
+    )
+    return {
+        "last_import_id": last["import_id"],
+        "last_finished_at": finished.isoformat(),
+        "last_export_date": last.get("export_date"),
+        "days_since": days_since,
+        "latest_record_date": latest_record_date,
+        "record_count": record_count,
+        "stale_after_days": stale_after_days,
+        "is_stale": stale,
+    }

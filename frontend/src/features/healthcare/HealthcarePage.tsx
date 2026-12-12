@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getApiErrorMessage } from "../../utils/error";
-import { getHealthcareCorrelation, getHealthcareOverview } from "../../api/client";
-import type { HealthcareCorrelationResponse, HealthcareOverviewResponse } from "../../api/types";
+import { formatDateTime } from "../../utils/date";
+import {
+  getHealthcareCorrelation,
+  getHealthcareImportStatus,
+  getHealthcareOverview,
+} from "../../api/client";
+import type {
+  HealthcareCorrelationResponse,
+  HealthcareImportStatusResponse,
+  HealthcareOverviewResponse,
+} from "../../api/types";
 import HealthcareImportDialog from "./HealthcareImportDialog";
 import { HealthcareScatterChart } from "./HealthcareScatterChart";
 import { MetricCard } from "./MetricCard";
@@ -38,8 +47,11 @@ export default function HealthcarePage() {
   const [corrLoading, setCorrLoading] = useState(false);
   const [corrError, setCorrError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [importStatus, setImportStatus] = useState<HealthcareImportStatusResponse | null>(null);
+  const [importStatusError, setImportStatusError] = useState<string | null>(null);
 
   const requestRef = useRef(0);
+  const statusRequestRef = useRef(0);
   const corrRequestRef = useRef(0);
 
   const load = useCallback((start: string, end: string) => {
@@ -78,8 +90,26 @@ export default function HealthcarePage() {
       });
   }, []);
 
+  const loadImportStatus = useCallback(() => {
+    const reqId = ++statusRequestRef.current;
+    setImportStatusError(null);
+    getHealthcareImportStatus()
+      .then((res) => {
+        if (reqId !== statusRequestRef.current) return;
+        setImportStatus(res);
+      })
+      .catch((e) => {
+        if (reqId !== statusRequestRef.current) return;
+        // 取得失敗で前回値を消すと「停滞していない」と誤解されるため保持する。
+        setImportStatusError(
+          getApiErrorMessage(e, "取り込み状況の取得に失敗しました"),
+        );
+      });
+  }, []);
+
   useEffect(() => {
     load(startDate, endDate);
+    loadImportStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -147,6 +177,54 @@ export default function HealthcarePage() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        {importStatus && (
+          <div
+            data-testid="healthcare-import-status"
+            className={`rounded-xl border p-4 shadow-sm ${
+              importStatus.is_stale
+                ? "border-amber-300 bg-amber-50"
+                : "border-slate-200 bg-white"
+            }`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-800">取り込み状況</h2>
+                <p className="mt-1 text-xs text-slate-600">
+                  最終取込:{" "}
+                  {importStatus.last_finished_at
+                    ? formatDateTime(importStatus.last_finished_at)
+                    : "まだありません"}
+                  {importStatus.days_since !== null && (
+                    <span className="ml-1 text-slate-500">
+                      （{importStatus.days_since}日前）
+                    </span>
+                  )}
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  データ最新日: {importStatus.latest_record_date ?? "—"}
+                  <span className="ml-3 text-slate-500">
+                    記録 {importStatus.record_count.toLocaleString()} 件
+                  </span>
+                </p>
+              </div>
+              {importStatus.is_stale ? (
+                <p className="text-xs font-semibold text-amber-800">
+                  {importStatus.stale_after_days}日以上取り込んでいません。iPhone の
+                  ヘルスケアから書き出して取り込んでください。
+                </p>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  {importStatus.stale_after_days}日を超えるとリマインダーを送ります。
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {importStatusError && (
+          <p className="text-xs text-rose-600">{importStatusError}</p>
+        )}
+
         {/* Filter bar */}
         <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
@@ -344,6 +422,7 @@ export default function HealthcarePage() {
         onClose={() => setImportOpen(false)}
         onImported={() => {
           load(startDate, endDate);
+          loadImportStatus();
           if (activeTab === "correlation") {
             loadCorrelation(startDate, endDate, corrMetricX, corrMetricY);
           }

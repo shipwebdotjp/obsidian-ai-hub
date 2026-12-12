@@ -8,7 +8,10 @@ from pydantic import BaseModel, Field
 
 from obsidian_ai_hub.notifications import store
 from obsidian_ai_hub.notifications.adapters.ntfy import is_valid_ntfy_topic, send_ntfy_result
-from obsidian_ai_hub.notifications.models import NotificationEvent
+from obsidian_ai_hub.notifications.models import (
+    NOTIFICATION_CATEGORIES,
+    NotificationEvent,
+)
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
 
@@ -29,6 +32,9 @@ class NotificationSettingsResponse(BaseModel):
     line_failure: bool
     ntfy_action_required: bool
     ntfy_failure: bool
+    web_push_reminder: bool
+    line_reminder: bool
+    ntfy_reminder: bool
     ntfy_configured: bool
     updated_at: str
 
@@ -43,6 +49,9 @@ class NotificationSettingsUpdateRequest(BaseModel):
     line_failure: Optional[bool] = None
     ntfy_action_required: Optional[bool] = None
     ntfy_failure: Optional[bool] = None
+    web_push_reminder: Optional[bool] = None
+    line_reminder: Optional[bool] = None
+    ntfy_reminder: Optional[bool] = None
 
 
 class VapidPublicKeyResponse(BaseModel):
@@ -129,6 +138,9 @@ def update_notification_settings(req: NotificationSettingsUpdateRequest):
         line_failure=req.line_failure,
         ntfy_action_required=req.ntfy_action_required,
         ntfy_failure=req.ntfy_failure,
+        web_push_reminder=req.web_push_reminder,
+        line_reminder=req.line_reminder,
+        ntfy_reminder=req.ntfy_reminder,
     )
     return {**updated, "ntfy_configured": _ntfy_configured()}
 
@@ -186,7 +198,9 @@ def unregister_subscription(
 @router.get("", response_model=NotificationInboxListResponse)
 def list_inbox_notifications(
     status: str = Query("all", pattern="^(unread|read|all)$"),
-    category: str = Query("all", pattern="^(action_required|failure|all)$"),
+    category: str = Query(
+        "all", pattern=rf"^({'|'.join(NOTIFICATION_CATEGORIES)}|all)$"
+    ),
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
 ):

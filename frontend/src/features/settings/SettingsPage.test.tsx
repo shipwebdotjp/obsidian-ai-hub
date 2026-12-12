@@ -61,6 +61,9 @@ const baseNotificationSettings = {
   line_failure: false,
   ntfy_action_required: false,
   ntfy_failure: false,
+  web_push_reminder: false,
+  line_reminder: false,
+  ntfy_reminder: false,
   ntfy_configured: true,
   updated_at: "2026-12-05T00:00:00Z",
 };

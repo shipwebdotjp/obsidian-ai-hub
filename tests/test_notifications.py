@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import sqlite3
+
+import pytest
+
 from obsidian_ai_hub.database import get_db_connection, run_migration_v94
 from obsidian_ai_hub.notifications.adapters.ntfy import send_ntfy_result
 from obsidian_ai_hub.notifications.models import NotificationEvent, sanitize_notification_body
@@ -829,3 +833,99 @@ def test_notification_api_requires_bearer_token(tmp_path, monkeypatch):
         headers={"Authorization": "Bearer secret-token"},
     )
     assert res.status_code == 200
+
+
+def test_migration_v96_reminder_category(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA user_version;")
+        assert cursor.fetchone()[0] >= 96
+
+        cursor.execute(
+            "SELECT web_push_reminder, line_reminder, ntfy_reminder "
+            "FROM notification_settings WHERE id = 1;"
+        )
+        settings = cursor.fetchone()
+        assert settings["web_push_reminder"] == 0
+        assert settings["line_reminder"] == 0
+        assert settings["ntfy_reminder"] == 0
+
+        # The rebuilt inbox accepts the new category and keeps rejecting others.
+        conn.execute(
+            """
+            INSERT INTO notification_inbox (
+                notification_id, event_type, target_id, category, title, body,
+                relative_link, created_at, read_at, web_push_status, web_push_status_at,
+                web_push_target_count, web_push_success_count, web_push_failure_count,
+                line_status, line_status_at, ntfy_status, ntfy_status_at
+            ) VALUES ('ntf_reminder', 'healthcare_import', 'himp_1', 'reminder', 't', '',
+                      '/healthcare', '2026-12-01T00:00:00+00:00', NULL, 'skipped',
+                      '2026-12-01T00:00:00+00:00', 0, 0, 0, 'skipped',
+                      '2026-12-01T00:00:00+00:00', 'pending', NULL);
+            """
+        )
+        conn.commit()
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                """
+                INSERT INTO notification_inbox (
+                    notification_id, event_type, target_id, category, title, body,
+                    relative_link, created_at, web_push_status, web_push_status_at,
+                    line_status, line_status_at
+                ) VALUES ('ntf_bogus', 'x', 'x', 'bogus', 't', '', '/x',
+                          '2026-12-01T00:00:00+00:00', 'skipped', NULL, 'skipped', NULL);
+                """
+            )
+    finally:
+        conn.close()
+
+
+def test_publisher_reminder_category_is_persisted(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    event = NotificationEvent(
+        event_type="healthcare_import",
+        target_id="himp_1",
+        relative_link="/healthcare",
+        category="reminder",
+        title="【ヘルスケア】30日以上取り込んでいません",
+        body="最終取込 11/01 / 41日経過",
+    )
+
+    result = publish_notification_result(event)
+    assert result.inbox_created is True
+    # No channel is enabled by default, so nothing is delivered externally.
+    assert result.delivered is False
+
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT category, line_status FROM notification_inbox").fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 1
+    assert rows[0]["category"] == "reminder"
+    assert rows[0]["line_status"] == "skipped"
+
+
+def test_reminder_setting_round_trip(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_memory.sqlite3"
+    monkeypatch.setenv("MEMORY_SQLITE_PATH", str(test_db))
+
+    updated = update_notification_settings(
+        web_push_enabled=True,
+        web_push_reminder=True,
+        ntfy_reminder=True,
+    )
+    assert updated["web_push_reminder"] is True
+    assert updated["ntfy_reminder"] is True
+    assert updated["line_reminder"] is False
+
+    stored = get_notification_settings()
+    assert stored["web_push_reminder"] is True
+    assert stored["web_push_action_required"] is False

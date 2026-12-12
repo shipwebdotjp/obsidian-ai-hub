@@ -17,12 +17,13 @@ Obsidian AI Hub は要対応イベントと処理失敗イベントを通知し�
 
 どの通知からも該当する画面（HITL、タスク、ワークフロー等）を開けます。通知の URL に Bearer トークンや秘密情報は含まれません。
 
-対象カテゴリは次の 2 つです。
+対象カテゴリは次の 3 つです。
 
 - 要対応（`action_required`）: HITL 確認、Task の承認・再承認待ち、Workflow の承認・attention 待ち、Agent / Coding の質問（`waiting_user`）、Planner 提案、リサーチ提案、定期記録のリマインダー。
 - 失敗（`failure`）: failed、interrupted、incomplete（Task / Workflow）、Coding の `timed_out`。
+- リマインダー（`reminder`）: 成功が止まっている定期処理の促し。例として、ヘルスケアの取り込みが `healthcare.import_stale_days`（既定 30 日）以上行われていないとき。
 
-開始・成功・キャンセルのイベントは通知されません。
+開始・成功・キャンセルのイベントは通知されません。チャネルごとに、配信するカテゴリを設定画面で選べます。
 
 ## 環境設定（`.env`）
 

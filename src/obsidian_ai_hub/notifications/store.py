@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from obsidian_ai_hub.database import get_db_connection
-from obsidian_ai_hub.notifications.models import NotificationEvent
+from obsidian_ai_hub.notifications.models import NOTIFICATION_CATEGORIES, NotificationEvent
 
 
 _CHANNEL_STATUSES = {
@@ -59,6 +59,9 @@ def get_notification_settings() -> Dict[str, Any]:
             "line_failure": bool(row["line_failure"]),
             "ntfy_action_required": bool(row["ntfy_action_required"]),
             "ntfy_failure": bool(row["ntfy_failure"]),
+            "web_push_reminder": bool(row["web_push_reminder"]),
+            "line_reminder": bool(row["line_reminder"]),
+            "ntfy_reminder": bool(row["ntfy_reminder"]),
             "updated_at": row["updated_at"],
         }
     finally:
@@ -76,6 +79,9 @@ def update_notification_settings(
     line_failure: Optional[bool] = None,
     ntfy_action_required: Optional[bool] = None,
     ntfy_failure: Optional[bool] = None,
+    web_push_reminder: Optional[bool] = None,
+    line_reminder: Optional[bool] = None,
+    ntfy_reminder: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Update notification settings in DB and return the updated settings."""
     conn = get_db_connection()
@@ -108,6 +114,9 @@ def update_notification_settings(
             new_line_f = line_failure if line_failure is not None else bool(row["line_failure"])
             new_ntfy_ar = ntfy_action_required if ntfy_action_required is not None else bool(row["ntfy_action_required"])
             new_ntfy_f = ntfy_failure if ntfy_failure is not None else bool(row["ntfy_failure"])
+            new_wp_r = web_push_reminder if web_push_reminder is not None else bool(row["web_push_reminder"])
+            new_line_r = line_reminder if line_reminder is not None else bool(row["line_reminder"])
+            new_ntfy_r = ntfy_reminder if ntfy_reminder is not None else bool(row["ntfy_reminder"])
 
             cursor.execute(
                 """
@@ -121,6 +130,9 @@ def update_notification_settings(
                     line_failure = ?,
                     ntfy_action_required = ?,
                     ntfy_failure = ?,
+                    web_push_reminder = ?,
+                    line_reminder = ?,
+                    ntfy_reminder = ?,
                     updated_at = ?
                 WHERE id = 1;
                 """,
@@ -134,6 +146,9 @@ def update_notification_settings(
                     int(new_line_f),
                     int(new_ntfy_ar),
                     int(new_ntfy_f),
+                    int(new_wp_r),
+                    int(new_line_r),
+                    int(new_ntfy_r),
                     now,
                 ),
             )
@@ -147,6 +162,9 @@ def update_notification_settings(
                 "line_failure": new_line_f,
                 "ntfy_action_required": new_ntfy_ar,
                 "ntfy_failure": new_ntfy_f,
+                "web_push_reminder": new_wp_r,
+                "line_reminder": new_line_r,
+                "ntfy_reminder": new_ntfy_r,
                 "updated_at": now,
             }
     finally:
@@ -395,7 +413,7 @@ def list_inbox_notifications(
         elif status == "read":
             where_clauses.append("read_at IS NOT NULL")
 
-        if category in ("action_required", "failure"):
+        if category in NOTIFICATION_CATEGORIES:
             where_clauses.append("category = ?")
             params.append(category)
 

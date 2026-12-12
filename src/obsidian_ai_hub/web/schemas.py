@@ -859,6 +859,17 @@ class HealthcareImportResponse(BaseModel):
     stats: HealthcareImportStats
 
 
+class HealthcareImportStatusResponse(BaseModel):
+    last_import_id: Optional[str] = None
+    last_finished_at: Optional[str] = None
+    last_export_date: Optional[str] = None
+    days_since: Optional[int] = None
+    latest_record_date: Optional[str] = None
+    record_count: int = 0
+    stale_after_days: int
+    is_stale: bool
+
+
 # --- People Management schemas ---
 
 

@@ -391,3 +391,66 @@ describe("NotificationsPage", () => {
     expect(screen.getAllByText("詳細な説明メッセージ").length).toBeGreaterThan(0);
   });
 });
+
+describe("NotificationsPage reminder category", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("requests the reminder category when the filter is selected", async () => {
+    mockListNotifications.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      limit: 20,
+    });
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mockListNotifications).toHaveBeenCalled());
+    mockListNotifications.mockClear();
+
+    await userEvent.click(screen.getByRole("button", { name: "リマインダー" }));
+
+    await waitFor(() => {
+      expect(mockListNotifications).toHaveBeenLastCalledWith(
+        expect.objectContaining({ category: "reminder", page: 1, status: "all" }),
+        expect.anything(),
+      );
+    });
+  });
+
+  it("renders the reminder badge for reminder items", async () => {
+    mockListNotifications.mockResolvedValue({
+      items: [
+        makeNotification({
+          notification_id: "ntf_reminder",
+          title: "【ヘルスケア】30日以上取り込んでいません",
+          category: "reminder",
+        }),
+      ],
+      total: 1,
+      page: 1,
+      limit: 20,
+    });
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("【ヘルスケア】30日以上取り込んでいません"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getAllByTestId("notification-category-badge")[0],
+    ).toHaveTextContent("リマインダー");
+  });
+});

@@ -60,6 +60,8 @@ uv run -m obsidian_ai_hub --import-apple-health --healthcare-dry-run
 
 ## 画面で見る
 
+画面上部の **取り込み状況** に、最後に取り込みが成功した日時（と経過日数）、DB に入っているデータの最新日、記録件数を表示します。しきい値（既定 30 日）を超えるとカードが警告表示に変わり、同じ条件で通知（リマインダー）が届きます。
+
 - **集計期間:** **7日間** / **30日間** / **90日間** / **今年** / **期間指定**（開始日・終了日）。期間指定は10年（3660日）までです。
 - **推移** タブではメトリクスカードと推移を表示します。粒度バッジは日別 / 週別 / 月別です。
 - **相関** タブでは **X軸メトリック** と **Y軸メトリック** を選ぶと相関散布図（Pearson + 回帰）を表示します。常に日次で、両方の値がそろった日だけをプロットします。
@@ -73,9 +75,12 @@ healthcare:
   sqlite_path: /Users/you/.config/obsidian-ai-hub/healthcare.sqlite3
   export_dir: /Users/you/.config/obsidian-ai-hub/healthcare/apple_health_export
   import_staging_dir: /Users/you/.config/obsidian-ai-hub/healthcare/staging
+  import_stale_days: 30
 ```
 
 環境変数 `HEALTHCARE_SQLITE_PATH` / `HEALTHCARE_EXPORT_DIR` / `HEALTHCARE_IMPORT_STAGING_DIR` でも上書きできます。`import_staging_dir` は zip の展開に使う一時領域です。
+
+`import_stale_days`（環境変数 `HEALTHCARE_IMPORT_STALE_DAYS`）は、取り込み停滞のリマインダーを送るまでの日数です。既定は 30 日で、最後に**成功した**取り込みからの経過日数で判定します（export ファイルの更新日時ではありません）。同じ停滞について通知は 1 回だけで、成功すると解除されます。`uv run -m obsidian_ai_hub.healthcare.import_watchdog --dry-run` で判定だけ確認できます。
 
 ヘルスケアのデータはメインのメモリ DB と別のファイルに保存されるため、バックアップには `healthcare.sqlite3` も含めます。
 

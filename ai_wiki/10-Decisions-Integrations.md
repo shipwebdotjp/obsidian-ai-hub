@@ -614,6 +614,53 @@ Appleへの書き込みは外部副作用で取り消しが難しく、既存の
 - `python-multipart` を明示依存に追加（FastAPI の File/Form に必要）。
 - 並行取込はプロセス内ロックで直列化。単一サーバープロセス前提で、複数プロセス運用時は DB 側の `running` 検査が必要。
 
+## ヘルスケア: 取込停滞のリマインダーと期間要約（スキーマ v96）
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-12-12 |
+| カテゴリ | ヘルスケア・通知・不可逆変更（migration） |
+| 決定内容 | `health_imports` の最新 `succeeded` を起点に、30日以上取り込まれていなければ `reminder` カテゴリで1回だけ通知する。`/healthcare` に同じ数値を表示する。期間要約は暦月・暦四半期・暦年の3種を、毎日「完了済みで未生成の期間」だけ埋める方式にする（未実装）。 |
+
+### 結論に至った経緯
+
+- 取込は手動のみ（CLI と `/healthcare` の zip 取込）で、実績は 26/39/42 日間隔。30日を超えると気づかないまま数か月空く。
+- 鮮度の正本は `health_imports.finished_at`（`status='succeeded'`）だけ。`export.xml` の mtime は 2026-08-24 のまま、`export_date` は XML 内の日付で、古いアーカイブを今日取り込むと「最新」に見えてしまう。実際に最終成功取込は 2026-12-09 18:50 で mtime と一致しない。
+- 停滞通知は失敗ではないため `failure` に混ぜない。`reminder` を追加し、チャネル×カテゴリのトグルを既存 `notification_settings` に揃える。
+- 期間要約で「毎日生成」は無駄なので、daily ジョブは完了済み期間の未生成分だけを処理する（通常日は LLM 呼び出しゼロ、取りこぼしは翌日に自己修復）。区切りは暦（月次=翌月1日、四半期=翌四半期初日、年次=1/1）。
+
+### 操作シナリオ契約（停滞リマインダー）
+
+| 段階 | 入力と正本 | 識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
+|------|-----------|--------|--------|--------------|--------------|-----------|
+| 判定 | `health_imports` の最新 `succeeded` | `import_id` / `finished_at` | state JSON（`jobs/healthcare_import_watchdog_state.json`） | 次回判定・抑止 | 成功取込が無い・解釈できないときは `first_seen_at` から猶予し通知しない。DB 自体が読めないときはジョブを失敗させ次サイクルで再試行する（誤検知を出さない） | なし |
+| 通知 | 正規化済みイベント（`category=reminder`） | `notification_id` | `notification_inbox` | 通知一覧・詳細 | inbox 作成に失敗したら抑止マーカーを残さず翌日再試行 | LINE / Web Push / ntfy へ最大1回 |
+| 抑止 | `last_stale_for`（= 停滞中の `import_id`） | `import_id` | state JSON | 次回判定 | 新しい成功取込で解除 | なし |
+
+at-most-once の単位は「停滞エピソード（同じ最終成功取込）」で、外部チャネルが失敗しても inbox 行が作られていれば再送しない（重複より取りこぼしを許容）。新規インストール直後に鳴らさないよう、成功取込が無い場合は初回実行時刻から猶予する。
+
+### 実装（この決定で入れたもの）
+
+1. **可視化**: `GET /api/v1/healthcare/import-status`（最終成功取込・経過日数・データ最新日・記録数・`stale_after_days`・`is_stale`）と `/healthcare` の「取り込み状況」カード。通知と同じ計算を画面でも見られるようにしてから通知を信頼する。
+2. **カテゴリ**: `notification_inbox.category` の CHECK に `reminder` を追加（v96 でテーブル再作成、既存行の category は不変）＋ `notification_settings` に `web_push_reminder` / `line_reminder` / `ntfy_reminder`。`NotificationCategory` と `NOTIFICATION_CATEGORIES` を単一正本にし、publisher のゲートと一覧フィルタが同じ定義を読む。
+3. **監視**: `obsidian_ai_hub.healthcare.import_watchdog`（`line/export_watchdog.py` と同型）。`--dry-run` / `--force` / `--stale-days`。ジョブ `healthcare_import_watchdog`（daily 09:00）。
+4. **閾値**: `healthcare.import_stale_days`（既定 30、`HEALTHCARE_IMPORT_STALE_DAYS` でも上書き可）。実績が 39/42 日を含むため、通知が煩ければ 40 に上げる。
+
+### 期間要約の設計（決定済み・未実装）
+
+- 期間: `month`（`2026-11`）/ `quarter`（`2026-Q4`）/ `year`（`2026`）。生成順は month → quarter → year で、子の要約が欠けていれば生成しない（不完全な上位要約を作らない）。
+- 入力: 生レコードではなく SQL 集計（11指標の `days_with_data / mean / p50 / min / max / 欠損日数`、睡眠は stage 別、ワークアウトは種別）。直近30日で 52,153 行 ≒ 120 万トークン超のため生投入は不可。
+- 保存: `healthcare.sqlite3` に `health_summaries`（`UNIQUE(period_type, period_key)`、`input_json` を残す）。memory.sqlite3 の `summaries` は day/week/month 前提が dashboard/search に波及するため拡張しない。
+- 外部送信: 集計 JSON のみを既存の外部 LLM に送る。`Me`（生年月日）・`HKDevice`・ECG 波形・生レコードは送らない。
+- 遡及: 初回は直近12か月＋当年に限定。
+
+### トレードオフ
+
+- `notification_inbox` の再作成は後方互換がない（ロールバックには旧 CHECK の再作成が必要）。実施前にバックアップを取る。
+- `reminder` を増やすとチャネル×カテゴリの設定が3列増える。将来カテゴリを増やすたびに同じ migration が必要になるため、次に増やすときは設定を縦持ち（category 行）へ正規化する判断をする。
+- 通知本文は `sanitize_notification_body` の80文字制限に収める（日付と経過日数だけを載せ、判断材料は `/healthcare` に置く）。
+- 期間要約の `health_summaries` は memory.sqlite3 側の検索・ダッシュボードに出ない。横断検索が必要になった時点で専用の検索入口を足す。
+
 ## AIエージェントの高度なパラメーターとプロンプトテンプレート（スキーマ v23）
 
 | 項目 | 内容 |

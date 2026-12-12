@@ -846,6 +846,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 94:
         run_migration_v95(conn)
 
+    if current_version <= 95:
+        run_migration_v96(conn)
+
     return conn
 
 
@@ -4451,4 +4454,82 @@ def run_migration_v12(conn: sqlite3.Connection) -> None:
     """Add note column to summary_projects for per-project activity notes."""
     conn.execute("ALTER TABLE summary_projects ADD COLUMN note TEXT;")
     conn.execute("PRAGMA user_version = 12;")
+    conn.commit()
+
+
+def run_migration_v96(conn: sqlite3.Connection) -> None:
+    """Run migration for version 96 (reminder notification category).
+
+    A staleness notice ("no import for N days") is informational rather than a
+    failure and must not be mixed with real failures, so it gets its own
+    category. The category CHECK constraint is inline, so SQLite requires a
+    table rebuild; existing rows keep their original category unchanged.
+    """
+    conn.execute("ALTER TABLE notification_inbox RENAME TO notification_inbox_v95;")
+    conn.execute("""
+        CREATE TABLE notification_inbox (
+            notification_id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            category TEXT NOT NULL CHECK (category IN ('action_required', 'failure', 'reminder')),
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            relative_link TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            read_at TEXT,
+            web_push_status TEXT NOT NULL CHECK (web_push_status IN ('pending', 'in_progress', 'skipped', 'accepted', 'partial_accepted', 'failed', 'unknown')),
+            web_push_status_at TEXT,
+            web_push_failure_reason TEXT,
+            web_push_target_count INTEGER NOT NULL DEFAULT 0,
+            web_push_success_count INTEGER NOT NULL DEFAULT 0,
+            web_push_failure_count INTEGER NOT NULL DEFAULT 0,
+            line_status TEXT NOT NULL CHECK (line_status IN ('pending', 'in_progress', 'skipped', 'accepted', 'failed', 'unknown')),
+            line_status_at TEXT,
+            line_failure_reason TEXT,
+            ntfy_status TEXT NOT NULL DEFAULT 'pending' CHECK (ntfy_status IN ('pending', 'in_progress', 'skipped', 'accepted', 'failed', 'unknown')),
+            ntfy_status_at TEXT,
+            ntfy_failure_reason TEXT
+        );
+    """)
+    conn.execute("""
+        INSERT INTO notification_inbox (
+            notification_id, event_type, target_id, category, title, body,
+            relative_link, created_at, read_at,
+            web_push_status, web_push_status_at, web_push_failure_reason,
+            web_push_target_count, web_push_success_count, web_push_failure_count,
+            line_status, line_status_at, line_failure_reason,
+            ntfy_status, ntfy_status_at, ntfy_failure_reason
+        )
+        SELECT
+            notification_id, event_type, target_id, category, title, body,
+            relative_link, created_at, read_at,
+            web_push_status, web_push_status_at, web_push_failure_reason,
+            web_push_target_count, web_push_success_count, web_push_failure_count,
+            line_status, line_status_at, line_failure_reason,
+            ntfy_status, ntfy_status_at, ntfy_failure_reason
+        FROM notification_inbox_v95;
+    """)
+    conn.execute("DROP TABLE notification_inbox_v95;")
+    conn.execute(
+        "CREATE INDEX idx_notification_inbox_created_at "
+        "ON notification_inbox(created_at DESC);"
+    )
+    conn.execute(
+        "CREATE INDEX idx_notification_inbox_read_at ON notification_inbox(read_at);"
+    )
+    conn.execute(
+        "CREATE INDEX idx_notification_inbox_category ON notification_inbox(category);"
+    )
+
+    for statement in (
+        "ALTER TABLE notification_settings ADD COLUMN web_push_reminder INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE notification_settings ADD COLUMN line_reminder INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE notification_settings ADD COLUMN ntfy_reminder INTEGER NOT NULL DEFAULT 0;",
+    ):
+        try:
+            conn.execute(statement)
+        except sqlite3.OperationalError as e:
+            _ignore_duplicate_schema_object(e)
+
+    conn.execute("PRAGMA user_version = 96;")
     conn.commit()

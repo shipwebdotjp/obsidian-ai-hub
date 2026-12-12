@@ -6,6 +6,7 @@ import HealthcarePage from "./HealthcarePage";
 vi.mock("../../api/client", () => ({
   getHealthcareOverview: vi.fn(),
   getHealthcareCorrelation: vi.fn(),
+  getHealthcareImportStatus: vi.fn(),
   importHealthcareZip: vi.fn(),
   ApiError: class ApiError extends Error {
     status: number;
@@ -16,11 +17,16 @@ vi.mock("../../api/client", () => ({
   },
 }));
 
-import { getHealthcareCorrelation, getHealthcareOverview } from "../../api/client";
+import {
+  getHealthcareCorrelation,
+  getHealthcareImportStatus,
+  getHealthcareOverview,
+} from "../../api/client";
 import type { HealthcareCorrelationResponse, HealthcareOverviewResponse } from "../../api/types";
 
 const mockGetOverview = vi.mocked(getHealthcareOverview);
 const mockGetCorrelation = vi.mocked(getHealthcareCorrelation);
+const mockGetImportStatus = vi.mocked(getHealthcareImportStatus);
 
 function makeBucket(key: string, display_label: string, value: number | null) {
   return {
@@ -137,6 +143,34 @@ describe("HealthcarePage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetCorrelation.mockResolvedValue(sampleCorrelation);
+    mockGetImportStatus.mockResolvedValue({
+      last_import_id: "himp_fresh",
+      last_finished_at: "2026-08-07T09:00:00+09:00",
+      last_export_date: "2026-08-07 09:00:00 +0900",
+      days_since: 3,
+      latest_record_date: "2026-08-06",
+      record_count: 1234,
+      stale_after_days: 30,
+      is_stale: false,
+    });
+  });
+
+  it("shows the import status and a stale warning", async () => {
+    mockGetOverview.mockResolvedValue(sampleOverview);
+    mockGetImportStatus.mockResolvedValue({
+      last_import_id: "himp_stale",
+      last_finished_at: "2026-11-01T09:00:00+09:00",
+      last_export_date: "2026-11-01 09:00:00 +0900",
+      days_since: 41,
+      latest_record_date: "2026-10-31",
+      record_count: 1234,
+      stale_after_days: 30,
+      is_stale: true,
+    });
+    render(<HealthcarePage />);
+    expect(await screen.findByText(/41日前/)).toBeInTheDocument();
+    expect(screen.getByText(/30日以上取り込んでいません/)).toBeInTheDocument();
+    expect(screen.getByText(/1,234 件/)).toBeInTheDocument();
   });
 
   it("renders title and loads data on mount", async () => {

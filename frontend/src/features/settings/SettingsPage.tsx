@@ -417,6 +417,16 @@ export default function SettingsPage() {
                       className="h-4 w-4 cursor-pointer accent-blue-600"
                     />
                   </label>
+                  <label className="flex items-center justify-between text-sm text-slate-700 cursor-pointer">
+                    <span>リマインダー（データ更新の促しなど）</span>
+                    <input
+                      type="checkbox"
+                      checked={notifSettings.web_push_reminder}
+                      onChange={(e) => handleToggleSetting("web_push_reminder", e.target.checked)}
+                      disabled={notifLoading}
+                      className="h-4 w-4 cursor-pointer accent-blue-600"
+                    />
+                  </label>
                 </div>
               )}
 
@@ -527,6 +537,16 @@ export default function SettingsPage() {
                       className="h-4 w-4 cursor-pointer accent-blue-600"
                     />
                   </label>
+                  <label className="flex items-center justify-between text-sm text-slate-700 cursor-pointer">
+                    <span>リマインダー（データ更新の促しなど）</span>
+                    <input
+                      type="checkbox"
+                      checked={notifSettings.ntfy_reminder}
+                      onChange={(e) => handleToggleSetting("ntfy_reminder", e.target.checked)}
+                      disabled={notifLoading}
+                      className="h-4 w-4 cursor-pointer accent-blue-600"
+                    />
+                  </label>
                 </div>
               )}
 
@@ -593,6 +613,16 @@ export default function SettingsPage() {
                       type="checkbox"
                       checked={notifSettings.line_failure}
                       onChange={(e) => handleToggleSetting("line_failure", e.target.checked)}
+                      disabled={notifLoading}
+                      className="h-4 w-4 cursor-pointer accent-blue-600"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-sm text-slate-700 cursor-pointer">
+                    <span>リマインダー（データ更新の促しなど）</span>
+                    <input
+                      type="checkbox"
+                      checked={notifSettings.line_reminder}
+                      onChange={(e) => handleToggleSetting("line_reminder", e.target.checked)}
                       disabled={notifLoading}
                       className="h-4 w-4 cursor-pointer accent-blue-600"
                     />

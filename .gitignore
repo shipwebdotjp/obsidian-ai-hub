@@ -7,6 +7,7 @@ __pycache__
 knowledge_sync_state.json
 last_run.json
 line_export_watchdog_state.json
+healthcare_import_watchdog_state.json
 tasks.local.yml
 tasks/*.lock
 jobs.local.yml
@@ -41,4 +42,4 @@ test-results/
 .playwright-cli/
 
 # Vitest cache (regenerated on every run)
-node_modules/.vite/
+node_modules/.vite

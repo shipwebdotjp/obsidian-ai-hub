@@ -18,6 +18,7 @@
   （env または `config.yml: healthcare.*`）。既定は `~/.config/obsidian-ai-hub/healthcare.sqlite3`、
   `~/.config/obsidian-ai-hub/healthcare/apple_health_export`、
   `~/.config/obsidian-ai-hub/healthcare/staging`。
+- `healthcare.import_stale_days`（既定 30、env `HEALTHCARE_IMPORT_STALE_DAYS`）: 停滞リマインダーのしきい値。
 - CLI: `python -m obsidian_ai_hub --import-apple-health`
   （`--healthcare-export-dir` / `--healthcare-batch-size` / `--healthcare-dry-run`）。
 - Web: `POST /api/v1/healthcare/import`（multipart。`file` か `path` の一方を必須）。
@@ -58,9 +59,32 @@ fingerprint は `SHA256(type|syncId)`（syncId 存在時）、無ければ
 - 分離DBのため、バックアップ対象は `memory.sqlite3` とは別に `healthcare.sqlite3` を含める必要がある。
 - 初回 import は 3〜5 分想定（batch 5000、WAL、`iterparse` でメモリ <100MB）。
 
+## 取込の鮮度と停滞リマインダー（実装済み）
+
+- 鮮度の正本は `health_imports` の最新 `status='succeeded'` の `finished_at`。`export.xml` の mtime や
+  `export_date` は鮮度に使わない（古いアーカイブを今日取り込むと最新に見えるため）。
+- `GET /api/v1/healthcare/import-status` が最終成功取込・経過日数・データ最新日・記録数・しきい値を返し、
+  `/healthcare` の「取り込み状況」カードに表示する。
+- `obsidian_ai_hub.healthcare.import_watchdog`（daily 09:00、ジョブ `healthcare_import_watchdog`）が
+  しきい値超過を `reminder` カテゴリで1回だけ通知する。抑止単位は「停滞エピソード（同じ最終成功取込）」で、
+  state は `jobs/healthcare_import_watchdog_state.json`。成功取込が無いときは初回実行から猶予する。
+- しきい値は `healthcare.import_stale_days`（既定 30、`HEALTHCARE_IMPORT_STALE_DAYS` で上書き）。
+  実績間隔が 26/39/42 日なので、通知が多い場合は 40 に上げる。`--dry-run` で判定だけ確認できる。
+
+## 期間要約（決定済み・未実装）
+
+- 期間は暦の month / quarter / year（week は作らない）。daily ジョブが「完了済みで未生成の期間」だけを
+  month → quarter → year の順に埋める。子の要約が欠けていれば上位は生成しない。
+- 入力は LLM へ渡す前に SQL で集計する（11指標の統計、睡眠は stage 別、ワークアウトは種別、欠損日数を明示）。
+  直近30日で 52,153 行 ≒ 120 万トークン超のため生レコードは渡さない。
+- 保存先は `healthcare.sqlite3` の `health_summaries`（`UNIQUE(period_type, period_key)`、`input_json` を保持）。
+- 外部 LLM へ送るのは集計 JSON のみ。`Me`・`HKDevice`・ECG 波形・生レコードは送らない。
+- 初回の遡及は直近12か月＋当年に限定する。
+
 ## 未実装の将来拡張
 
 - `health_daily_metrics` の VIEW / refresh ジョブ（睡眠・歩数・心拍の日次集計）。
+- `health_summaries`（スキーマ v2）と月次・四半期・年次の要約生成ジョブ。
 - `export_cda.xml` の `health_clinical_records` 対応（現状は `stats_json.cda_skipped=true`）。
 - ダッシュボード / `summerize_day` への健康集計の自動注入（集計のみ・opt-in）。
 - `job_runner` への定期差分 import 登録。

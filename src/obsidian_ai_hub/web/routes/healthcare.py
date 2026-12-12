@@ -44,6 +44,19 @@ def get_healthcare_correlation(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.get(
+    "/healthcare/import-status",
+    response_model=schemas.HealthcareImportStatusResponse,
+)
+def get_healthcare_import_status(_=Depends(require_bearer_token)):
+    """Return the last successful import and whether the export is stale.
+
+    The healthcare screen shows the same numbers the staleness reminder uses,
+    so an alert can be checked against the visible state.
+    """
+    return hc_service.get_import_status()
+
+
 @router.post(
     "/healthcare/import",
     response_model=schemas.HealthcareImportResponse,

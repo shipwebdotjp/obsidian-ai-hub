@@ -154,3 +154,13 @@
     hour: 4
     minute: 30
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.line.cli sync'
+
+# Apple Health export staleness: remind once when no successful import has
+# happened for healthcare.import_stale_days (default 30).
+- id: healthcare_import_watchdog
+  enabled: false
+  schedule:
+    type: daily
+    hour: 9
+    minute: 0
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub.healthcare.import_watchdog'

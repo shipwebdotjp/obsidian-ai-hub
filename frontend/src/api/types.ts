@@ -558,6 +558,17 @@ export interface HealthcareImportResponse {
   stats: HealthcareImportStats;
 }
 
+export interface HealthcareImportStatusResponse {
+  last_import_id: string | null;
+  last_finished_at: string | null;
+  last_export_date: string | null;
+  days_since: number | null;
+  latest_record_date: string | null;
+  record_count: number;
+  stale_after_days: number;
+  is_stale: boolean;
+}
+
 // --- Summary Edit/Delete types ---
 
 export interface SummaryItemInput {
@@ -1808,6 +1819,8 @@ export interface DesignerComposeResponse {
   validation_issues: GraphIssue[];
 }
 
+export type NotificationCategory = "action_required" | "failure" | "reminder";
+
 export interface NotificationSettings {
   web_push_enabled: boolean;
   line_enabled: boolean;
@@ -1818,6 +1831,9 @@ export interface NotificationSettings {
   line_failure: boolean;
   ntfy_action_required: boolean;
   ntfy_failure: boolean;
+  web_push_reminder: boolean;
+  line_reminder: boolean;
+  ntfy_reminder: boolean;
   updated_at: string;
 }
 
@@ -1835,6 +1851,9 @@ export interface NotificationSettingsUpdate {
   line_failure?: boolean;
   ntfy_action_required?: boolean;
   ntfy_failure?: boolean;
+  web_push_reminder?: boolean;
+  line_reminder?: boolean;
+  ntfy_reminder?: boolean;
 }
 
 export interface VapidPublicKeyResponse {

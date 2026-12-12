@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from obsidian_ai_hub.utils import config
@@ -277,6 +278,49 @@ def finish_import_row(
         """,
         (finished_at, status, stats_json, error, import_id),
     )
+
+
+def parse_healthcare_timestamp(value: object) -> datetime | None:
+    """Parse a stored healthcare timestamp; naive values are local time.
+
+    ``health_imports.finished_at`` is written by ``datetime.now().isoformat()``
+    and therefore carries no offset. A trailing ``Z`` is accepted as well, so
+    the screen and the watchdog cannot disagree on what a value means.
+    """
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.astimezone()
+
+
+def get_last_successful_import(*, conn: sqlite3.Connection | None = None) -> dict | None:
+    """Return the most recently finished successful import, or None.
+
+    ``finished_at`` is the only trustworthy freshness signal: the export file
+    mtime records when the user exported, not when the hub ingested it, and
+    ``export_date`` comes from inside the XML, so a stale archive can be
+    imported today. Rows with ``status='failed'`` must never count as fresh.
+    """
+    owns_connection = conn is None
+    if conn is None:
+        conn = get_healthcare_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT import_id, started_at, finished_at, export_date, stats_json
+            FROM health_imports
+            WHERE status = 'succeeded' AND finished_at IS NOT NULL
+            ORDER BY finished_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        if owns_connection:
+            conn.close()
 
 
 def read_ecg_samples(ecg_file_path: Path, *, limit: int | None = None) -> list[float]:

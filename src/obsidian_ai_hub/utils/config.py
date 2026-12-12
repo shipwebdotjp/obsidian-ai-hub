@@ -1695,6 +1695,17 @@ else:
             "~/.config/obsidian-ai-hub/healthcare/staging"
         ).expanduser()
 
+# Days without a successful import before the staleness reminder fires.
+# The historical cadence was 26/39/42 days, so 30 is deliberately the requirement
+# default and the value stays configurable.
+HEALTHCARE_IMPORT_STALE_DAYS = int(
+    _env_or_config(
+        "HEALTHCARE_IMPORT_STALE_DAYS", "healthcare", "import_stale_days", default=30
+    )
+)
+if HEALTHCARE_IMPORT_STALE_DAYS <= 0:
+    HEALTHCARE_IMPORT_STALE_DAYS = 30
+
 # LINE conversation store (ingested copy of the line-bridge SQLite database)
 _LINE_BRIDGE_DB_PATH_RAW = _optional_path(
     "LINE_BRIDGE_DB_PATH", "line", "bridge_db_path"

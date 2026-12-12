@@ -73,6 +73,8 @@ import type {
   HealthcareOverviewResponse,
   HealthcareCorrelationResponse,
   HealthcareImportResponse,
+  HealthcareImportStatusResponse,
+  NotificationCategory,
   AgentPromptTemplate,
   SlashInvocation,
   AgentSlashCandidatesResponse,
@@ -540,7 +542,7 @@ export interface NotificationInboxItem {
   notification_id: string;
   event_type: string;
   target_id: string;
-  category: "action_required" | "failure";
+  category: NotificationCategory;
   title: string;
   body: string;
   relative_link: string;
@@ -578,7 +580,7 @@ export function getUnreadNotificationCount(): Promise<NotificationUnreadCountRes
 export function listNotifications(
   params?: {
     status?: "unread" | "read" | "all";
-    category?: "action_required" | "failure" | "all";
+    category?: NotificationCategory | "all";
     page?: number;
     limit?: number;
   },
@@ -1051,6 +1053,10 @@ export function getHealthcareCorrelation(params: {
   return request<HealthcareCorrelationResponse>(
     withQuery("/api/v1/healthcare/correlation", params),
   );
+}
+
+export function getHealthcareImportStatus(): Promise<HealthcareImportStatusResponse> {
+  return request<HealthcareImportStatusResponse>("/api/v1/healthcare/import-status");
 }
 
 export function importHealthcareZip(input: {
