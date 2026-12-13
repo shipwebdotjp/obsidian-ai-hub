@@ -37,8 +37,8 @@ API は `/api/v1/workflows/...` 配下で、他の API と同じ Bearer トー�
 Workflow 詳細の **公開中の Revision** カードは定義の確認と実行の入口です。**開く** を押すと
 エディタが開き、定義の確認と Run の作成はエディタで行います。
 
-CLI から import・検証・公開・実行する場合は `--workflow-import` / `--workflow-validate` /
-`--workflow-publish` / `--workflow-run` を使います。詳細は [CLI リファレンス](../reference/cli.md)
+CLI から import・検証・公開・実行する場合は `workflow import` / `workflow validate` /
+`workflow publish` / `workflow run` を使います。詳細は [CLI リファレンス](../reference/cli.md)
 を参照してください。
 
 ## 基本の流れ

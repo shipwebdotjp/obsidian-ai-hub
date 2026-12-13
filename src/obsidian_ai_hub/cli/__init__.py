@@ -1,8 +1,4 @@
-"""Subcommand-first CLI entry point.
-
-``aihub <group> <command>`` uses the structured surface. Anything else falls
-through to the legacy flat flags (``aihub --summerize-day``), which remain
-supported for jobs, LaunchAgents and existing scripts.
+"""CLI entry point: ``aihub <group> <command>``.
 
 Imports stay inside ``main`` so that ``obsidian_ai_hub.main`` can import
 ``obsidian_ai_hub.cli.runtime`` without a circular import.
@@ -34,7 +30,7 @@ def main(argv: list[str] | None = None) -> int | None:
 
         return hitl_worker_main()
 
-    if not argv:
+    if not argv or argv[0] in ("-h", "--help"):
         from obsidian_ai_hub.cli.parser import build_tree
 
         build_tree().print_help()
@@ -45,6 +41,10 @@ def main(argv: list[str] | None = None) -> int | None:
 
         return run_subcommand(argv)
 
-    from obsidian_ai_hub.main import main as legacy_main
+    import sys as _sys
 
-    return legacy_main(argv)
+    from obsidian_ai_hub.cli.parser import build_tree
+
+    print(f"error: unknown command: {argv[0]}", file=_sys.stderr)
+    build_tree().print_help(_sys.stderr)
+    return 2

@@ -72,21 +72,21 @@ title: Vault 検索
 `--vault <id>`（反復可）で個別同期できます。一 Vault が失敗しても残りを試み、失敗 ID を報告して最後に非ゼロ終了します。
 
 ```bash
-uv run -m obsidian_ai_hub --sync-vault
-uv run -m obsidian_ai_hub --sync-vault --vault blog --vault ai
+uv run -m obsidian_ai_hub sync vault
+uv run -m obsidian_ai_hub sync vault --vault blog --vault ai
 ```
 
 インデックスを完全に再構築するには、次のコマンドを実行します。
 
 ```bash
-uv run -m obsidian_ai_hub --rebuild-vault --vault blog
+uv run -m obsidian_ai_hub vault rebuild --vault blog
 ```
 
 インデックスの保存先は `config/config.yml` の `vault_index`、埋め込みモデルは `embedding` で
 設定します（専用のローカル埋め込みサービスが計算します）。保存先は Vault ごとに `<基準>/<vault_id>/` へ分離されます。
-`embedding.model` を変更した場合は旧モデルの索引が無効になるため、`--rebuild-vault` で再構築してください。
+`embedding.model` を変更した場合は旧モデルの索引が無効になるため、`vault rebuild` で再構築してください。
 Vault ID の `path` を変更した場合はその ID の既存索引が無効化され、
-`--rebuild-vault --vault <id>` が成功するまで検索に使われません。
+`vault rebuild --vault <id>` が成功するまで検索に使われません。
 
 同じ Vault の索引更新はプロセス間で排他されます。ある Vault を再構築している間に定期同期が
 走った場合、その Vault の同期はスキップされ（情報ログのみ）、コマンドは成功終了します。他の Vault は通常どおり
@@ -96,12 +96,12 @@ Vault ID の `path` を変更した場合はその ID の既存索引が無効�
 ## CLI から検索する
 
 ```bash
-uv run -m obsidian_ai_hub --vault-search --query "project planning" \
-  --k 5 --search-mode hybrid --json
-uv run -m obsidian_ai_hub --vault-search --query "draft" --vault blog
+uv run -m obsidian_ai_hub vault search --query "project planning" \
+  --k 5 --mode hybrid --json
+uv run -m obsidian_ai_hub vault search --query "draft" --vault blog
 ```
 
-`--k` は結果件数（既定 10）、`--search-mode` は `similarity` / `keyword` / `hybrid`（既定 hybrid）、
+`--k` は結果件数（既定 10）、`--mode` は `similarity` / `keyword` / `hybrid`（既定 hybrid）、
 `--json` は機械可読の JSON 出力です。`--vault` は反復して指定でき、未指定なら全 Vault を横断検索します。
 
 ## 次に読む

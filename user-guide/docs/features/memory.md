@@ -14,8 +14,8 @@ title: 長期メモリ
 直近に完了した月曜から日曜までの週から候補を抽出します。
 
 ```bash
-uv run -m obsidian_ai_hub --memory-extract
-uv run -m obsidian_ai_hub --memory-extract --week 2026-07-13
+uv run -m obsidian_ai_hub memory extract
+uv run -m obsidian_ai_hub memory extract --week 2026-07-13
 ```
 
 - 7 日分のデイリーノートと日次構造化レコードを対象にします。デイリーノートからは「今日の気づき・振り返り」と「メモ」の節だけを使い、活動ログは渡しません。
@@ -34,8 +34,8 @@ uv run -m obsidian_ai_hub --memory-extract --week 2026-07-13
 週のデイリーノートからパーソナライズされた質問を生成し、LINE または Web UI で回答を集めて候補化します。質問は既定で最大 3 件です。
 
 ```bash
-uv run -m obsidian_ai_hub --memory-interview
-uv run -m obsidian_ai_hub --memory-interview --memory-interview-week 2026-07-13
+uv run -m obsidian_ai_hub memory interview
+uv run -m obsidian_ai_hub memory interview --week 2026-07-13
 ```
 
 ## CLI でレビューする
@@ -43,22 +43,22 @@ uv run -m obsidian_ai_hub --memory-interview --memory-interview-week 2026-07-13
 候補 ID を指定して承認・却下します。`--approve` が使えるのは `ready` 状態の候補だけです。
 
 ```bash
-uv run -m obsidian_ai_hub --memory-review --id mem_20260713_51609b --approve
-uv run -m obsidian_ai_hub --memory-review --id mem_20260713_3907c3 --reject
+uv run -m obsidian_ai_hub memory review mem_20260713_51609b --approve
+uv run -m obsidian_ai_hub memory review mem_20260713_3907c3 --reject
 ```
 
 内容を修正して承認する場合:
 
 ```bash
-uv run -m obsidian_ai_hub --memory-review --id mem_20260713_f2ec1b \
+uv run -m obsidian_ai_hub memory review mem_20260713_f2ec1b \
   --edit --content "Prefer concise Japanese responses."
 ```
 
 完全に削除する場合（確認プロンプトあり、`--yes` で省略）:
 
 ```bash
-uv run -m obsidian_ai_hub --memory-delete --id mem_20260713_f2ec1b
-uv run -m obsidian_ai_hub --memory-delete --id mem_20260713_f2ec1b --yes
+uv run -m obsidian_ai_hub memory delete mem_20260713_f2ec1b
+uv run -m obsidian_ai_hub memory delete mem_20260713_f2ec1b --yes
 ```
 
 ## Web UI でレビューする
@@ -109,9 +109,9 @@ uv run -m obsidian_ai_hub --memory-delete --id mem_20260713_f2ec1b --yes
 ## 生成処理での利用
 
 承認済みメモリは用途ごとの方針に従って小さな参照セクションとして生成プロンプトへ付加されます。
-`--memory-compile --for <purpose>` で、実際に使われる文脈を確認できます。
+`memory compile --for <purpose>` で、実際に使われる文脈を確認できます。
 ```bash
-uv run -m obsidian_ai_hub --memory-compile --for make-target
+uv run -m obsidian_ai_hub memory compile --for make-target
 ```
 
 組み込みの用途:
@@ -137,7 +137,7 @@ AIエージェント（`memory_search` / `memory_propose` を使うもの）に�
 - 検索索引が未構築・モデル変更後・障害時は語句検索へフォールバックします。
 
 ```bash
-uv run -m obsidian_ai_hub --rebuild-retrieval-index
+uv run -m obsidian_ai_hub sync retrieval-index
 ```
 
 初回と埋め込みモデル変更後は上記で索引を再構築してください。通常の会話・検索で自動バックフィルは行いません。
@@ -150,7 +150,7 @@ uv run -m obsidian_ai_hub --rebuild-retrieval-index
 提案は HITL の Run として登録され、**確認待ち** 画面でレビューします。
 
 ```bash
-uv run -m obsidian_ai_hub --memory-maintain
+uv run -m obsidian_ai_hub memory maintain
 ```
 
 - **定期競合再判定**: 実行開始時に「再判定待ち」の候補および旧形式の重複・置換候補を検出し、最新の承認済み記憶と照合して提案と指紋情報（fingerprint）を自動更新します。
@@ -163,7 +163,7 @@ uv run -m obsidian_ai_hub --memory-maintain
 現在有効な承認済みメモリから、Copilot 用のプロファイル指示ファイルを生成または完全上書きします。
 
 ```bash
-uv run -m obsidian_ai_hub --render-copilot-profile
+uv run -m obsidian_ai_hub memory profile
 ```
 
 上書きされるファイル（Vault 配下）:

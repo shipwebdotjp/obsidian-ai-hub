@@ -18,22 +18,17 @@ from obsidian_ai_hub.cli.runtime import set_json_mode
 
 Handler = Callable[[argparse.Namespace], Any]
 
-_LEGACY_PARSER: argparse.ArgumentParser | None = None
 
+def _dispatch_handler(ns: argparse.Namespace) -> Any:
+    from obsidian_ai_hub.main import default_namespace, dispatch, register_hitl_handlers
 
-def _legacy_handler(ns: argparse.Namespace) -> Any:
-    from obsidian_ai_hub.main import build_parser, dispatch, register_hitl_handlers
-
-    global _LEGACY_PARSER
     register_hitl_handlers()
-    if _LEGACY_PARSER is None:
-        _LEGACY_PARSER = build_parser()
-    # Merge onto the full legacy default namespace so dispatch can read every
+    # Merge onto the full default namespace so dispatch can read every
     # attribute unconditionally.
-    merged = _LEGACY_PARSER.parse_args([])
+    merged = default_namespace()
     for key, value in vars(ns).items():
         setattr(merged, key, value)
-    return dispatch(_LEGACY_PARSER, merged)
+    return dispatch(merged)
 
 
 def group(
@@ -57,7 +52,7 @@ def legacy(
 ) -> argparse.ArgumentParser:
     """Register a subcommand that reuses the legacy dispatch path."""
     parser = sub.add_parser(name, help=help_text, description=help_text)
-    parser.set_defaults(handler=_legacy_handler, **(sets or {}))
+    parser.set_defaults(handler=_dispatch_handler, **(sets or {}))
     return parser
 
 

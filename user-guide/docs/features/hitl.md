@@ -73,13 +73,13 @@ HITL には、内容に応じた専用のブロックが表示されます。
 HITL を 1 回スキャンして処理します。手動の復旧・トラブルシューティング用です。
 
 ```bash
-uv run -m obsidian_ai_hub --hitl-dispatch
+uv run -m obsidian_ai_hub hitl dispatch
 ```
 
 常駐ワーカーとしてループ実行します（LaunchAgent が利用）。
 
 ```bash
-uv run -m obsidian_ai_hub --hitl-worker
+uv run -m obsidian_ai_hub hitl worker
 ```
 
 - 常駐ワーカーは5秒間隔で対象の Run を探し、1件ずつ実行します。実行中は60秒ごとに5分のリースを更新します。
@@ -88,7 +88,7 @@ uv run -m obsidian_ai_hub --hitl-worker
 - ハンドラは起動時に名前だけ登録し、Run の実行時に実装を読み込みます。読み込みに失敗した Run は `failed` になります。
 
 :::note
-二重実行を避けるため、常駐ワーカーを動かしている間は `--hitl-dispatch` を定期ジョブで有効化しないでください。
+二重実行を避けるため、常駐ワーカーを動かしている間は `hitl dispatch` を定期ジョブで有効化しないでください。
 :::
 
 ## 次に読む

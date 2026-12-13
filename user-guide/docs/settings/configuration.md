@@ -182,8 +182,8 @@ STT_API_KEY=...
 | `vaults` | Vault Registry（Vault ID → パス・表示名・`role`・`ai_access`）。`main` は必須かつ唯一の `role: primary`。各ルートは既存ディレクトリで重複・入れ子不可 |
 | `primary_vault` | main 専用の既存業務フォルダ名（`inbox` / `daily` / `template` / `knowledge` / `research` / `activity` / `webclip` / `people` / `dashboard`）。blog / ai に同じ構造は要求しない。`dashboard` のみ旧来の `vault.dashboard` で上書きできる |
 | `files` | ファイル名（日次ノート、週次テンプレート、リサーチ候補テーマリストなど） |
-| `backup.sync_folders` | `--backup` の rsync 対象（source / destination / 任意の excludes） |
-| `backup.rsync_executable` | `--backup` で使う rsync の実行ファイル絶対パス（未設定時は `rsync`） |
+| `backup.sync_folders` | `backup run` の rsync 対象（source / destination / 任意の excludes） |
+| `backup.rsync_executable` | `backup run` で使う rsync の実行ファイル絶対パス（未設定時は `rsync`） |
 | `location_map` | 場所文字列 → 表示名の変換 |
 | `regularly_date_events` / `regularly_weekday_events` | 定期的な予定の定義（時刻付きも可） |
 | `llm` | 用途ごとの LLM プロバイダ・モデル・プロンプト上書き（[LLM プロバイダ](llm.md)） |
@@ -225,9 +225,9 @@ vaults:
 `main` を `write` にした場合も、設定中の ToDo ノート（`todo.path`）への追加・チェック切替だけが直接書き込めます。
 設定が不正だと Web は起動せず、`make status-web` に理由が表示されます（[トラブルシューティング](../troubleshooting.md#サーバーが起動しない)）。
 
-`--sync-vault` / `--rebuild-vault` / `--vault-search` は `--vault <id>` で対象を絞り込めます。
+`sync vault` / `vault rebuild` / `vault search` は `--vault <id>` で対象を絞り込めます。
 `--vault` は繰り返し指定でき、省略すると全 Vault を ID 順に処理します。
-`--vault-write` は `--vault` を 1 件だけ受け付けます。
+`vault write` は `--vault` を 1 件だけ受け付けます。
 
 ```yaml
 memory:
@@ -317,7 +317,7 @@ embedding:
 - `base_url`: 埋め込みサービスのエンドポイント。サービスはこの URL のホスト/ポートで待ち受け、
   ループバック以外のバインドは拒否します。ループバック以外へ平文 HTTP で送る設定も拒否します。
 - `model`: 使用するモデル名。この名前が索引の指紋として保存されるため、変更したら
-  `--rebuild-vault` と `--rebuild-retrieval-index` が必要です。旧モデルの索引は検索に使われません。
+  `vault rebuild` と `sync retrieval-index` が必要です。旧モデルの索引は検索に使われません。
 - `dimension`: モデルの出力次元。サービス起動時に実際の次元と照合し、不一致なら起動に失敗します。
 - `query_prefix` / `document_prefix`: モデルが期待するタスク接頭辞。ruri 系はこの 2 つを設定します。
   接頭辞のないモデルでは両方 `""` にします。

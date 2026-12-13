@@ -6,12 +6,11 @@ import pytest
 
 from obsidian_ai_hub.cli import runtime
 from obsidian_ai_hub.cli.parser import build_tree
-from obsidian_ai_hub.main import build_parser
+from obsidian_ai_hub.main import default_namespace
 
 
 def parse(argv: list[str]):
-    namespace = build_parser().parse_args([])
-    return build_tree().parse_args(argv, namespace=namespace)
+    return build_tree().parse_args(argv, namespace=default_namespace())
 
 
 @pytest.mark.parametrize(
@@ -61,3 +60,8 @@ def test_wants_json_covers_agent_output():
     assert wants_json(parse(["memory", "search", "--query", "q", "--json"])) is True
     assert wants_json(parse(["agent", "chat", "--agent-id", "a", "--output", "json"])) is True
     assert wants_json(parse(["agent", "chat", "--agent-id", "a"])) is False
+
+
+def test_health_import_rejects_non_positive_batch_size():
+    with pytest.raises(SystemExit):
+        parse(["health", "import", "--batch-size", "0"])

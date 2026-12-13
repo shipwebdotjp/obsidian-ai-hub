@@ -1,7 +1,7 @@
 """Regression guard for the resident HITL worker's startup memory boundary.
 
 The worker idles for long stretches, so the public ``python -m
-obsidian_ai_hub --hitl-worker`` entrypoint must register its handlers without
+obsidian_ai_hub hitl worker`` entrypoint must register its handlers without
 importing heavy ML dependencies (torch / transformers / whisper).
 """
 
@@ -72,7 +72,7 @@ _SCRIPT = textwrap.dedent(
 
     worker_module.HitlWorker.run_loop = _drain_immediately
 
-    sys.argv = ["obsidian_ai_hub", "--hitl-worker"]
+    sys.argv = ["obsidian_ai_hub", "hitl", "worker"]
     runpy.run_module("obsidian_ai_hub", run_name="__main__")
     """
 )

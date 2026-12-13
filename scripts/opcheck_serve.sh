@@ -11,7 +11,7 @@
 # Follow-up CLI processes read config directly (no HTTP hop), so source the
 # generated env file before running them:
 #   source .opcheck/env.sh
-#   uv run -m obsidian_ai_hub --workflow-run wrev_xxx --workflow-execute
+#   uv run -m obsidian_ai_hub workflow run wrev_xxx --execute
 #
 # Never point this at the production memory.sqlite3.
 set -euo pipefail
@@ -146,4 +146,4 @@ cat <<EOF
 [opcheck] cli env : source $SANDBOX_ENV_FILE
 EOF
 
-exec uv run -m obsidian_ai_hub --serve --serve-port "$PORT"
+exec uv run -m obsidian_ai_hub ops serve --port "$PORT"

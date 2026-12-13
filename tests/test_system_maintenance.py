@@ -32,7 +32,7 @@ def _now_iso(offset_hours: float = 0) -> str:
 def _insert_command_run(
     conn,
     run_id: str,
-    command: str = "uv run -m obsidian_ai_hub --merge-inbox",
+    command: str = "uv run -m obsidian_ai_hub inbox merge",
     exception_type: str = "RuntimeError",
     exception_message: str = "boom 123",
     status: str = "failed",
@@ -627,7 +627,7 @@ def test_cli_end_to_end_registers_hitl(monkeypatch, maintenance_project):
                 {
                     "fingerprint": collector.compute_fingerprint(
                         "command",
-                        "uv run -m obsidian_ai_hub --merge-inbox",
+                        "uv run -m obsidian_ai_hub inbox merge",
                         "RuntimeError",
                         "boom 111",
                     ),

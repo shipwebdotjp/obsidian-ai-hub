@@ -15,10 +15,6 @@ aihub <group> <command> [options]
 
 引数なしで実行するとグループ一覧、`<group> --help` でそのグループのコマンド一覧が出ます。
 
-> 以前のフラグ形式（`--merge-inbox` など）も引き続き動作します。ジョブ定義や LaunchAgent は
-> そのまま動きますが、新しい操作はサブコマンドで追加しています。対応は
-> [旧フラグとの対応](#旧フラグとの対応) を参照してください。
-
 ## 出力と `--json`
 
 機械可読な出力が必要なコマンドは `--json` を持ちます。`--json` を付けると、標準出力は
@@ -207,32 +203,6 @@ ENV=test uv run -m obsidian_ai_hub inbox merge
 ```
 
 テストモードの特性と注意点は [CLI の基本](../daily/cli-basics.md#テストモードで安全に試す) を参照してください。
-
-## 旧フラグとの対応
-
-旧フラグは引き続き動作します。代表的な対応は次のとおりです。
-
-| 旧フラグ | サブコマンド |
-| --- | --- |
-| `--merge-inbox` | `inbox merge` |
-| `--make-target` | `daily target` |
-| `--summerize-day --day-date D` | `summary day --date D` |
-| `--summerize-week --week-date D` | `summary week --date D` |
-| `--summerize-month --month M` | `summary month --month M` |
-| `--review-draft --review-week-date D` | `summary review-draft --date D` |
-| `--backup` | `backup run` |
-| `--sync-vault` / `--rebuild-vault` | `sync vault` / `vault rebuild` |
-| `--vault-search --query Q` | `vault search --query Q` |
-| `--vault-write PATH` | `vault write PATH` |
-| `--research-agent --theme T` | `research run --theme T` |
-| `--memory-extract` / `--memory-interview` | `memory extract` / `memory interview` |
-| `--memory-review --id ID --approve` | `memory review ID --approve` |
-| `--import-apple-health` | `health import` |
-| `--health-summaries` | `health summaries` |
-| `--hitl-worker` | `hitl worker` |
-| `--serve` | `ops serve` |
-| `--task-agent TEXT` | `task run TEXT` |
-| `--workflow-run REV` | `workflow run REV` |
 
 ## 次に読む
 

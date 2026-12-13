@@ -38,13 +38,13 @@ Coordinator が確認のために質問すると、会話内に質問カード�
 
 ## CLI で使う
 
-新規セッションは `--project-id`、再開は `--resume-session` を指定します。
+新規セッションは `--project-id`、再開は `--resume` を指定します。
 プロンプトは位置引数として渡すか、stdin から読み取ります。
 
 ```bash
-uv run -m obsidian_ai_hub --coding --project-id 42 "このモジュールのテストを追加して"
-uv run -m obsidian_ai_hub --coding --resume-session asess_1234567890ab "続きを進めて"
-cat prompt.txt | uv run -m obsidian_ai_hub --coding --project-id 42
+uv run -m obsidian_ai_hub coding run --project-id 42 "このモジュールのテストを追加して"
+uv run -m obsidian_ai_hub coding run --resume asess_1234567890ab "続きを進めて"
+cat prompt.txt | uv run -m obsidian_ai_hub coding run --project-id 42
 ```
 
 `--json` で結果を JSON として出力できます。

@@ -78,7 +78,7 @@ NEWS / トレンドを使う場合は `POSTGRES_DB_URL` も設定します。全
 - `vaults`: Vault Registry。`main` は必須で、唯一の `role: primary` にします。
 - `primary_vault`: `main` 内のフォルダ名（`inbox` / `daily` / `template` など）。
 - `files`: ファイル名（日次ノート、週次テンプレート、リサーチ候補テーマリストなど）。
-- `backup.sync_folders`: `--backup` の rsync 対象（source / destination / 任意の `excludes`）。
+- `backup.sync_folders`: `backup run` の rsync 対象（source / destination / 任意の `excludes`）。
 - `llm.<name>`: 用途ごとの LLM プロバイダ・モデル・プロンプト上書き。
 - `embedding` / `retrieval` / `vault_index`: 埋め込みモデルと検索インデックスの設定。
 - `memory`: 長期記憶の文脈に使うトークン上限など。
@@ -100,21 +100,21 @@ make enable-embedding
 Vault 検索用のインデックスを構築します。埋め込みサービスが起動していることを確認してから実行してください。
 
 ```bash
-uv run -m obsidian_ai_hub --sync-vault
+uv run -m obsidian_ai_hub sync vault
 ```
 
 登録したすべての Vault が ID 順に処理されます。特定の Vault だけを対象にする場合は `--vault` を使います。
 
 ```bash
-uv run -m obsidian_ai_hub --sync-vault --vault main
+uv run -m obsidian_ai_hub sync vault --vault main
 ```
 
-インデックスを作り直す場合は `--rebuild-vault` を使います。長期記憶の Retrieval 検索を使う場合は、
-初回と埋め込みモデル変更後に `--rebuild-retrieval-index` も実行します。
+インデックスを作り直す場合は `vault rebuild` を使います。長期記憶の Retrieval 検索を使う場合は、
+初回と埋め込みモデル変更後に `sync retrieval-index` も実行します。
 
 ```bash
-uv run -m obsidian_ai_hub --rebuild-vault
-uv run -m obsidian_ai_hub --rebuild-retrieval-index
+uv run -m obsidian_ai_hub vault rebuild
+uv run -m obsidian_ai_hub sync retrieval-index
 ```
 
 ## 5. テストで動作確認する

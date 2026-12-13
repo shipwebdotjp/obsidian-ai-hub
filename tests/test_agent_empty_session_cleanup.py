@@ -181,7 +181,7 @@ def test_cli_cleanup_execution_logs_removes_empty_sessions(test_memory_db_path, 
     old_empty = _make_session(agent["agent_id"])
     _backdate_session(old_empty["session_id"], days_ago=2)
 
-    monkeypatch.setattr(sys, "argv", ["prog", "--cleanup-execution-logs"])
+    monkeypatch.setattr(sys, "argv", ["prog", "ops", "cleanup-execution-logs"])
     main_module.main()
 
     assert agent_store.get_session(old_empty["session_id"]) is None

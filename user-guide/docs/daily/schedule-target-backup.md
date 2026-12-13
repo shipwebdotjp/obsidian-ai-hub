@@ -10,7 +10,7 @@ title: 予定・目標・バックアップ
 Apple カレンダー / リマインダーの予定・タスクを、今日のノートへ書き出します。
 
 ```bash
-uv run -m obsidian_ai_hub --write-today-schedule
+uv run -m obsidian_ai_hub daily schedule-write
 ```
 
 ## 今日の予定を LINE へ通知する
@@ -18,7 +18,7 @@ uv run -m obsidian_ai_hub --write-today-schedule
 今日の予定を LINE へ通知します。月曜日は前週の週次サマリも 2 通目のメッセージとして送ります。
 
 ```bash
-uv run -m obsidian_ai_hub --notify-today-schedule
+uv run -m obsidian_ai_hub daily schedule-notify
 ```
 
 LINE 連携には `LINE_MESSAGING_TOKEN`、`LINE_TARGET_ID` などが必要です。
@@ -31,20 +31,20 @@ LINE 連携には `LINE_MESSAGING_TOKEN`、`LINE_TARGET_ID` などが必要で�
 人間が **プランナー** 画面で登録・却下します。
 
 ```bash
-uv run -m obsidian_ai_hub --generate-planner-proposals
+uv run -m obsidian_ai_hub planner proposals
 ```
 
-保存や通知を行わず、生成される提案と棄却理由だけを確認する場合は `--planner-dry-run` を使います。
+保存や通知を行わず、生成される提案と棄却理由だけを確認する場合は `planner dry-run` を使います。
 
 ```bash
-uv run -m obsidian_ai_hub --planner-dry-run
+uv run -m obsidian_ai_hub planner dry-run
 ```
 
 終了した定期予定を時間ログへ記録する処理は、通常は job runner が毎分実行します。手動で実行する場合は
-`--materialize-planner-recurring` を使います。
+`planner materialize` を使います。
 
 ```bash
-uv run -m obsidian_ai_hub --materialize-planner-recurring
+uv run -m obsidian_ai_hub planner materialize
 ```
 
 詳細は [プランナー](../features/planner.md) を参照してください。
@@ -54,7 +54,7 @@ uv run -m obsidian_ai_hub --materialize-planner-recurring
 `config/config.yml` の `backup.sync_folders` に指定したフォルダを rsync でバックアップします。
 
 ```bash
-uv run -m obsidian_ai_hub --backup
+uv run -m obsidian_ai_hub backup run
 ```
 
 バックアップは設定された対象（source → destination）ごとに実行されます。ある対象の rsync が失敗しても後続の対象は実行され、全体の実行結果は失敗として記録されます。失敗した対象がある場合、コマンドは非ゼロ終了します。
@@ -101,8 +101,8 @@ backup:
 次のコマンドは 30 日より古いレコードを削除します。実行ログクリーンアップはあわせて、前日以前に作成されメッセージがない「新しい会話」の Web chat セッションと、最終更新から 24 時間経過した一時会話セッションも削除します。
 
 ```bash
-uv run -m obsidian_ai_hub --cleanup-line-webhooks
-uv run -m obsidian_ai_hub --cleanup-execution-logs
+uv run -m obsidian_ai_hub line cleanup-webhooks
+uv run -m obsidian_ai_hub ops cleanup-execution-logs
 ```
 
 ## 次に読む

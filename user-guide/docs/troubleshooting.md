@@ -10,7 +10,7 @@ title: トラブルシューティング
 - `OBSIDIAN_AI_HUB_API_TOKEN` が空: 空だとサーバーは起動に失敗します。`.env` に設定してください。
 - Vault 設定が不正: `config/config.yml` の `vaults` が不正だと Web は起動しません。`main` が必須で、唯一の `role: primary` にします。各パスは存在するディレクトリで、重複・入れ子は許されません。`ai_access` は `none` / `read` / `write` のいずれかです。
 - 旧単一 Vault 設定が残っている: `.env` の `VAULT_PATH` と `config.yml` の `vault:` は Vault 構成として使われません。`vaults` を定義してください（`vault.dashboard` によるダッシュボードのフォルダ名上書きだけは残っています）。
-- ポートが使用中: `--serve-port` で別ポートにするか、`lsof -ti :8765 | xargs kill` で解放します。LaunchAgent 登録後は `make restart-web` で再起動できます。
+- ポートが使用中: `ops serve-port` で別ポートにするか、`lsof -ti :8765 | xargs kill` で解放します。LaunchAgent 登録後は `make restart-web` で再起動できます。
 - フロントエンドが未ビルド（503）: `make build-web` を実行して `frontend/dist` を生成します。
 
 `make status-web` に `starting` / `ready` / `failed` と最後のエラー理由が表示されます。まずここを確認します。
@@ -28,8 +28,8 @@ title: トラブルシューティング
 
 ## Vault 検索が使えない
 
-- 索引が古い、または無効: Vault ID の `path` を変更した後は、その ID の既存索引は使われません。`uv run -m obsidian_ai_hub --rebuild-vault --vault <id>` が成功するまで検索対象に戻りません。
-- 埋め込みモデルを変更した: `embedding.model` を変えると、Vault 索引と Retrieval 索引の両方が無効になります。`uv run -m obsidian_ai_hub --rebuild-vault` と `uv run -m obsidian_ai_hub --rebuild-retrieval-index` を実行してください。
+- 索引が古い、または無効: Vault ID の `path` を変更した後は、その ID の既存索引は使われません。`uv run -m obsidian_ai_hub vault rebuild --vault <id>` が成功するまで検索対象に戻りません。
+- 埋め込みモデルを変更した: `embedding.model` を変えると、Vault 索引と Retrieval 索引の両方が無効になります。`uv run -m obsidian_ai_hub vault rebuild` と `uv run -m obsidian_ai_hub sync retrieval-index` を実行してください。
 - 埋め込みサービスが停止している: `make status-embedding` で状態を確認し、`curl -s http://127.0.0.1:8770/health` が応答するか確認します。停止している場合は `make restart-embedding` で起動します。ログは `/tmp/obsidian_embedding.log` と `/tmp/obsidian_embedding.err` にあります。
 - 埋め込みサービスに接続できないと、Vault 検索はその Vault の結果を返しません。Retrieval 検索（長期記憶）は語句照合へ切り替わります。長期記憶の書込みは失敗として扱われ、正本は変更されません。
 - AI からの検索に出ない: `ai_access: none` の Vault は AI の検索・読取り対象外です（人間の Web UI / CLI からは操作できます）。AI の書込みが拒否される場合は、`ai_access` が `write` か、`main` への汎用書込みでないかを確認します（`main` への汎用 AI 書込みは常に拒否されます）。

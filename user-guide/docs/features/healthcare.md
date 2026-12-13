@@ -37,23 +37,23 @@ zip を展開する必要はありません。
 2. 取り込みを実行します。
 
 ```bash
-uv run -m obsidian_ai_hub --import-apple-health
+uv run -m obsidian_ai_hub health import
 ```
 
 オプションは次のとおりです。
 
 ```bash
-uv run -m obsidian_ai_hub --import-apple-health \
-  --healthcare-export-dir /path/to/apple_health_export \
-  --healthcare-batch-size 10000
+uv run -m obsidian_ai_hub health import \
+  --export-dir /path/to/apple_health_export \
+  --batch-size 10000
 ```
 
-`--healthcare-batch-size` の既定値は 5000 です。
+`--batch-size` の既定値は 5000 です。
 
 データを書き込まずに件数だけ確認する場合は、次のコマンドを実行します。
 
 ```bash
-uv run -m obsidian_ai_hub --import-apple-health --healthcare-dry-run
+uv run -m obsidian_ai_hub health import --dry-run
 ```
 
 取り込みは冪等で、再実行しても重複しません。既に取り込み済みの記録は重複として除外され、新しい記録だけが追加されます。
@@ -64,13 +64,13 @@ uv run -m obsidian_ai_hub --import-apple-health --healthcare-dry-run
 
 ```bash
 # 未生成の期間だけ
-uv run -m obsidian_ai_hub --health-summaries
+uv run -m obsidian_ai_hub health summaries
 
 # 2026-11 以降を対象にする
-uv run -m obsidian_ai_hub --health-summaries --health-summaries-from 2026-11
+uv run -m obsidian_ai_hub health summaries --from 2026-11
 
 # LLM を呼ばず、入力になる集計だけ確認する
-uv run -m obsidian_ai_hub --health-summaries --health-summaries-dry-run
+uv run -m obsidian_ai_hub health summaries --dry-run
 ```
 
 要約の作成には設定 `llm.healthcare_summary` の provider / model を使います（省略時は `make_today_target` と同じ）。出力は `healthcare.sqlite3` の `health_summaries` に保存され、再実行すると上書きされます。

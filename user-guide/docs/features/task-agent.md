@@ -11,7 +11,7 @@ Task Agent は自由文の依頼を内部で実行計画（Plan）へ変換し�
 ## 依頼を投入する
 
 ```bash
-uv run -m obsidian_ai_hub --task-agent "Summarize this week's schedule"
+uv run -m obsidian_ai_hub task run "Summarize this week's schedule"
 ```
 
 コマンドは Task を作成し、Task ID・状態・詳細 URL を表示してすぐ終了します。

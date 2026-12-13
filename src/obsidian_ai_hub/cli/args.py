@@ -42,3 +42,14 @@ def positive_seconds(value: str) -> float:
     if seconds <= 0:
         raise argparse.ArgumentTypeError("Seconds must be greater than 0")
     return seconds
+
+
+def positive_int(value: str) -> int:
+    """argparse type for a strictly positive integer."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"Invalid integer: {value}")
+    if number <= 0:
+        raise argparse.ArgumentTypeError("Value must be greater than 0")
+    return number

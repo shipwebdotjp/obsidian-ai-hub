@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 
+from obsidian_ai_hub.cli.args import positive_int
 from obsidian_ai_hub.cli.parser import group, legacy
 
 
@@ -22,7 +23,10 @@ def register(sub: argparse._SubParsersAction) -> None:
         help="export ディレクトリ（既定: config の healthcare.export_dir）",
     )
     import_cmd.add_argument(
-        "--batch-size", dest="healthcare_batch_size", type=int, help="コミット件数"
+        "--batch-size",
+        dest="healthcare_batch_size",
+        type=positive_int,
+        help="コミット件数",
     )
     import_cmd.add_argument(
         "--dry-run", dest="healthcare_dry_run", action="store_true", help="書き込まず件数のみ"

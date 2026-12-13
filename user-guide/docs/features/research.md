@@ -19,12 +19,12 @@ title: リサーチ
 | `long` | 本文10,000字目安（8,000〜12,000字）、見出し5〜8個、表2〜3個 |
 
 ```bash
-uv run -m obsidian_ai_hub --research-agent --theme "Local-first AI tools" \
+uv run -m obsidian_ai_hub research run --theme "Local-first AI tools" \
   --context "Compare options for personal knowledge management" \
   --output-style medium
 ```
 
-調査モードは `--research-mode` で指定します（既定は `auto`）。
+調査モードは `--mode` で指定します（既定は `auto`）。
 
 | モード | 内容 |
 | --- | --- |
@@ -54,17 +54,17 @@ Vault 検索結果はファイル単位で重複を除き、見出し・パス�
 テーマを登録し、重複と判定されなければその場で調査を実行します。`--direction` で方向性を指定できます。調査が成功すると結果を Vault に保存し、テーマを承認済みにします。
 
 ```bash
-uv run -m obsidian_ai_hub --add-research-theme --theme "Local-first AI tools" \
+uv run -m obsidian_ai_hub research theme-add --theme "Local-first AI tools" \
   --direction "Compare privacy and offline capabilities"
 ```
 
 Task Agent に依頼し、直近の活動やノートを参考にテーマ候補を 1 件選んで HITL の候補として登録します。
 
 ```bash
-uv run -m obsidian_ai_hub --suggest-research-theme
+uv run -m obsidian_ai_hub research theme-suggest
 ```
 
-`--research-agent`、`--add-research-theme`、`--suggest-research-theme` は相互に排他的です。
+`research run`、`research theme-add`、`research theme-suggest` は相互に排他的です。
 
 ## Web UI で実行する
 

@@ -804,60 +804,45 @@ updated_at: 2026-07-13
 
 
 def test_cli_args_parsing_validation(monkeypatch):
-    # Use patch to mock standard system exit during ArgumentParser.error
-    with patch("argparse.ArgumentParser.error", side_effect=SystemExit) as mock_err:
-        # Invalid: --week without memory extraction
-        with pytest.raises(SystemExit):
-            monkeypatch.setattr(sys, "argv", ["main.py", "--week", "2026-07-13"])
-            main.main()
-        mock_err.assert_called()
+    # Unknown options are rejected by the subcommand parser.
+    with pytest.raises(SystemExit):
+        monkeypatch.setattr(
+            sys, "argv", ["main.py", "memory", "extract", "--date", "2026-07-13"]
+        )
+        main.main()
 
-        # --date is no longer accepted for memory extraction
-        with pytest.raises(SystemExit):
-            monkeypatch.setattr(
-                sys, "argv", ["main.py", "--memory-extract", "--date", "2026-07-13"]
-            )
-            main.main()
+    # An explicit week is passed through to weekly memory extraction.
+    with patch(
+        "obsidian_ai_hub.memory.extract_memories", return_value=[]
+    ) as mock_extract:
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["main.py", "memory", "extract", "--week", "2026-07-13"],
+        )
+        main.main()
+        mock_extract.assert_called_once_with("2026-07-13")
 
-        # An explicit week is passed through to weekly memory extraction.
-        with patch(
-            "obsidian_ai_hub.memory.extract_memories", return_value=[]
-        ) as mock_extract:
-            monkeypatch.setattr(
-                sys, "argv", ["main.py", "--memory-extract", "--week", "2026-07-13"]
-            )
-            main.main()
-            mock_extract.assert_called_once_with("2026-07-13")
+    # Invalid: memory review without an action.
+    with pytest.raises(SystemExit):
+        monkeypatch.setattr(sys, "argv", ["main.py", "memory", "review", "mem_1"])
+        main.main()
 
-        # Invalid: memory-review without action
-        with pytest.raises(SystemExit):
-            monkeypatch.setattr(
-                sys, "argv", ["main.py", "--memory-review", "--id", "mem_1"]
-            )
-            main.main()
+    # Invalid: memory review with multiple actions.
+    with pytest.raises(SystemExit):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["main.py", "memory", "review", "mem_1", "--approve", "--reject"],
+        )
+        main.main()
 
-        # Invalid: memory-review with multiple actions
-        with pytest.raises(SystemExit):
-            monkeypatch.setattr(
-                sys,
-                "argv",
-                [
-                    "main.py",
-                    "--memory-review",
-                    "--id",
-                    "mem_1",
-                    "--approve",
-                    "--reject",
-                ],
-            )
-            main.main()
-
-        # Invalid: edit action without content
-        with pytest.raises(SystemExit):
-            monkeypatch.setattr(
-                sys, "argv", ["main.py", "--memory-review", "--id", "mem_1", "--edit"]
-            )
-            main.main()
+    # Invalid: edit action without content.
+    with pytest.raises(SystemExit):
+        monkeypatch.setattr(
+            sys, "argv", ["main.py", "memory", "review", "mem_1", "--edit"]
+        )
+        main.main()
 
 
 def test_config_fallback_ordering(tmp_path, monkeypatch):

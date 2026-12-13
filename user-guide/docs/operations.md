@@ -65,7 +65,7 @@ OpenAI 互換プロバイダを使う場合は、接続先・model・voice を
 開発時にフォアグラウンドで動かす場合のみ（人間の端末専用）:
 
 ```bash
-make serve            # 起動（uv run -m obsidian_ai_hub --serve）
+make serve            # 起動（uv run -m obsidian_ai_hub ops serve）
 make serve-debug      # 自動リロード + 詳細ログ
 ```
 
@@ -129,7 +129,7 @@ LaunchAgent の標準出力・標準エラーは次のファイルに集まり�
 | 生成画像 | `image_generation.output_dir`（既定 `~/.config/obsidian-ai-hub/media`） |
 | Web の起動状態 | `~/.config/obsidian-ai-hub/web_status.json` |
 
-Vault のバックアップは `uv run -m obsidian_ai_hub --backup` で実行します。対象と rsync の設定は
+Vault のバックアップは `uv run -m obsidian_ai_hub backup run` で実行します。対象と rsync の設定は
 [予定・目標・バックアップ](daily/schedule-target-backup.md#バックアップ) を参照してください。
 
 ## 保持期間
@@ -137,9 +137,9 @@ Vault のバックアップは `uv run -m obsidian_ai_hub --backup` で実行し
 - 終端 Task・Plan・Event: 終端化から 30 日後に削除。
 - 終端 Workflow Run・Node・Activation・Event: 30 日後に削除。
 - ワンショットジョブの終端履歴: 30 日後に削除。
-- LINE webhook / 実行ログ: `--cleanup-line-webhooks` / `--cleanup-execution-logs` で 30 日より古いものを削除。
-- 空の Web chat セッション: `--cleanup-execution-logs` 実行時に、タイトルが「新しい会話」で前日以前に作成され、メッセージがないものを削除。
-- 一時会話セッション: `--cleanup-execution-logs` 実行時に、最終更新から 24 時間経過したものを削除（メッセージの有無を問わない）。
+- LINE webhook / 実行ログ: `line cleanup-webhooks` / `ops cleanup-execution-logs` で 30 日より古いものを削除。
+- 空の Web chat セッション: `ops cleanup-execution-logs` 実行時に、タイトルが「新しい会話」で前日以前に作成され、メッセージがないものを削除。
+- 一時会話セッション: `ops cleanup-execution-logs` 実行時に、最終更新から 24 時間経過したものを削除（メッセージの有無を問わない）。
 
 非終端のものは削除されません。
 
@@ -154,7 +154,7 @@ Vault のバックアップは `uv run -m obsidian_ai_hub --backup` で実行し
 ## ネットワークとセキュリティ
 
 - Web UI と管理 API は Bearer トークン認証を要求します。ループバックでも免除されません。例外は `/health` と LINE Webhook で、LINE Webhook は `X-Line-Signature` の署名で検証します。
-- 外部公開する場合は `--serve-host` で待ち受け、TLS をリバースプロキシ等で終端してください。
+- 外部公開する場合は `ops serve-host` で待ち受け、TLS をリバースプロキシ等で終端してください。
 - 実行ログや HITL には機密情報が含まれうるため、公開範囲に注意してください。
 
 ## テスト環境

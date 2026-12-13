@@ -60,33 +60,73 @@ MIGRATION_GUIDANCE = (
     "copies last_run.json state, then removes legacy files)."
 )
 
+# Flag-form commands persisted by the pre-subcommand UI. They no longer run,
+# so recognise them and surface them as the corresponding preset instead of
+# silently degrading to "detailed" mode.
+LEGACY_PRESET_FLAGS = {
+    "--merge-inbox": "inbox merge",
+    "--summerize-day": "summary day",
+    "--summerize-week": "summary week",
+    "--summerize-month": "summary month",
+    "--make-target": "daily target",
+    "--write-today-schedule": "daily schedule-write",
+    "--notify-today-schedule": "daily schedule-notify",
+    "--backup": "backup run",
+    "--sync-vault": "sync vault",
+    "--sync-people": "sync people",
+    "--sync-knowledge": "sync knowledge",
+    "--rebuild-vault": "vault rebuild",
+    "--rebuild-retrieval-index": "sync retrieval-index",
+    "--review-draft": "summary review-draft",
+    "--memory-extract": "memory extract",
+    "--memory-interview": "memory interview",
+    "--memory-maintain": "memory maintain",
+    "--render-copilot-profile": "memory profile",
+    "--suggest-research-theme": "research theme-suggest",
+    "--generate-planner-proposals": "planner proposals",
+    "--log-activity": "activity log",
+    "--scan-line-inbox": "line scan-inbox",
+    "--hitl-dispatch": "hitl dispatch",
+    "--system-maintenance": "ops system-maintenance",
+    "--cleanup-line-webhooks": "line cleanup-webhooks",
+    "--cleanup-execution-logs": "ops cleanup-execution-logs",
+}
+
+
+def find_legacy_flags(command: str) -> list[str]:
+    """Return removed CLI flags still present in a job command."""
+    if not command:
+        return []
+    return [flag for flag in LEGACY_PRESET_FLAGS if flag in command]
+
+
 PRESET_FLAGS = {
-    "--merge-inbox": "Inbox取り込み",
-    "--summerize-day": "日次サマリ",
-    "--summerize-week": "週次サマリ",
-    "--summerize-month": "月次サマリ",
-    "--make-target": "今日の目標作成",
-    "--write-today-schedule": "今日の予定・タスク書き込み",
-    "--notify-today-schedule": "今日の予定通知",
-    "--backup": "バックアップ",
-    "--sync-vault": "Vault同期",
-    "--sync-people": "人物同期",
-    "--sync-knowledge": "ナレッジ同期",
-    "--rebuild-vault": "Vault索引再構築",
-    "--rebuild-retrieval-index": "記憶索引再構築",
-    "--review-draft": "レビュー下書き作成",
-    "--memory-extract": "記憶候補抽出",
-    "--memory-interview": "記憶インタビュー生成",
-    "--memory-maintain": "長期記憶メンテナンス",
-    "--render-copilot-profile": "Copilotプロファイル生成",
-    "--suggest-research-theme": "リサーチテーマ提案",
-    "--generate-planner-proposals": "AIプランナー提案生成",
-    "--log-activity": "活動ログ記録",
-    "--scan-line-inbox": "LINE取り込みスキャン",
-    "--hitl-dispatch": "HITL配送",
-    "--system-maintenance": "システムメンテナンス診断",
-    "--cleanup-line-webhooks": "LINE記録クリーンアップ",
-    "--cleanup-execution-logs": "実行ログクリーンアップ",
+    "inbox merge": "Inbox取り込み",
+    "summary day": "日次サマリ",
+    "summary week": "週次サマリ",
+    "summary month": "月次サマリ",
+    "daily target": "今日の目標作成",
+    "daily schedule-write": "今日の予定・タスク書き込み",
+    "daily schedule-notify": "今日の予定通知",
+    "backup run": "バックアップ",
+    "sync vault": "Vault同期",
+    "sync people": "人物同期",
+    "sync knowledge": "ナレッジ同期",
+    "vault rebuild": "Vault索引再構築",
+    "sync retrieval-index": "記憶索引再構築",
+    "summary review-draft": "レビュー下書き作成",
+    "memory extract": "記憶候補抽出",
+    "memory interview": "記憶インタビュー生成",
+    "memory maintain": "長期記憶メンテナンス",
+    "memory profile": "Copilotプロファイル生成",
+    "research theme-suggest": "リサーチテーマ提案",
+    "planner proposals": "AIプランナー提案生成",
+    "activity log": "活動ログ記録",
+    "line scan-inbox": "LINE取り込みスキャン",
+    "hitl dispatch": "HITL配送",
+    "ops system-maintenance": "システムメンテナンス診断",
+    "line cleanup-webhooks": "LINE記録クリーンアップ",
+    "ops cleanup-execution-logs": "実行ログクリーンアップ",
 }
 
 
@@ -392,9 +432,29 @@ def get_command_preset_info(command: str) -> dict:
 
             if run_idx != -1 and len(parts) > run_idx + 3:
                 if parts[run_idx + 1] == "-m" and parts[run_idx + 2] == "obsidian_ai_hub":
-                    flag = parts[run_idx + 3]
-                    if flag in PRESET_FLAGS:
-                        return {"is_preset": True, "flag": flag, "name": PRESET_FLAGS[flag]}
+                    tokens = parts[run_idx + 3 :]
+                    # Presets are subcommands ("memory extract"), so match the
+                    # longest registered prefix rather than a single token.
+                    lengths = sorted(
+                        {len(key.split(" ")) for key in PRESET_FLAGS}, reverse=True
+                    )
+                    for size in lengths:
+                        if len(tokens) < size:
+                            continue
+                        candidate = " ".join(tokens[:size])
+                        if candidate in PRESET_FLAGS:
+                            return {
+                                "is_preset": True,
+                                "flag": candidate,
+                                "name": PRESET_FLAGS[candidate],
+                            }
+                    if len(tokens) == 1 and tokens[0] in LEGACY_PRESET_FLAGS:
+                        mapped = LEGACY_PRESET_FLAGS[tokens[0]]
+                        return {
+                            "is_preset": True,
+                            "flag": mapped,
+                            "name": PRESET_FLAGS[mapped],
+                        }
     return {"is_preset": False, "flag": None, "name": None}
 
 

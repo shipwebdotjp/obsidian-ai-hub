@@ -14,7 +14,7 @@ title: システムメンテナンス診断
 有効化してください。手動でも実行できます。
 
 ```bash
-uv run -m obsidian_ai_hub --system-maintenance
+uv run -m obsidian_ai_hub ops system-maintenance
 ```
 
 ## 処理の流れ

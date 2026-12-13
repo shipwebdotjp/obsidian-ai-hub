@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import sys
 from unittest.mock import patch
 
@@ -8,58 +9,50 @@ import pytest
 from obsidian_ai_hub import main as main_module
 
 
-def test_workflow_wait_requires_workflow_run(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--workflow-wait"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "requires --workflow-run" in mock_error.call_args[0][0]
+def run(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["prog", *argv])
+    return main_module.main()
 
 
-def test_workflow_ops_are_exclusive(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["prog", "--workflow-run", "wrev_1", "--workflow-import", "x.json"],
+def expect_exit(monkeypatch, capsys, argv, message):
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, argv)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+# --- Workflow -------------------------------------------------------------
+
+
+def test_workflow_timeout_requires_wait(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["workflow", "run", "wrev_1", "--timeout", "1800"],
+        "--wait",
     )
 
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "同時に指定できません" in mock_error.call_args[0][0]
 
-
-def test_workflow_timeout_requires_wait_even_at_default(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["prog", "--workflow-run", "wrev_1", "--workflow-timeout", "1800"],
+def test_workflow_op_rejects_blank_value(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["workflow", "import", ""],
+        "空でない値",
     )
 
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "requires --workflow-wait" in mock_error.call_args[0][0]
+
+def test_workflow_input_requires_name_value(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["workflow", "run", "wrev_1", "--input", "bad"],
+        "NAME=VALUE",
+    )
 
 
 def test_workflow_publish_dispatches_to_cli(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--workflow-publish", "wrev_1"])
+    monkeypatch.setattr(sys, "argv", ["prog", "workflow", "publish", "wrev_1"])
 
     with patch(
         "obsidian_ai_hub.workflow.cli.publish_revision", return_value=0
@@ -70,6 +63,9 @@ def test_workflow_publish_dispatches_to_cli(monkeypatch):
     mock_exit.assert_called_once_with(0)
 
 
+# --- Vault ----------------------------------------------------------------
+
+
 def test_vault_write_dispatches_with_file_and_overwrite(monkeypatch, tmp_path):
     content_file = tmp_path / "note.md"
     content_file.write_text("body", encoding="utf-8")
@@ -78,11 +74,12 @@ def test_vault_write_dispatches_with_file_and_overwrite(monkeypatch, tmp_path):
         "argv",
         [
             "prog",
-            "--vault-write",
+            "vault",
+            "write",
             "project/x.md",
-            "--vault-content",
+            "--content",
             str(content_file),
-            "--vault-overwrite",
+            "--overwrite",
         ],
     )
 
@@ -97,28 +94,25 @@ def test_vault_write_dispatches_with_file_and_overwrite(monkeypatch, tmp_path):
     mock_exit.assert_called_once_with(0)
 
 
-def test_vault_write_and_workflow_ops_are_exclusive(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["prog", "--vault-write", "a.md", "--workflow-publish", "wrev_1"],
+def test_vault_write_rejects_blank_path(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["vault", "write", "   "],
+        "空でない相対パス",
     )
 
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "併用できません" in mock_error.call_args[0][0]
+
+def test_vault_search_requires_query(monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, ["vault", "search"])
+    assert exc.value.code == 2
 
 
 def test_agent_create_dispatches(monkeypatch, tmp_path):
     spec = tmp_path / "agent.json"
     spec.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(sys, "argv", ["prog", "--agent-create", str(spec)])
+    monkeypatch.setattr(sys, "argv", ["prog", "agent", "create", str(spec)])
 
     with patch(
         "obsidian_ai_hub.agents.cli.main_agent_create", return_value=0
@@ -129,128 +123,35 @@ def test_agent_create_dispatches(monkeypatch, tmp_path):
     mock_exit.assert_called_once_with(0)
 
 
-def test_task_agent_rejects_new_operation_flags(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["prog", "--task-agent", "do it", "--workflow-publish", "wrev_1"],
+# --- Research -------------------------------------------------------------
+
+
+def test_research_run_requires_theme(monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, ["research", "run"])
+    assert exc.value.code == 2
+
+
+def test_research_project_mode_requires_project_id(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["research", "run", "--theme", "テーマ", "--mode", "project"],
+        "--project-id",
     )
 
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "cannot be combined" in mock_error.call_args[0][0]
 
-
-def test_workflow_op_rejects_blank_value(monkeypatch):
-    monkeypatch.setattr(
-        sys, "argv", ["prog", "--workflow-import", "", "--workflow-run", "wrev_1"]
-    )
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "空でない値" in mock_error.call_args[0][0]
-
-
-def test_workflow_input_requires_name_value(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["prog", "--workflow-run", "wrev_1", "--workflow-input", "bad"],
-    )
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "NAME=VALUE" in mock_error.call_args[0][0]
-
-
-def test_research_agent_cli_requires_theme(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--research-agent"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--research-agent requires --theme" in mock_error.call_args[0][0]
-
-
-def test_research_agent_project_mode_requires_project_id(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["prog", "--research-agent", "--theme", "テーマ", "--research-mode", "project"],
-    )
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--project-id が必要" in mock_error.call_args[0][0]
-
-
-def test_research_mode_requires_research_agent(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--research-mode", "deep"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--research-mode requires --research-agent" in mock_error.call_args[0][0]
-
-
-def test_project_id_requires_coding_or_research_agent(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--project-id", "1"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--project-id requires --coding or --research-agent" in mock_error.call_args[0][0]
-
-
-def test_research_agent_cli_passes_mode_and_project_id(monkeypatch, test_memory_db_path):
+def test_research_run_passes_mode_and_project_id(monkeypatch, test_memory_db_path):
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "prog",
-            "--research-agent",
+            "research",
+            "run",
             "--theme",
             "テーマ",
-            "--research-mode",
+            "--mode",
             "project",
             "--project-id",
             "42",
@@ -273,36 +174,11 @@ def test_research_agent_cli_passes_mode_and_project_id(monkeypatch, test_memory_
     )
 
 
-def test_vault_search_cli_requires_query(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--vault-search"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--vault-search requires --query" in mock_error.call_args[0][0]
-
-
-def test_query_requires_vault_search(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--query", "test"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--query requires --vault-search" in mock_error.call_args[0][0]
+# --- Server ---------------------------------------------------------------
 
 
 def test_serve_without_token_fails_closed(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--serve"])
+    monkeypatch.setattr(sys, "argv", ["prog", "ops", "serve"])
     monkeypatch.delenv("OBSIDIAN_AI_HUB_API_TOKEN", raising=False)
 
     with pytest.raises(RuntimeError, match="OBSIDIAN_AI_HUB_API_TOKEN is required"):
@@ -310,7 +186,7 @@ def test_serve_without_token_fails_closed(monkeypatch):
 
 
 def test_serve_without_debug_uses_no_reload_info_log(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--serve"])
+    monkeypatch.setattr(sys, "argv", ["prog", "ops", "serve"])
     monkeypatch.setenv("OBSIDIAN_AI_HUB_API_TOKEN", "test-api-token")
 
     with (
@@ -326,7 +202,7 @@ def test_serve_without_debug_uses_no_reload_info_log(monkeypatch):
 
 
 def test_serve_with_debug_uses_reload_and_debug_log(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--serve", "--debug"])
+    monkeypatch.setattr(sys, "argv", ["prog", "ops", "serve", "--debug"])
     monkeypatch.setenv("OBSIDIAN_AI_HUB_API_TOKEN", "test-api-token")
 
     with patch("uvicorn.run") as mock_uvicorn:
@@ -340,8 +216,11 @@ def test_serve_with_debug_uses_reload_and_debug_log(monkeypatch):
     assert kwargs.get("factory") is True
 
 
-def test_cli_execution_logging_success_and_failure(monkeypatch, test_memory_db_path):
-    monkeypatch.setattr(sys, "argv", ["prog", "--sync-vault"])
+# --- Execution logging ----------------------------------------------------
+
+
+def test_cli_execution_logging_success(monkeypatch, test_memory_db_path):
+    monkeypatch.setattr(sys, "argv", ["prog", "sync", "vault"])
 
     from obsidian_ai_hub.utils import execution_logger
 
@@ -358,11 +237,13 @@ def test_cli_execution_logging_success_and_failure(monkeypatch, test_memory_db_p
 
 
 def test_cli_execution_logging_failure(monkeypatch, test_memory_db_path):
-    monkeypatch.setattr(sys, "argv", ["prog", "--sync-vault"])
+    monkeypatch.setattr(sys, "argv", ["prog", "sync", "vault"])
 
     from obsidian_ai_hub.utils import execution_logger
 
-    with patch.object(main_module.sync_valut, "main", side_effect=ValueError("Sync failed")) as mock_sync:
+    with patch.object(
+        main_module.sync_valut, "main", side_effect=ValueError("Sync failed")
+    ) as mock_sync:
         try:
             main_module.main()
         except ValueError:
@@ -380,48 +261,28 @@ def test_cli_execution_logging_failure(monkeypatch, test_memory_db_path):
     assert detail["traceback"] is not None
 
 
-def test_agent_chat_cli_requires_agent_id(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--agent-chat"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--agent-chat requires --agent-id AGENT_ID" in mock_error.call_args[0][0]
+# --- Agent chat -----------------------------------------------------------
 
 
-def test_agent_chat_cli_disallows_other_execution_flags(monkeypatch):
-    monkeypatch.setattr(
-        sys, "argv", ["prog", "--agent-chat", "--agent-id", "agent_123", "--sync-vault"]
-    )
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit
-        with patch.object(sys, "exit"):
-            try:
-                main_module.main()
-            except SystemExit:
-                pass
-        mock_error.assert_called_once()
-        assert "--agent-chat cannot be combined" in mock_error.call_args[0][0]
+def test_agent_chat_requires_agent_id(monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, ["agent", "chat"])
+    assert exc.value.code == 2
 
 
-def test_agent_chat_cli_delegates_to_cli_module(monkeypatch):
+def test_agent_chat_delegates_to_cli_module(monkeypatch):
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "prog",
-            "--agent-chat",
+            "agent",
+            "chat",
             "--agent-id",
             "agent_123",
-            "--agent-prompt",
+            "--prompt",
             "Hello",
-            "--agent-output",
+            "--output",
             "json",
         ],
     )
@@ -439,8 +300,11 @@ def test_agent_chat_cli_delegates_to_cli_module(monkeypatch):
     )
 
 
+# --- Backup ---------------------------------------------------------------
+
+
 def test_backup_failure_is_recorded_in_execution_log(monkeypatch, test_memory_db_path):
-    monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
+    monkeypatch.setattr(sys, "argv", ["prog", "backup", "run"])
 
     from obsidian_ai_hub.utils import execution_logger
 
@@ -466,7 +330,7 @@ def test_backup_failure_is_recorded_in_execution_log(monkeypatch, test_memory_db
 def test_backup_partial_failure_records_targets_and_summary(
     monkeypatch, test_memory_db_path
 ):
-    monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
+    monkeypatch.setattr(sys, "argv", ["prog", "backup", "run"])
 
     from obsidian_ai_hub.backup.service import (
         BackupError,
@@ -512,7 +376,7 @@ def test_backup_partial_failure_records_targets_and_summary(
 
 
 def test_backup_success_records_targets(monkeypatch, test_memory_db_path):
-    monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
+    monkeypatch.setattr(sys, "argv", ["prog", "backup", "run"])
 
     from obsidian_ai_hub.backup.service import BackupReport, BackupTargetResult
     from obsidian_ai_hub.utils import execution_logger
@@ -537,8 +401,10 @@ def test_backup_success_records_targets(monkeypatch, test_memory_db_path):
     assert len(detail["backup_targets"]) == 1
 
 
-def test_backup_keyboard_interrupt_is_recorded_as_failed(monkeypatch, test_memory_db_path):
-    monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
+def test_backup_keyboard_interrupt_is_recorded_as_failed(
+    monkeypatch, test_memory_db_path
+):
+    monkeypatch.setattr(sys, "argv", ["prog", "backup", "run"])
 
     from obsidian_ai_hub.utils import execution_logger
 
@@ -555,7 +421,7 @@ def test_backup_keyboard_interrupt_is_recorded_as_failed(monkeypatch, test_memor
 
 
 def test_backup_clean_exit_is_recorded_as_succeeded(monkeypatch, test_memory_db_path):
-    monkeypatch.setattr(sys, "argv", ["prog", "--backup"])
+    monkeypatch.setattr(sys, "argv", ["prog", "backup", "run"])
 
     from obsidian_ai_hub.utils import execution_logger
 
@@ -570,10 +436,13 @@ def test_backup_clean_exit_is_recorded_as_succeeded(monkeypatch, test_memory_db_
     assert detail["status"] == "succeeded"
 
 
-# --- Coding CLI tests ---
+# --- Coding ---------------------------------------------------------------
+
 
 def test_coding_new_session_delegates_to_cli_module(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "--project-id", "42", "hello", "world"])
+    monkeypatch.setattr(
+        sys, "argv", ["prog", "coding", "run", "--project-id", "42", "hello", "world"]
+    )
 
     from obsidian_ai_hub.coding import cli as coding_cli
 
@@ -589,7 +458,11 @@ def test_coding_new_session_delegates_to_cli_module(monkeypatch):
 
 
 def test_coding_resume_session_delegates_without_project_id(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "--resume-session", "cses_abc123", "続きの作業"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["prog", "coding", "run", "--resume", "cses_abc123", "続きの作業"],
+    )
 
     from obsidian_ai_hub.coding import cli as coding_cli
 
@@ -603,40 +476,32 @@ def test_coding_resume_session_delegates_without_project_id(monkeypatch):
     assert kwargs["prompt"] == "続きの作業"
 
 
-def test_coding_rejects_both_project_and_resume(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "--project-id", "1", "--resume-session", "cses_xxx", "prompt"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        try:
-            main_module.main()
-        except SystemExit as e:
-            assert e.code == 2
-        mock_error.assert_called_once()
-        assert "併用できません" in mock_error.call_args[0][0]
+def test_coding_rejects_both_project_and_resume(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["coding", "run", "--project-id", "1", "--resume", "cses_xxx", "prompt"],
+        "併用できません",
+    )
 
 
-def test_coding_new_requires_project_id(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "prompt text"])
-
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        try:
-            main_module.main()
-        except SystemExit as e:
-            assert e.code == 2
-        mock_error.assert_called_once()
-        assert "--project-id が必要" in mock_error.call_args[0][0]
+def test_coding_new_requires_project_id(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["coding", "run", "prompt text"],
+        "--project-id",
+    )
 
 
 def test_coding_positional_plus_stdin_combined(monkeypatch):
-    import io
-
     stdin_data = "stdin line1\nstdin line2\n"
     fake_stdin = io.StringIO(stdin_data)
     fake_stdin.isatty = lambda: False  # type: ignore[attr-defined]
     monkeypatch.setattr(sys, "stdin", fake_stdin)
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "--project-id", "42", "pos1", "pos2"])
+    monkeypatch.setattr(
+        sys, "argv", ["prog", "coding", "run", "--project-id", "42", "pos1", "pos2"]
+    )
 
     from obsidian_ai_hub.coding import cli as coding_cli
 
@@ -650,13 +515,11 @@ def test_coding_positional_plus_stdin_combined(monkeypatch):
 
 
 def test_coding_stdin_only_when_not_tty(monkeypatch):
-    import io
-
     stdin_data = "only stdin\n"
     fake_stdin = io.StringIO(stdin_data)
     fake_stdin.isatty = lambda: False  # type: ignore[attr-defined]
     monkeypatch.setattr(sys, "stdin", fake_stdin)
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "--project-id", "42"])
+    monkeypatch.setattr(sys, "argv", ["prog", "coding", "run", "--project-id", "42"])
 
     from obsidian_ai_hub.coding import cli as coding_cli
 
@@ -667,51 +530,46 @@ def test_coding_stdin_only_when_not_tty(monkeypatch):
     assert kwargs["prompt"] == "only stdin"
 
 
-def test_coding_empty_prompt_rejected(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "--project-id", "42"])
-    # Ensure stdin is TTY so no read
-    import io
-
+def test_coding_empty_prompt_rejected(monkeypatch, capsys):
     fake_stdin = io.StringIO("")
     fake_stdin.isatty = lambda: True  # type: ignore[attr-defined]
     monkeypatch.setattr(sys, "stdin", fake_stdin)
 
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        try:
-            main_module.main()
-        except SystemExit as e:
-            assert e.code == 2
-        mock_error.assert_called_once()
-        assert "プロンプトが空" in mock_error.call_args[0][0]
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["coding", "run", "--project-id", "42"],
+        "プロンプトが空",
+    )
 
 
-def test_coding_whitespace_prompt_rejected(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--coding", "--project-id", "42", "   "])
-    import io
-
+def test_coding_whitespace_prompt_rejected(monkeypatch, capsys):
     fake_stdin = io.StringIO("   \n")
     fake_stdin.isatty = lambda: False  # type: ignore[attr-defined]
     monkeypatch.setattr(sys, "stdin", fake_stdin)
 
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        try:
-            main_module.main()
-        except SystemExit as e:
-            assert e.code == 2
-        mock_error.assert_called_once()
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["coding", "run", "--project-id", "42", "   "],
+        "プロンプトが空",
+    )
 
 
-def test_non_coding_positional_rejected(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["prog", "--sync-vault", "unexpected_arg"])
+# --- Routing --------------------------------------------------------------
 
-    with patch("argparse.ArgumentParser.error") as mock_error:
-        mock_error.side_effect = SystemExit(2)
-        try:
-            main_module.main()
-        except SystemExit as e:
-            assert e.code == 2
-        mock_error.assert_called_once()
-        assert "unexpected positional arguments" in mock_error.call_args[0][0]
-        assert "unexpected_arg" in mock_error.call_args[0][0]
+
+def test_unknown_command_is_rejected(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["prog", "--summerize-day"])
+
+    assert main_module.main() == 2
+    assert "unknown command" in capsys.readouterr().err
+
+
+def test_task_run_rejects_blank_text(monkeypatch, capsys):
+    expect_exit(
+        monkeypatch,
+        capsys,
+        ["task", "run", "   "],
+        "空でない TEXT",
+    )

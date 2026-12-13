@@ -77,7 +77,7 @@ def test_get_recurring_jobs_with_preset_and_custom(clean_job_env, web_client):
             "id": "job_preset",
             "enabled": True,
             "schedule": {"type": "minutely", "second": 0},
-            "command": "uv --directory /some/base run -m obsidian_ai_hub --merge-inbox"
+            "command": "uv --directory /some/base run -m obsidian_ai_hub inbox merge"
         },
         {
             "id": "job_custom",
@@ -95,7 +95,7 @@ def test_get_recurring_jobs_with_preset_and_custom(clean_job_env, web_client):
 
     preset_job = next(t for t in body["jobs"] if t["id"] == "job_preset")
     assert preset_job["is_preset"] is True
-    assert preset_job["preset_flag"] == "--merge-inbox"
+    assert preset_job["preset_flag"] == "inbox merge"
     assert preset_job["preset_name"] == "Inbox取り込み"
     assert preset_job["next_run"] is not None
 
@@ -134,7 +134,7 @@ def test_update_recurring_jobs_success_and_arming(clean_job_env, web_client):
             "id": "job_unchanged",
             "enabled": True,
             "schedule": {"type": "hourly", "minute": 0},
-            "command": "uv --directory /app run -m obsidian_ai_hub --backup"
+            "command": "uv --directory /app run -m obsidian_ai_hub backup run"
         },
         {
             "id": "job_to_change",
@@ -162,7 +162,7 @@ def test_update_recurring_jobs_success_and_arming(clean_job_env, web_client):
             "id": "job_unchanged",
             "enabled": True,
             "schedule": {"type": "hourly", "minute": 0},
-            "command": "uv --directory /app run -m obsidian_ai_hub --backup"
+            "command": "uv --directory /app run -m obsidian_ai_hub backup run"
         },
         {
             "id": "job_to_change",
@@ -421,12 +421,12 @@ def test_preview_command_success(web_client):
 
 def test_preview_command_preset(web_client):
     res = web_client.post("/api/v1/scheduler-jobs/preview", json={
-        "command": "uv --directory /app run -m obsidian_ai_hub --merge-inbox"
+        "command": "uv --directory /app run -m obsidian_ai_hub inbox merge"
     })
     assert res.status_code == 200
     body = res.json()
     assert body["is_preset"] is True
-    assert body["preset_flag"] == "--merge-inbox"
+    assert body["preset_flag"] == "inbox merge"
     assert body["preset_name"] == "Inbox取り込み"
 
 

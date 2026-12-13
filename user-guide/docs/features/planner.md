@@ -12,7 +12,7 @@ AI が生成した提案、自分で記録した時間ログをカレンダー�
 ## 提案を生成する
 
 ```bash
-uv run -m obsidian_ai_hub --generate-planner-proposals
+uv run -m obsidian_ai_hub planner proposals
 ```
 
 提案の材料は日次ノート（直近7日）に **自分で書いた用件** だけです。
@@ -32,7 +32,7 @@ uv run -m obsidian_ai_hub --generate-planner-proposals
 ### 生成内容を確認する（保存しない）
 
 ```bash
-uv run -m obsidian_ai_hub --planner-dry-run
+uv run -m obsidian_ai_hub planner dry-run
 ```
 
 候補と、保存されなかった理由（`ref_not_found` / `evidence_missing` / `duplicate_active` / `rationale_has_ref` など）を
@@ -148,7 +148,7 @@ Copilot の活動ログ（15分ごとの観測）から、まとまった作業�
 - 通常は自動で動きます。手動で再実行したいときは次のコマンドを使います。
 
 ```bash
-uv run -m obsidian_ai_hub --materialize-planner-recurring
+uv run -m obsidian_ai_hub planner materialize
 ```
 
 ## 提案を処理する

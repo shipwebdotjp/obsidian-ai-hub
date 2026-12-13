@@ -87,8 +87,8 @@ AIエージェント、Task Agent、ワークフローの Capability Node から
 
 サマリは次の CLI からも生成できます。
 
-- [日次・週次・月次サマリ](../daily/summaries.md): `--summerize-day` / `--summerize-week` / `--summerize-month`
-- 週次レビュー下書き（`--review-draft`）
+- [日次・週次・月次サマリ](../daily/summaries.md): `summary day` / `summary week` / `summary month`
+- 週次レビュー下書き（`summary review-draft`）
 
 ## 次に読む
 

@@ -208,7 +208,7 @@ def test_reclaim_expired_leases_and_repeated_execution_safety(test_memory_db_pat
 
 
 def test_dispatch_cli_flag_processes_runs(test_memory_db_path, monkeypatch):
-    """Invoking main() with --hitl-dispatch processes a ready_to_resume run to completion."""
+    """Invoking main() with `hitl dispatch` processes a ready_to_resume run to completion."""
     conn = get_db_connection()
     try:
         run_id = "run_cli_flag"
@@ -231,7 +231,7 @@ def test_dispatch_cli_flag_processes_runs(test_memory_db_path, monkeypatch):
 
         hitl.register_handler("cli_handler", cli_handler)
 
-        monkeypatch.setattr("sys.argv", ["obsidian-ai-hub", "--hitl-dispatch"])
+        monkeypatch.setattr("sys.argv", ["obsidian-ai-hub", "hitl", "dispatch"])
         from obsidian_ai_hub.main import main
         main()
 

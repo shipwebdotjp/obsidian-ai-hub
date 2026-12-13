@@ -75,7 +75,7 @@ Vault ファイルとの同期を管理します。
 正規レコードへ統合し、Vault の属性を人物へ反映します。
 
 ```bash
-uv run -m obsidian_ai_hub --sync-people
+uv run -m obsidian_ai_hub sync people
 ```
 
 ## 次に読む

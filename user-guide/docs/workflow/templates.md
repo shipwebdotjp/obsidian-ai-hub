@@ -49,7 +49,7 @@ package の `version` は `1` 固定で、それ以外の `version` は受け付
   draft は export できません。
 - **import**: **ワークフロー** 一覧の **JSON/YAML を import** でファイルを選びます。
   import は常に **新しい Workflow の下書き** を作り、既存の Workflow・Revision・Run は変更しません。
-  CLI では `--workflow-import` で取り込み、`--workflow-validate` / `--workflow-publish` で
+  CLI では `workflow import` で取り込み、`workflow validate` / `workflow publish` で
   検証・公開できます（[CLI リファレンス](../reference/cli.md)）。
 
 package に含まれるのは `format` / `version` / `name` / `description` / `inputs_schema` /

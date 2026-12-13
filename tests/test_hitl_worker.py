@@ -139,7 +139,7 @@ def test_settle_run_outcome_conditions(test_memory_db_path):
 
 
 def test_main_cli_hitl_worker(monkeypatch):
-    """Test main() CLI invocation with --hitl-worker propagates worker exit code."""
+    """Test main() CLI invocation with `hitl worker` propagates worker exit code."""
     called = {}
 
     def mock_run_hitl_worker_cli():
@@ -147,12 +147,9 @@ def test_main_cli_hitl_worker(monkeypatch):
         return 0
 
     monkeypatch.setattr("obsidian_ai_hub.hitl.worker.run_hitl_worker_cli", mock_run_hitl_worker_cli)
-    monkeypatch.setattr("sys.argv", ["obsidian_ai_hub", "--hitl-worker"])
+    monkeypatch.setattr("sys.argv", ["obsidian_ai_hub", "hitl", "worker"])
 
-    with pytest.raises(SystemExit) as exc_info:
-        main()
-
-    assert exc_info.value.code == 0
+    assert main() == 0
     assert called.get("run") is True
 
 

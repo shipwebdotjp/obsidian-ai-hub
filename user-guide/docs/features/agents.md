@@ -201,22 +201,22 @@ Web UI を開かずに、1ターンの会話やエージェントの作成がで
 
 ```bash
 # 既存エージェントへ1ターン送信する
-uv run -m obsidian_ai_hub --agent-chat --agent-id agent_xxxxxxxxxxxx \
-  --agent-prompt "今日の予定を整理して"
+uv run -m obsidian_ai_hub agent chat --agent-id agent_xxxxxxxxxxxx \
+  --prompt "今日の予定を整理して"
 
 # 標準入力からプロンプトを渡す
-cat prompt.txt | uv run -m obsidian_ai_hub --agent-chat --agent-id agent_xxxxxxxxxxxx
+cat prompt.txt | uv run -m obsidian_ai_hub agent chat --agent-id agent_xxxxxxxxxxxx
 
 # 前回のセッションを再開する
-uv run -m obsidian_ai_hub --agent-chat --agent-id agent_xxxxxxxxxxxx \
-  --resume-session asess_xxxxxxxxxxxx --agent-prompt "続きを進めて"
+uv run -m obsidian_ai_hub agent chat --agent-id agent_xxxxxxxxxxxx \
+  --resume asess_xxxxxxxxxxxx --prompt "続きを進めて"
 ```
 
-- `--agent-output json` を付けると、セッション・メッセージ・実行結果・HITL Run・ツール呼び出しを JSON で出力します。
-- `--agent-create` は JSON ファイルからエージェントを作成します。`name` と `system_prompt` が必須で、`tool_ids` / `delegate_agent_ids` / `provider` / `model` / `advanced_params` / `default_vault_ids` を任意で指定できます。
+- `--output json` を付けると、セッション・メッセージ・実行結果・HITL Run・ツール呼び出しを JSON で出力します。
+- `agent create` は JSON ファイルからエージェントを作成します。`name` と `system_prompt` が必須で、`tool_ids` / `delegate_agent_ids` / `provider` / `model` / `advanced_params` / `default_vault_ids` を任意で指定できます。
 
 ```bash
-uv run -m obsidian_ai_hub --agent-create agent.json
+uv run -m obsidian_ai_hub agent create agent.json
 ```
 
 ```json

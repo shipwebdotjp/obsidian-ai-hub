@@ -10,7 +10,7 @@ title: サーバーと Web UI
 ```bash
 make serve
 # または
-uv run -m obsidian_ai_hub --serve
+uv run -m obsidian_ai_hub ops serve
 ```
 
 既定では `http://127.0.0.1:8765` で待ち受けます。ブラウザで開いてください。
@@ -24,18 +24,18 @@ uv run -m obsidian_ai_hub --serve
 
 | オプション | 既定 | 説明 |
 | --- | --- | --- |
-| `--serve-host` | `OBSIDIAN_AI_HUB_HOST` または `127.0.0.1` | 待ち受けアドレス |
-| `--serve-port` | `OBSIDIAN_AI_HUB_PORT` または `8765` | 待ち受けポート |
-| `--debug` | 無効 | `--serve` と併用すると自動リロードと詳細ログを有効化 |
+| `ops serve-host` | `OBSIDIAN_AI_HUB_HOST` または `127.0.0.1` | 待ち受けアドレス |
+| `ops serve-port` | `OBSIDIAN_AI_HUB_PORT` または `8765` | 待ち受けポート |
+| `--debug` | 無効 | `ops serve` と併用すると自動リロードと詳細ログを有効化 |
 
 ```bash
-uv run -m obsidian_ai_hub --serve --serve-port 9000
-uv run -m obsidian_ai_hub --serve --debug
+uv run -m obsidian_ai_hub ops serve --port 9000
+uv run -m obsidian_ai_hub ops serve --debug
 ```
 
-`--serve-host` で外部に公開する場合は、リバースプロキシ等で TLS を終端し、
+`ops serve-host` で外部に公開する場合は、リバースプロキシ等で TLS を終端し、
 `OBSIDIAN_AI_HUB_API_TOKEN` を設定したうえで利用してください。この Mac の外から使う場合は、
-`--serve-host` を外部アドレスにせず、Tailscale Serve などのプライベートな経路でループバックへ
+`ops serve-host` を外部アドレスにせず、Tailscale Serve などのプライベートな経路でループバックへ
 転送する構成にできます。
 
 ### フロントエンド開発
@@ -44,7 +44,7 @@ uv run -m obsidian_ai_hub --serve --debug
 API リクエストは `http://127.0.0.1:8765` へプロキシされます。
 
 ```bash
-uv run -m obsidian_ai_hub --serve --debug
+uv run -m obsidian_ai_hub ops serve --debug
 ```
 
 ```bash

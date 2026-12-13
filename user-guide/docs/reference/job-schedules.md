@@ -56,7 +56,7 @@ cron 式やインターバル（`interval`）は指定できません。
   schedule:
     type: minutely
     second: 0
-  command: uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub --merge-inbox
+  command: uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub inbox merge
 ```
 
 平日 8 時から 18 時台まで 15 分おきで実行する例です。

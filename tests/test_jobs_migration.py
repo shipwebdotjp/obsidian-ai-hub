@@ -397,6 +397,17 @@ def test_frontend_preset_options_match_backend():
     frontend = (repo_root / "frontend" / "src" / "features" / "jobs" / "JobPage.tsx").read_text(
         encoding="utf-8"
     )
-    ui_flags = sorted(set(re.findall(r'flag: "(--[a-z-]+)"', frontend)))
+    ui_flags = sorted(set(re.findall(r'command: "([a-z][a-z- ]*[a-z])"', frontend)))
     assert ui_flags == sorted(recurring.PRESET_FLAGS.keys())
     assert "--notify-calendar-event" not in ui_flags
+
+
+def test_legacy_preset_command_is_recognised():
+    """Flag-form commands from the old UI still surface as their preset."""
+    from obsidian_ai_hub.scheduler_jobs import recurring
+
+    info = recurring.get_command_preset_info(
+        "uv --directory /app run -m obsidian_ai_hub --backup"
+    )
+    assert info == {"is_preset": True, "flag": "backup run", "name": "バックアップ"}
+    assert recurring.find_legacy_flags("uv run -m obsidian_ai_hub --backup") == ["--backup"]

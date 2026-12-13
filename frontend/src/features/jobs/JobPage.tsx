@@ -19,8 +19,8 @@ import TokenPrompt from "../../components/TokenPrompt";
 import { toRecurringJobUpdate, toRecurringJobUpdates } from "./recurringJobPayload";
 
 // Keep in sync with backend PRESET_FLAGS (scheduler_jobs/recurring.py).
-// Every flag here must exist as an argparse flag in main.py; otherwise the
-// generated command fails at runtime.
+// Every command here must exist as a CLI subcommand; otherwise the generated
+// command fails at runtime.
 // Reject anything that is not a JSON object; returns null on parse/shape error.
 function parseJsonObjectInput(raw: string): Record<string, unknown> | null {
   try {
@@ -139,33 +139,35 @@ function renderLatestDispatch(dispatch: DispatchInfo) {
   );
 }
 
+const DEFAULT_PRESET = "inbox merge";
+
 const PRESET_OPTIONS = [
-  { name: "Inbox取り込み", flag: "--merge-inbox" },
-  { name: "日次サマリ", flag: "--summerize-day" },
-  { name: "週次サマリ", flag: "--summerize-week" },
-  { name: "月次サマリ", flag: "--summerize-month" },
-  { name: "今日の目標作成", flag: "--make-target" },
-  { name: "今日の予定・タスク書き込み", flag: "--write-today-schedule" },
-  { name: "今日の予定通知", flag: "--notify-today-schedule" },
-  { name: "バックアップ", flag: "--backup" },
-  { name: "Vault同期", flag: "--sync-vault" },
-  { name: "人物同期", flag: "--sync-people" },
-  { name: "ナレッジ同期", flag: "--sync-knowledge" },
-  { name: "Vault索引再構築", flag: "--rebuild-vault" },
-  { name: "記憶索引再構築", flag: "--rebuild-retrieval-index" },
-  { name: "レビュー下書き作成", flag: "--review-draft" },
-  { name: "記憶候補抽出", flag: "--memory-extract" },
-  { name: "記憶インタビュー生成", flag: "--memory-interview" },
-  { name: "長期記憶メンテナンス", flag: "--memory-maintain" },
-  { name: "Copilotプロファイル生成", flag: "--render-copilot-profile" },
-  { name: "リサーチテーマ提案", flag: "--suggest-research-theme" },
-  { name: "AIプランナー提案生成", flag: "--generate-planner-proposals" },
-  { name: "活動ログ記録", flag: "--log-activity" },
-  { name: "LINE取り込みスキャン", flag: "--scan-line-inbox" },
-  { name: "HITL配送", flag: "--hitl-dispatch" },
-  { name: "システムメンテナンス診断", flag: "--system-maintenance" },
-  { name: "LINE記録クリーンアップ", flag: "--cleanup-line-webhooks" },
-  { name: "実行ログクリーンアップ", flag: "--cleanup-execution-logs" },
+  { name: "Inbox取り込み", command: "inbox merge" },
+  { name: "日次サマリ", command: "summary day" },
+  { name: "週次サマリ", command: "summary week" },
+  { name: "月次サマリ", command: "summary month" },
+  { name: "今日の目標作成", command: "daily target" },
+  { name: "今日の予定・タスク書き込み", command: "daily schedule-write" },
+  { name: "今日の予定通知", command: "daily schedule-notify" },
+  { name: "バックアップ", command: "backup run" },
+  { name: "Vault同期", command: "sync vault" },
+  { name: "人物同期", command: "sync people" },
+  { name: "ナレッジ同期", command: "sync knowledge" },
+  { name: "Vault索引再構築", command: "vault rebuild" },
+  { name: "記憶索引再構築", command: "sync retrieval-index" },
+  { name: "レビュー下書き作成", command: "summary review-draft" },
+  { name: "記憶候補抽出", command: "memory extract" },
+  { name: "記憶インタビュー生成", command: "memory interview" },
+  { name: "長期記憶メンテナンス", command: "memory maintain" },
+  { name: "Copilotプロファイル生成", command: "memory profile" },
+  { name: "リサーチテーマ提案", command: "research theme-suggest" },
+  { name: "AIプランナー提案生成", command: "planner proposals" },
+  { name: "活動ログ記録", command: "activity log" },
+  { name: "LINE取り込みスキャン", command: "line scan-inbox" },
+  { name: "HITL配送", command: "hitl dispatch" },
+  { name: "システムメンテナンス診断", command: "ops system-maintenance" },
+  { name: "LINE記録クリーンアップ", command: "line cleanup-webhooks" },
+  { name: "実行ログクリーンアップ", command: "ops cleanup-execution-logs" },
 ];
 
 export default function JobPage() {
@@ -193,7 +195,7 @@ export default function JobPage() {
 
   // Command state
   const [commandMode, setCommandMode] = useState<"preset" | "detailed">("preset");
-  const [formPresetFlag, setFormPresetFlag] = useState("--merge-inbox");
+  const [formPresetCommand, setFormPresetCommand] = useState(DEFAULT_PRESET);
   const [formDetailedCommand, setFormDetailedCommand] = useState("");
   const [previewSegments, setPreviewSegments] = useState<CommandSegment[]>([]);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -456,7 +458,7 @@ export default function JobPage() {
       setFormWorkflowId("");
       setFormWorkflowInputs("{}");
       setCommandMode("preset");
-      setFormPresetFlag("--merge-inbox");
+      setFormPresetCommand(DEFAULT_PRESET);
       setFormDetailedCommand("");
       setPreviewSegments([]);
       setPreviewError(null);
@@ -468,7 +470,7 @@ export default function JobPage() {
       // Reset the hidden command editor so switching the target back to
       // コマンド cannot inherit the previously edited job's command.
       setCommandMode("preset");
-      setFormPresetFlag("--merge-inbox");
+      setFormPresetCommand(DEFAULT_PRESET);
       setFormDetailedCommand("");
       setPreviewSegments([]);
       setPreviewError(null);
@@ -479,11 +481,11 @@ export default function JobPage() {
       setFormTaskPrompt("");
       if (job.is_preset && job.preset_flag) {
         setCommandMode("preset");
-        setFormPresetFlag(job.preset_flag);
+        setFormPresetCommand(job.preset_flag);
         setFormDetailedCommand("");
       } else {
         setCommandMode("detailed");
-        setFormPresetFlag("--merge-inbox");
+        setFormPresetCommand(DEFAULT_PRESET);
         setFormDetailedCommand(job.command ?? "");
       }
     }
@@ -502,7 +504,7 @@ export default function JobPage() {
     setFormDay("1");
 
     setCommandMode("preset");
-    setFormPresetFlag("--merge-inbox");
+    setFormPresetCommand(DEFAULT_PRESET);
     setFormDetailedCommand("");
     setPreviewSegments([]);
     setPreviewError(null);
@@ -680,7 +682,7 @@ export default function JobPage() {
         return;
       }
       const baseDir = m[1];
-      newJob.command = `uv --directory "${baseDir.replace(/"/g, '\\"')}" run -m obsidian_ai_hub ${formPresetFlag}`;
+      newJob.command = `uv --directory "${baseDir.replace(/"/g, '\\"')}" run -m obsidian_ai_hub ${formPresetCommand}`;
     } else {
       newJob.command = formDetailedCommand;
     }
@@ -1566,14 +1568,14 @@ export default function JobPage() {
                       プリセット一覧
                     </label>
                     <select
-                      value={formPresetFlag}
-                      onChange={(e) => setFormPresetFlag(e.target.value)}
+                      value={formPresetCommand}
+                      onChange={(e) => setFormPresetCommand(e.target.value)}
                       disabled={saving}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
                     >
                       {PRESET_OPTIONS.map((p) => (
-                        <option key={p.flag} value={p.flag}>
-                          {p.name} ({p.flag})
+                        <option key={p.command} value={p.command}>
+                          {p.name} ({p.command})
                         </option>
                       ))}
                     </select>

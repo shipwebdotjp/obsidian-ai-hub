@@ -10,21 +10,21 @@ title: サマリ
 
 ## 日次サマリ
 
-前日のデイリーノートを対象に生成します。日付を指定する場合は `--day-date`（`YYYY-MM-DD`）を使います。
+前日のデイリーノートを対象に生成します。日付を指定する場合は `--date`（`YYYY-MM-DD`）を使います。
 プランナーで確定した時間記録（`status='recorded'`）がある場合は、その日の実績としてプロンプトに渡します。活動ログ候補、やらなかった記録、削除済みの記録、未来の予定は渡しません。
 
 ```bash
-uv run -m obsidian_ai_hub --summerize-day
-uv run -m obsidian_ai_hub --summerize-day --day-date 2026-07-15
+uv run -m obsidian_ai_hub summary day
+uv run -m obsidian_ai_hub summary day --date 2026-07-15
 ```
 
 ## 週次サマリ
 
-指定した週のサマリを生成します。`--week-date` にはその週の任意の日付（`YYYY-MM-DD`）を渡します。省略した場合は今週が対象です。
+指定した週のサマリを生成します。`--date` にはその週の任意の日付（`YYYY-MM-DD`）を渡します。省略した場合は今週が対象です。
 
 ```bash
-uv run -m obsidian_ai_hub --summerize-week
-uv run -m obsidian_ai_hub --summerize-week --week-date 2026-06-15
+uv run -m obsidian_ai_hub summary week
+uv run -m obsidian_ai_hub summary week --date 2026-06-15
 ```
 
 ## 月次サマリ
@@ -32,8 +32,8 @@ uv run -m obsidian_ai_hub --summerize-week --week-date 2026-06-15
 前月分を生成します。`--month` で `YYYY-MM` を指定できます。
 
 ```bash
-uv run -m obsidian_ai_hub --summerize-month
-uv run -m obsidian_ai_hub --summerize-month --month 2026-07
+uv run -m obsidian_ai_hub summary month
+uv run -m obsidian_ai_hub summary month --month 2026-07
 ```
 
 対象月と重なる週次サマリが 1 件もない場合、月次サマリは生成せずに入力不足エラーで終了します。
@@ -45,12 +45,12 @@ uv run -m obsidian_ai_hub --summerize-month --month 2026-07
 ## 週次レビューの下書きと週次チェックイン
 
 週次ノートの `result::` 行が空の週に対して、レビュー下書きを生成し、`result::` の直下に保存します。
-下書き本文は LINE へ送りません。`--review-draft` は下書きの保存に続けて、同じ週の週次チェックイン
+下書き本文は LINE へ送りません。`summary review-draft` は下書きの保存に続けて、同じ週の週次チェックイン
 （HITL Run）を作成します。
 
 ```bash
-uv run -m obsidian_ai_hub --review-draft
-uv run -m obsidian_ai_hub --review-draft --review-week-date 2026-07-12
+uv run -m obsidian_ai_hub summary review-draft
+uv run -m obsidian_ai_hub summary review-draft --date 2026-07-12
 ```
 
 週次ノートは、その週の月曜日が属する月のフォルダに保存・参照されます（年と週番号は ISO 年・ISO 週番号のままです）。
@@ -75,7 +75,7 @@ LINE には下書き本文ではなくチェックインへのリンクを通知
 
 日次・週次・月次のサマリには長期記憶を注入しません。対象期間の入力データだけを根拠に生成します。
 
-`--make-target`、`--generate-planner-proposals`、`--review-draft` は、用途別に選ばれた承認済みメモリを
+`daily target`、`planner proposals`、`summary review-draft` は、用途別に選ばれた承認済みメモリを
 プロンプトへ付加します。どの種類が使われるか（`--for` の対応）は
 [長期メモリ](../features/memory.md#生成処理での利用) を参照してください。
 

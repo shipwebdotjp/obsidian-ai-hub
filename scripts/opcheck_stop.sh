@@ -30,7 +30,7 @@ fi
 # (protects against PID reuse after an unclean shutdown). Note: opcheck_serve.sh
 # ends in `exec uv run ...`, so the recorded PID's command line is the `uv run`
 # invocation, not opcheck_serve itself.
-if ! ps -p "$PID" -o command= | grep -q -- "--serve-port $PORT"; then
+if ! ps -p "$PID" -o command= | grep -qE -- "ops serve --port ${PORT}([[:space:]]|$)"; then
   echo "[opcheck] pid $PID is not the sandbox server on port $PORT; leaving it alone" >&2
   echo "[opcheck] inspect manually, then remove $PID_FILE" >&2
   exit 1

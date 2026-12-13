@@ -41,11 +41,11 @@ cp path/to/downloaded_client_secret.json ~/.config/obsidian-ai-hub/gmail/client_
 次のコマンドを単独で実行し、ローカルブラウザで Google アカウントの認可を行います。
 
 ```bash
-uv run python -m obsidian_ai_hub --gmail-authorize
+uv run python -m obsidian_ai_hub gmail authorize
 ```
 
 - ブラウザが起動し、Google アカウントのログイン・スコープ承認画面が表示されます。
-- `--gmail-authorize` はほかの実行フラグやプロンプトと同時に指定できません。
+- `gmail authorize` はほかの実行フラグやプロンプトと同時に指定できません。
 - 承認が完了すると、認証トークンが `~/.config/obsidian-ai-hub/gmail/token.json` に保存されます。ディレクトリは 0700、ファイルは 0600 の所有者限定権限になります。
 - 環境変数 `GMAIL_TOKEN_PATH` でトークンの保存先を変更できます。
 - ターミナルには認証されたメールアドレス、トークン保存パス、承認スコープのみが表示され、トークン本文やシークレットは出力されません。
@@ -107,10 +107,10 @@ at-most-once（最大1回）動作が保証されます。
 
 ## 再認可とトラブルシューティング
 
-- トークン期限切れ / 権限取り消し: 実行時ツールは自動でブラウザを開きません。トークンが無効またはスコープ不足の場合は、「`--gmail-authorize` を実行してください」というエラーが返されます。再度 CLI で `--gmail-authorize` を実行してください。
+- トークン期限切れ / 権限取り消し: 実行時ツールは自動でブラウザを開きません。トークンが無効またはスコープ不足の場合は、「`gmail authorize` を実行してください」というエラーが返されます。再度 CLI で `gmail authorize` を実行してください。
 - アクセストークンの期限切れは実行時にリフレッシュトークンで自動更新され、更新後のトークンが同じパスへ保存されます。リフレッシュに失敗した場合だけ再認可が必要です。
 - 再認可コマンドは次のとおりです。
 
   ```bash
-  uv run python -m obsidian_ai_hub --gmail-authorize
+  uv run python -m obsidian_ai_hub gmail authorize
   ```

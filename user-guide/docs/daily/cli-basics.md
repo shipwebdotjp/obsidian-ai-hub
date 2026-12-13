@@ -21,16 +21,13 @@ uv run -m obsidian_ai_hub
 uv run -m obsidian_ai_hub memory --help
 ```
 
-以前のフラグ形式（`--merge-inbox` など）も引き続き動作します。ジョブ定義や LaunchAgent は
-そのまま動きます。対応表は [CLI リファレンス](../reference/cli.md#旧フラグとの対応) を参照してください。
-
 ## テストモードで安全に試す
 
 データを書き込む操作を試すときは `ENV=test` を付けます。
 本番の設定・秘密情報・データベースを使わず、一時ディレクトリへ隔離されます。
 
 ```bash
-ENV=test uv run -m obsidian_ai_hub --merge-inbox
+ENV=test uv run -m obsidian_ai_hub inbox merge
 ```
 
 テストモードには次の特性があります。
@@ -53,19 +50,19 @@ ENV=test uv run -m obsidian_ai_hub --merge-inbox
 | バックアップ・同期 | `backup run`、`sync vault`、`sync knowledge`、`sync people`、`vault rebuild`、`sync retrieval-index` |
 | リサーチ | `research run`、`research theme-add`、`research theme-suggest` |
 | メモリ | `memory extract`、`memory interview`、`memory review`、`memory search`、`memory propose`、`memory compile`、`memory delete`、`memory maintain`、`memory profile` |
-| ヘルスケア | `--import-apple-health` |
-| キャプチャ・活動 | `--screenshot`、`--scan-line-inbox`、`--log-activity` |
-| Vault | `--vault-search`、`--vault-write` |
-| クリーンアップ | `--cleanup-line-webhooks`、`--cleanup-execution-logs` |
-| エージェント | `--agent-chat`、`--agent-create`、`--coding`、`--task-agent` |
-| ワークフロー | `--workflow-import`、`--workflow-validate`、`--workflow-publish`、`--workflow-run` |
-| 承認待ち | `--hitl-dispatch`、`--hitl-worker` |
-| システム | `--system-maintenance`、`--gmail-authorize` |
-| サーバー | `--serve` |
+| ヘルスケア | `health import` |
+| キャプチャ・活動 | `screenshot capture`、`line scan-inbox`、`activity log` |
+| Vault | `vault search`、`vault write` |
+| クリーンアップ | `line cleanup-webhooks`、`ops cleanup-execution-logs` |
+| エージェント | `agent chat`、`agent create`、`coding run`、`task run` |
+| ワークフロー | `workflow import`、`workflow validate`、`workflow publish`、`workflow run` |
+| 承認待ち | `hitl dispatch`、`hitl worker` |
+| システム | `ops system-maintenance`、`gmail authorize` |
+| サーバー | `ops serve` |
 
-:::note[スペルについて]
-サマリ系のフラグは `--summerize-*`（`summerize`）という綴りで定義されています。
-`--summarize-*` ではない点に注意してください。
+:::note[コマンド名]
+サマリ系は `summary day` / `summary week` / `summary month` です。旧フラグの
+`--summerize-*` という綴りは廃止しました。
 :::
 
 ## 次のページ
