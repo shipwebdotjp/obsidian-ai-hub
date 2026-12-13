@@ -651,7 +651,7 @@ at-most-once の単位は「停滞エピソード（同じ最終成功取込）�
 - 期間: `month`（`2026-11`）/ `quarter`（`2026-Q4`）/ `year`（`2026`）。生成順は month → quarter → year で、子の要約が欠けていれば生成しない（不完全な上位要約を作らない）。
 - 入力: 生レコードではなく SQL 集計（11指標の `days_with_data / mean / median / min / max / total / days_missing`、ワークアウトは種別とセッション数）。四半期・年次は子の要約を入力にする。直近30日で 52,153 行 ≒ 120 万トークン超のため生投入は不可。
 - 保存: `healthcare.sqlite3` に `health_summaries`（`UNIQUE(period_type, period_key)`、`input_json` を残す）。memory.sqlite3 の `summaries` は day/week/month 前提が dashboard/search に波及するため拡張しない。
-- 外部送信: 集計 JSON のみを既存の外部 LLM に送る。`Me`（生年月日）・`HKDevice`・ECG 波形・生レコードは送らない。出力は narrative と highlights だけで、モデル出力は保存前に JSON として検証する（narrative 空・非 JSON は保存せず1回だけ再試行）。ある期間が失敗しても他の期間は生成し、失敗分は次回リトライする。
+- 外部送信: 集計 JSON のみを既存の外部 LLM に送る。`Me`（生年月日）・`HKDevice`・ECG 波形・生レコードは送らない。出力は narrative と highlights だけで、モデル出力は保存前に JSON として検証する（narrative 空・非 JSON は保存せず、max_tokens を倍にして1回だけ再試行。打ち切りの主因が予算超過のため）。ある期間が失敗しても他の期間は生成し、失敗分は次回リトライする。
 - 遡及: `healthcare.summary_lookback_months`（既定 12）。年次は前年全年の子が必要で、1月の実行なら既定で足りる。取りこぼしても子が保存済みなら後から生成できる。
 - 操作: `--health-summaries`（daily ジョブ `health_summaries` 08:40）、`--from` / `--dry-run` / `--force`。`/healthcare` の「要約」タブと `GET /api/v1/healthcare/summaries` で読む。
 

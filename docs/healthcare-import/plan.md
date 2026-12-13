@@ -85,7 +85,8 @@ fingerprint は `SHA256(type|syncId)`（syncId 存在時）、無ければ
 - 外部 LLM へ送るのは集計 JSON のみ。`Me`・`HKDevice`・ECG 波形・生レコードは送らない。
 - しきい値と遡及は `healthcare.summary_lookback_months`（既定 12）。年次は前年全年の子が必要なので、
   1月の実行では既定の12か月で足りる。取りこぼしても子が保存済みなら後から生成できる。
-- モデル出力は JSON として検証し、narrative が空・非 JSON のときは保存しない（1回だけ再試行）。ある期間が
+- モデル出力は JSON として検証し、narrative が空・非 JSON のときは保存しない。再試行は1回で、
+  打ち切りの主因が max_tokens 超過なので **予算を倍にして** 再試行する（上限 8192）。ある期間が
   失敗しても他の期間の生成は止めず、失敗した期間だけを次回リトライする。
 - 手動実行: `uv run -m obsidian_ai_hub --health-summaries [--health-summaries-from YYYY-MM]
   [--health-summaries-dry-run] [--health-summaries-force]`。LLM は `llm.healthcare_summary`

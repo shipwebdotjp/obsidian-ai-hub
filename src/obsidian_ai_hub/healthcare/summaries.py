@@ -24,9 +24,11 @@ from obsidian_ai_hub.utils import config, llm_client, prompt
 logger = logging.getLogger(__name__)
 
 SUMMARY_SCHEMA_VERSION = 1
-# One retry covers a transient truncated/invalid JSON response. A period that
-# still fails stays unwritten and is retried by the next run.
+# A retry covers an invalid JSON response. Truncation (the usual cause) is
+# deterministic at a fixed budget, so each retry doubles max_tokens up to a cap.
+# A period that still fails stays unwritten and is retried by the next run.
 SUMMARY_ATTEMPTS = 2
+SUMMARY_MAX_TOKENS_CAP = 8192
 
 
 class SummaryError(RuntimeError):
@@ -236,7 +238,7 @@ def _parse_model_json(raw: str) -> dict:
     try:
         data = json.loads(text)
     except ValueError as exc:
-        raise SummaryError("LLM response was not valid JSON") from exc
+        raise SummaryError(f"LLM response was not valid JSON ({exc})") from exc
     if not isinstance(data, dict):
         raise SummaryError("LLM response was not a JSON object")
     return data
@@ -291,6 +293,7 @@ def generate_period_summary(
     last_error: SummaryError | None = None
     narrative = ""
     data: dict = {}
+    max_tokens = config.HEALTHCARE_SUMMARY_MAX_TOKENS
     for attempt in range(1, SUMMARY_ATTEMPTS + 1):
         try:
             response = llm_client.generate_llm_response(
@@ -298,7 +301,7 @@ def generate_period_summary(
                 model=config.HEALTHCARE_SUMMARY_MODEL,
                 prompt=rendered,
                 temperature=0.2,
-                max_tokens=config.HEALTHCARE_SUMMARY_MAX_TOKENS,
+                max_tokens=max_tokens,
             )
             data = _parse_model_json(response)
             narrative = str(data.get("narrative") or "").strip()
@@ -319,6 +322,7 @@ def generate_period_summary(
                 key,
                 last_error,
             )
+            max_tokens = min(SUMMARY_MAX_TOKENS_CAP, max_tokens * 2)
             continue
         break
     if not narrative:

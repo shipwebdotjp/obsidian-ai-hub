@@ -197,3 +197,22 @@ def test_parent_input_keeps_metric_rollup(seeded, monkeypatch):
     steps = {metric["key"]: metric for metric in payload["metrics"]}["steps"]
     assert steps["total"] == pytest.approx(120.0)
     assert steps["days_with_data"] == 1
+
+
+def test_truncated_json_retries_with_a_larger_budget(seeded, monkeypatch):
+    budgets: list[int] = []
+
+    def _truncate_once(**kwargs):
+        budgets.append(kwargs["max_tokens"])
+        if len(budgets) == 1:
+            # A response cut mid-string, as when the model hits max_tokens.
+            return '{"narrative": "unterminated'
+        return '{"narrative": "ok", "highlights": []}'
+
+    monkeypatch.setattr(summaries.llm_client, "generate_llm_response", _truncate_once)
+
+    row = summaries.generate_period_summary("month", FIXTURE_MONTH)
+
+    assert row["narrative"] == "ok"
+    assert len(budgets) == 2
+    assert budgets[1] > budgets[0]
