@@ -273,6 +273,22 @@ export interface VaultFileResponse {
   relative_path: string;
   vault_id?: string;
   vault_name: string;
+  /** 取得時点の生バイト revision。保存時に expected_revision として送り返す。 */
+  revision: string;
+}
+
+export interface VaultFileSaveRequest {
+  vault_id?: string;
+  path: string;
+  content: string;
+  expected_revision: string;
+}
+
+export interface VaultFileWriteResponse {
+  vault_id: string;
+  relative_path: string;
+  bytes_written: number;
+  revision: string;
 }
 
 export interface VaultFileListItem {

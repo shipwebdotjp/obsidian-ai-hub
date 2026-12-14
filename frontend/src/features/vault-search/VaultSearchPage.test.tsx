@@ -37,6 +37,7 @@ beforeEach(() => {
     content: "",
     relative_path: "",
     vault_name: "vault",
+    revision: "rev-1",
   });
   localStorage.removeItem(HISTORY_KEY);
   localStorage.removeItem(VAULT_SEARCH_UI_STORAGE_KEY);

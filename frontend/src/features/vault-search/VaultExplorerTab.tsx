@@ -282,6 +282,8 @@ export default function VaultExplorerTab({
       vaultId={vaultId ?? selectedFile?.vault_id ?? null}
       mtime={selectedFile?.mtime}
       notify={notify}
+      editable
+      onSaved={() => onReload()}
     />
   ) : (
     <p className="p-6 text-sm text-slate-500">一覧からファイルを選択してください。</p>
