@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -75,51 +76,54 @@ def _priority_key(memory: dict) -> tuple[float, int, str]:
     return (confidence, stability_score, memory.get("created_at") or "")
 
 
-def search_memory_index(
+def search_index(
+    adapter,
     query: str,
     *,
-    kind: str | None = None,
+    threshold: float,
     limit: int = 5,
-    threshold: float | None = None,
     now: datetime | None = None,
-) -> list[tuple[dict, float]]:
-    """Search approved memories via the retrieval index.
+    record_filter: Callable[[dict], bool] | None = None,
+    rank_key: Callable[[dict], tuple] | None = None,
+    normalize_query: Callable[[str], str] | None = None,
+) -> list[tuple[float, dict]]:
+    """Search one source corpus through the shared retrieval index.
 
-    Returns ``[(memory, cosine_similarity)]`` sorted by similarity, then
-    confidence, stability, and creation time. Candidates are re-validated
-    against the catalog (hash/model) and the source of truth
-    (approval/validity); mismatches and deleted rows are never returned.
+    ``adapter`` is a :class:`~obsidian_ai_hub.retrieval.adapters.SourceAdapter`
+    (memory today, notebook passages next). The rules are shared with memory
+    retrieval: Chroma candidates are re-validated against the source of truth
+    and the SQLite catalog (content hash and embedding model fingerprint), so
+    stale, deleted, or model-mismatched vectors are never returned.
 
-    Raises :class:`RetrievalUnavailableError` when the index cannot serve
-    the query so callers can fall back to token matching.
+    ``record_filter`` drops records the caller cannot use (e.g. a memory
+    ``kind``); ``rank_key`` adds a deterministic tie-breaker after similarity;
+    ``normalize_query`` prepares the query text before embedding.
+
+    Returns ``[(cosine_similarity, record)]`` sorted by similarity and then
+    ``rank_key`` (descending). Raises :class:`RetrievalUnavailableError` when
+    the index cannot serve the query so callers can fall back to token
+    matching.
+
+    SQLite FTS5 is intentionally not part of this shared service; keyword
+    indexing over notebook passages stays on the Notebook side.
     """
-    from obsidian_ai_hub.memory.models import normalize_content
     from obsidian_ai_hub.retrieval import catalog as _catalog
     from obsidian_ai_hub.retrieval import chroma_store
     from obsidian_ai_hub.retrieval.documents import (
-        build_memory_index_text,
         content_hash_for,
         current_model_fingerprint,
         parse_chroma_doc_id,
     )
-    from obsidian_ai_hub.retrieval.memory_adapter import (
-        SOURCE_TYPE,
-        MemorySourceAdapter,
-    )
 
     if not query or not query.strip():
         raise ValueError("query must be a non-empty string")
-    if threshold is None:
-        from obsidian_ai_hub.utils import config
-
-        threshold = config.MEMORY_AGENT_RETRIEVAL_THRESHOLD
 
     model = current_model_fingerprint()
     embedder = get_embedder_for_model(model)
     if embedder is None:
         raise RetrievalUnavailableError("embedder unavailable")
 
-    q_norm = normalize_content(query)
+    q_norm = normalize_query(query) if normalize_query is not None else query.strip()
     if not q_norm:
         raise ValueError("query must be a non-empty string")
     try:
@@ -132,7 +136,9 @@ def search_memory_index(
 
     n_results = max(limit * 3, 10)
     try:
-        res = chroma_store.query_vectors(q_vec, n_results)
+        res = chroma_store.query_vectors(
+            q_vec, n_results, where={"source_type": adapter.source_type}
+        )
     except Exception as e:
         raise RetrievalUnavailableError(f"vector query failed: {e}") from e
 
@@ -142,14 +148,13 @@ def search_memory_index(
         # Index exists but holds nothing (or nothing relevant stored).
         raise RetrievalUnavailableError("index holds no vectors")
 
-    adapter = MemorySourceAdapter()
     scored: list[tuple[float, dict]] = []
     for doc_id, distance in zip(ids, distances):
         parsed = parse_chroma_doc_id(str(doc_id))
         if parsed is None:
             continue
         source_type, source_id = parsed
-        if source_type != SOURCE_TYPE:
+        if source_type != adapter.source_type:
             continue
         try:
             similarity = max(-1.0, min(1.0, 1.0 - float(distance)))
@@ -162,20 +167,61 @@ def search_memory_index(
             continue
         if not adapter.is_record_valid(record, now=now):
             continue
-        if kind is not None and record.get("kind") != kind:
+        if record_filter is not None and not record_filter(record):
             continue
         entry = _catalog.get_entry(source_type, source_id)
         if entry is None:
             continue
         if entry.get("model") != model:
             continue
-        expected_hash = content_hash_for(build_memory_index_text(record))
+        expected_hash = content_hash_for(adapter.build_index_text(record))
         if entry.get("content_hash") != expected_hash:
             continue
         scored.append((similarity, record))
 
-    scored.sort(key=lambda x: (x[0], _priority_key(x[1])), reverse=True)
+    if rank_key is None:
+        scored.sort(key=lambda x: x[0], reverse=True)
+    else:
+        scored.sort(key=lambda x: (x[0], rank_key(x[1])), reverse=True)
     return scored[:limit]
+
+
+def search_memory_index(
+    query: str,
+    *,
+    kind: str | None = None,
+    limit: int = 5,
+    threshold: float | None = None,
+    now: datetime | None = None,
+) -> list[tuple[float, dict]]:
+    """Search approved memories via the retrieval index.
+
+    Returns ``[(cosine_similarity, memory)]`` sorted by similarity, then
+    confidence, stability, and creation time. Candidates are re-validated
+    against the catalog (hash/model) and the source of truth
+    (approval/validity); mismatches and deleted rows are never returned.
+
+    Raises :class:`RetrievalUnavailableError` when the index cannot serve
+    the query so callers can fall back to token matching.
+    """
+    from obsidian_ai_hub.memory.models import normalize_content
+    from obsidian_ai_hub.retrieval.memory_adapter import MemorySourceAdapter
+
+    if threshold is None:
+        from obsidian_ai_hub.utils import config
+
+        threshold = config.MEMORY_AGENT_RETRIEVAL_THRESHOLD
+
+    return search_index(
+        MemorySourceAdapter(),
+        query,
+        threshold=threshold,
+        limit=limit,
+        now=now,
+        record_filter=(lambda r: r.get("kind") == kind) if kind is not None else None,
+        rank_key=_priority_key,
+        normalize_query=normalize_content,
+    )
 
 
 def rebuild_memory_index() -> dict:
@@ -238,8 +284,10 @@ def rebuild_memory_index() -> dict:
         raise RetrievalSyncError(f"rebuild embedding failed: {e}") from e
     hashes = [content_hash_for(t) for t in texts]
 
-    chroma_store.reset_collection()
+    # Delete only this source type's vectors: the collection is shared with
+    # other corpora (e.g. notebook passages) that a memory rebuild must keep.
     try:
+        chroma_store.delete_vectors_where({"source_type": SOURCE_TYPE})
         chroma_store.upsert_vectors(
             [chroma_doc_id(SOURCE_TYPE, m["memory_id"]) for m in targets],
             [list(v) for v in vectors],
