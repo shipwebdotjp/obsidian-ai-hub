@@ -31,6 +31,7 @@ _APP_ENV_VARS = [
     "OPEN_WEB_UI_API_KEY",
     "OPEN_WEB_UI_BASE_URL",
     "AI_LOG_PATH",
+    "OBSIDIAN_AI_HUB_CONTENT_STORE_ROOT",
     "MEMORY_SQLITE_PATH",
     "SCREENSHOT_DIR",
     "LOCAL_MODEL_DIR",
@@ -2059,6 +2060,25 @@ else:
         TTS_CACHE_DIR = Path(str(_tts_cache_dir_raw)).expanduser()
     else:
         TTS_CACHE_DIR = Path("~/.config/obsidian-ai-hub/tts-cache").expanduser()
+
+
+# --- Application-owned content store -----------------------------------------
+# External Source content (reference/excerpt/full-text caches) is application
+# data: it never enters the Vault. SQLite keeps the metadata and relative
+# paths, and clients never supply absolute paths. Writers resolve paths through
+# ``utils.contained_path`` and replace files atomically.
+if IS_TEST_ENV:
+    CONTENT_STORE_ROOT = TEST_WORKSPACE / "content-store"
+else:
+    _content_store_root_raw = _env_or_config(
+        "OBSIDIAN_AI_HUB_CONTENT_STORE_ROOT", "content_store", "root"
+    )
+    if _content_store_root_raw:
+        CONTENT_STORE_ROOT = Path(str(_content_store_root_raw)).expanduser()
+    else:
+        CONTENT_STORE_ROOT = Path(
+            "~/.config/obsidian-ai-hub/content-store"
+        ).expanduser()
 
 
 # --- Speech-to-text (composer voice input) ----------------------------------

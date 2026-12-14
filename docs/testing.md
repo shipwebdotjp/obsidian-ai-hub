@@ -9,8 +9,9 @@ uv run pytest tests/
 Pytest switches `MEMORY_SQLITE_PATH` to a temporary SQLite file before test
 collection and to a test-specific file for each test. An autouse fixture also
 redirects all writable application paths (Vault, inbox, daily notes, people,
-activity, logs, task state, search index, etc.) under that test's temporary
-directory. It also sets `OBSIDIAN_AI_HUB_TESTING=1`. While that flag is active,
+activity, logs, task state, search index, application-owned content store,
+etc.) under that test's temporary directory. It also sets
+`OBSIDIAN_AI_HUB_TESTING=1`. While that flag is active,
 opening the database path configured when pytest started is rejected before
 SQLite can create or modify it.
 
@@ -33,6 +34,16 @@ Use the application APIs to seed and inspect test records.
   fallback. A test that needs vectors patches
   `retrieval.service.get_embedder_for_model` with a deterministic fake
   (see `tests/test_retrieval_memory.py`).
+
+## Application-owned content store
+
+Notebook の Source 本文（reference / excerpt / 将来の全文キャッシュ）は Vault ではなく
+`CONTENT_STORE_ROOT`（環境変数 `OBSIDIAN_AI_HUB_CONTENT_STORE_ROOT`、config.yml の
+`content_store.root`）配下にアプリ管理の不変ファイルとして保存する。pytest では autouse
+fixture が `tmp_path/content-store` に、隔離サンドボックスでは `.opcheck/content-store` に
+向ける。書込みは `utils.contained_path.write_contained_bytes` を使い、`..`・絶対パス・
+NUL・symlink 脱出を書込み前に `ValueError` で拒否する。DB には絶対パスではなく相対パスだけを
+保存する。
 
 ## One-off verification
 
@@ -87,7 +98,8 @@ uv run -m obsidian_ai_hub --workflow-run wrev_xxx --workflow-execute --workflow-
 - 本番 DB・Vault・インデックスには触れない。worker は有効で、実 LLM 呼び出しも `.env` の
   資格情報を使って行われる。
 - サンドボックスは DB / Vault / index / ログ / healthcare / Scheduler Job 定義・状態
-  （`OBSIDIAN_AI_HUB_JOBS_DIR`）/ モデルキャッシュを sandbox 内へ向ける。`config/` と
+  （`OBSIDIAN_AI_HUB_JOBS_DIR`）/ モデルキャッシュ / application-owned content store
+  （`OBSIDIAN_AI_HUB_CONTENT_STORE_ROOT`）を sandbox 内へ向ける。`config/` と
   `plugins/` は読み取りのみ。
 - CLI の `--workflow-run --execute` はこのプロセスで対象 Run だけを claim して実行する。
 - `.opcheck/` は gitignore 済み。やり直す場合はディレクトリごと削除してよい。

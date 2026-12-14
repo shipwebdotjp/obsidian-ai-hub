@@ -852,6 +852,12 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 96:
         run_migration_v97(conn)
 
+    if current_version <= 97:
+        # Notebook SQL lives in its own package; keep this the single runner.
+        from obsidian_ai_hub.notebooks import migrations as notebook_migrations
+
+        notebook_migrations.run_migration_v98(conn)
+
     return conn
 
 
