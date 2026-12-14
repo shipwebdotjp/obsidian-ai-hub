@@ -1,5 +1,5 @@
 import type { AgentContextRef, AgentMessageAttachment, SlashInvocation } from "../../api/types";
-import { isValidContextRef } from "./agentViewUtils";
+import { isValidContextRef, toAgentContextRef } from "./agentViewUtils";
 import {
   clearQueuedItemError,
   enqueueItem,
@@ -42,9 +42,7 @@ function isValidAttachment(value: unknown): value is AgentMessageAttachment {
 
 function normalizeContextRefs(value: unknown): AgentContextRef[] {
   if (!Array.isArray(value)) return [];
-  return value
-    .filter(isValidContextRef)
-    .map((ref) => ({ kind: ref.kind, path: ref.path }));
+  return value.filter(isValidContextRef).map(toAgentContextRef);
 }
 
 function normalizeItem(value: unknown): QueuedAgentMessage | null {

@@ -59,7 +59,12 @@ export function AgentVaultFilePicker({ selected, onToggle, onClose }: AgentVault
   const [contentSearching, setContentSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const selectedPaths = useMemo(
-    () => new Set(selected.map((r) => `${r.vault_id ?? "main"}:${r.path}`)),
+    () =>
+      new Set(
+        selected
+          .filter((r) => r.kind === "vault_file")
+          .map((r) => `${r.vault_id ?? "main"}:${r.path}`),
+      ),
     [selected],
   );
   const limitReached = selected.length >= MAX_AGENT_CONTEXT_REFS;

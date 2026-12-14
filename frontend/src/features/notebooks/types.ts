@@ -44,6 +44,8 @@ export interface NotebookSourceRecord {
 }
 
 export interface NotebookRepresentation {
+  /** Detail API が返せば送信時の notebook_source ref に含める。 */
+  representation_id?: string;
   kind: SourceRepresentationKind;
   status: SourceRepresentationStatus;
 }

@@ -39,6 +39,21 @@ describe("agent context ref draft storage", () => {
     expect(readAgentContextRefDraft("asess_1")).toEqual([ref("a.md"), ref("b/c.md", "blog")]);
   });
 
+  it("round-trips notebook source refs", () => {
+    const notebookRef: PendingContextRef = {
+      kind: "notebook_source",
+      notebook_source_id: "nsrc_1",
+      representation_id: "rep_1",
+      passage_id: "psg_1",
+    };
+    writeAgentContextRefDraft("asess_1", [notebookRef]);
+    const raw = JSON.parse(
+      window.localStorage.getItem("agent-context-refs:asess_1") || "{}",
+    );
+    expect(raw.refs).toEqual([notebookRef]);
+    expect(readAgentContextRefDraft("asess_1")).toEqual([notebookRef]);
+  });
+
   it("backfills missing vault ids to main", () => {
     window.localStorage.setItem(
       "agent-context-refs:legacy",

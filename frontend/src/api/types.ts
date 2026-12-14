@@ -1307,11 +1307,25 @@ export interface AgentMessageAttachment {
   data: string;
 }
 
-export interface AgentContextRef {
+export interface VaultFileContextRef {
   kind: "vault_file";
   vault_id?: string;
   path: string;
 }
+
+/**
+ * Explicit reference to a Notebook source passage. The server resolves the
+ * membership strictly inside the session's Notebook; representation and
+ * passage IDs are optional when the UI only knows the source.
+ */
+export interface NotebookSourceContextRef {
+  kind: "notebook_source";
+  notebook_source_id: string;
+  representation_id?: string;
+  passage_id?: string;
+}
+
+export type AgentContextRef = VaultFileContextRef | NotebookSourceContextRef;
 
 export interface AgentMessage {
   message_id: string;

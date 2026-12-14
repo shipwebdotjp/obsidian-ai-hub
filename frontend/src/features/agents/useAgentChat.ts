@@ -47,9 +47,12 @@ import {
   contextRefKey,
   matchesLiveToolCall,
   normalizeContextRef,
+  normalizeNotebookSourceContextRef,
   toAgentContextRef,
   type PendingAttachment,
   type PendingContextRef,
+  type PendingNotebookSourceContextRef,
+  type PendingVaultFileContextRef,
 } from "./agentViewUtils";
 
 const NON_TERMINAL_RUN_STATUSES = new Set<AgentRunStatus>([
@@ -181,6 +184,7 @@ export function useAgentChat({
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [pendingContextRefs, setPendingContextRefs] = useState<PendingContextRef[]>([]);
   const [vaultPickerOpen, setVaultPickerOpen] = useState(false);
+  const [notebookPickerOpen, setNotebookPickerOpen] = useState(false);
   const [attachmentReadsPending, setAttachmentReadsPending] = useState(0);
   const [isDragOver, setIsDragOver] = useState(false);
   const [queuedMessages, setQueuedMessages] = useState<QueuedAgentMessage[]>([]);
@@ -272,6 +276,19 @@ export function useAgentChat({
     persistDrafts,
   );
 
+  /** 参照チップの追加/解除（キー一致でトグル、上限で追加を抑止）。 */
+  const togglePendingContextRef = useCallback((normalized: PendingContextRef) => {
+    const key = contextRefKey(normalized);
+    setPendingContextRefs((prev) => {
+      const exists = prev.some((ref) => contextRefKey(ref) === key);
+      if (exists) {
+        return prev.filter((ref) => contextRefKey(ref) !== key);
+      }
+      if (prev.length >= MAX_AGENT_CONTEXT_REFS) return prev;
+      return [...prev, normalized];
+    });
+  }, []);
+
   const handleToggleContextRef = useCallback(
     (path: string, vaultId?: string) => {
       const normalized = normalizeContextRef({
@@ -279,45 +296,51 @@ export function useAgentChat({
         path,
       });
       if (!normalized) return;
-      const key = contextRefKey(normalized);
+      togglePendingContextRef(normalized);
+    },
+    [togglePendingContextRef],
+  );
+
+  /** 画面間引き継ぎ用: 複数の Vault 参照をまとめて追加する（既存チップは保持）。 */
+  const handleAddContextRefs = useCallback(
+    (refs: PendingVaultFileContextRef[]) => {
+      const normalizedRefs = refs
+        .map((ref) => normalizeContextRef(ref))
+        .filter((ref): ref is PendingVaultFileContextRef => ref !== null);
       setPendingContextRefs((prev) => {
-        const exists = prev.some((ref) => contextRefKey(ref) === key);
-        if (exists) {
-          return prev.filter((ref) => contextRefKey(ref) !== key);
+        const next = [...prev];
+        const seen = new Set(next.map((ref) => contextRefKey(ref)));
+        for (const ref of normalizedRefs) {
+          if (next.length >= MAX_AGENT_CONTEXT_REFS) break;
+          const key = contextRefKey(ref);
+          if (seen.has(key)) continue;
+          next.push(ref);
+          seen.add(key);
         }
-        if (prev.length >= MAX_AGENT_CONTEXT_REFS) return prev;
-        return [...prev, normalized];
+        return next.length === prev.length ? prev : next;
       });
     },
     [],
   );
 
-  /** 画面間引き継ぎ用: 複数の参照をまとめて追加する（既存チップは保持）。 */
-  const handleAddContextRefs = useCallback((refs: PendingContextRef[]) => {
-    const normalizedRefs = refs
-      .map((ref) => normalizeContextRef(ref))
-      .filter((ref): ref is PendingContextRef => ref !== null);
-    setPendingContextRefs((prev) => {
-      const next = [...prev];
-      const seen = new Set(next.map((ref) => contextRefKey(ref)));
-      for (const ref of normalizedRefs) {
-        if (next.length >= MAX_AGENT_CONTEXT_REFS) break;
-        const key = contextRefKey(ref);
-        if (seen.has(key)) continue;
-        next.push(ref);
-        seen.add(key);
-      }
-      return next.length === prev.length ? prev : next;
-    });
-  }, []);
-
   const handleRemoveContextRef = useCallback((index: number) => {
     setPendingContextRefs((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
+  /** Notebook 資料の明示参照チップを追加・解除する。上限は Vault 参照と合算。 */
+  const handleToggleNotebookSource = useCallback(
+    (raw: PendingNotebookSourceContextRef) => {
+      const normalized = normalizeNotebookSourceContextRef(raw);
+      if (!normalized) return;
+      togglePendingContextRef(normalized);
+    },
+    [togglePendingContextRef],
+  );
+
   // セッション切替時は参照ピッカーを閉じる（参照自体は下書きとして保持）。
   useEffect(() => {
     setVaultPickerOpen(false);
+    setNotebookPickerOpen(false);
   }, [selectedSessionId]);
 
   const updateQueue = useCallback(
@@ -713,6 +736,7 @@ export function useAgentChat({
       setLocalAttachments([]);
       setLocalContextRefs([]);
       setVaultPickerOpen(false);
+      setNotebookPickerOpen(false);
       setSelectedSkill(null);
       if (imageInputRef.current) imageInputRef.current.value = "";
       // Refs only catch up on the next render. A failure that settles before
@@ -957,6 +981,7 @@ export function useAgentChat({
       setLocalAttachments([]);
       setLocalContextRefs([]);
       setVaultPickerOpen(false);
+      setNotebookPickerOpen(false);
       setSelectedSkill(null);
       if (imageInputRef.current) imageInputRef.current.value = "";
       onChatError(null);
@@ -1295,6 +1320,9 @@ export function useAgentChat({
     pendingContextRefs,
     vaultPickerOpen,
     setVaultPickerOpen,
+    notebookPickerOpen,
+    setNotebookPickerOpen,
+    handleToggleNotebookSource,
     attachmentReadsPending,
     isDragOver,
     setIsDragOver,

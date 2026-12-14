@@ -1595,10 +1595,24 @@ export function startAgentRun(
     body.slash_invocation = payload.slash_invocation;
   }
   if (payload.context_refs && payload.context_refs.length > 0) {
-    body.context_refs = payload.context_refs.map((ref) => ({
-      kind: ref.kind,
-      path: ref.path,
-    }));
+    body.context_refs = payload.context_refs.map(
+      (ref): AgentContextRef => {
+        if (ref.kind === "notebook_source") {
+          const out: AgentContextRef = {
+            kind: "notebook_source",
+            notebook_source_id: ref.notebook_source_id,
+          };
+          if (ref.representation_id) out.representation_id = ref.representation_id;
+          if (ref.passage_id) out.passage_id = ref.passage_id;
+          return out;
+        }
+        return {
+          kind: "vault_file",
+          vault_id: ref.vault_id ?? "main",
+          path: ref.path,
+        };
+      },
+    );
   }
   return fetch(`/api/v1/agent-sessions/${encodeURIComponent(sessionId)}/runs`, {
     method: "POST",
