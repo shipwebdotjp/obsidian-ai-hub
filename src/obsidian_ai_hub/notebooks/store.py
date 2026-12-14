@@ -1,0 +1,857 @@
+"""Notebook domain store (Phase 1).
+
+The SQLite rows are the source of truth for Notebooks, Sources,
+Representations, memberships, and Vault note links. This module is the only
+place that writes them; Web routes and services (later phases) call these
+functions.
+
+Design rules fixed here:
+
+- **No hard deletes.** Archiving a Notebook changes ``status``; removing a
+  membership sets ``removed_at``. Re-adding the same pair inserts a new
+  member row (new ``notebook_source_id`` / ``notebook_note_id``) so history
+  and conversation references are not silently revived.
+- **Opaque ids** come from :mod:`obsidian_ai_hub.notebooks.ids`.
+- **Active-only writes.** Adding a source or note to an archived Notebook is
+  rejected. Removing a membership from an archived Notebook stays allowed.
+- **Representations** are written through the Phase 0 lifecycle helpers in
+  :mod:`obsidian_ai_hub.notebooks.representations`. Phase 1 stores only
+  ``reference`` / ``excerpt`` and only as ``ready``; ``full_text`` and the
+  ``pending`` / ``fetching`` states belong to the Phase 5 fetcher.
+- **Connections.** Pass ``conn`` to join a caller's transaction; the caller
+  then commits. Without ``conn`` the function opens the application DB,
+  commits on success, and closes.
+- **Return shapes.** Mutation functions (``add_*``, ``remove_*``,
+  ``update_*``) return the flat membership/notebook/source row they wrote.
+  Read functions that aggregate (``list_notebook_sources``,
+  ``get_notebook_detail``) nest the related ``source`` row and its
+  ``representations`` under each membership.
+- **No network and no content-store I/O.** Passed paths and hashes are
+  recorded as opaque, application-owned relative values.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.notebooks import ids
+from obsidian_ai_hub.notebooks import representations
+
+NOTEBOOK_STATUS_ACTIVE = "active"
+NOTEBOOK_STATUS_ARCHIVED = "archive"
+NOTEBOOK_STATUSES = frozenset({NOTEBOOK_STATUS_ACTIVE, NOTEBOOK_STATUS_ARCHIVED})
+
+CONTEXT_POLICY_MANUAL = "manual"
+CONTEXT_POLICY_RETRIEVABLE = "retrievable"
+CONTEXT_POLICY_PINNED = "pinned"
+ALL_CONTEXT_POLICIES = frozenset(
+    {CONTEXT_POLICY_MANUAL, CONTEXT_POLICY_RETRIEVABLE, CONTEXT_POLICY_PINNED}
+)
+#: Phase 1 exposes these two; ``pinned`` waits for Phase 5 passages/brief.
+SOURCE_CONTEXT_POLICIES = frozenset(
+    {CONTEXT_POLICY_MANUAL, CONTEXT_POLICY_RETRIEVABLE}
+)
+#: Notebook notes stay manual until note search/excerpt picking exists.
+NOTEBOOK_NOTE_CONTEXT_POLICIES = frozenset({CONTEXT_POLICY_MANUAL})
+
+#: Phase 1 writes reference/excerpt snapshots only.
+STORABLE_REPRESENTATION_KINDS = frozenset({"reference", "excerpt"})
+
+_NOTEBOOK_COLUMNS = (
+    "notebook_id",
+    "name",
+    "description",
+    "status",
+    "default_vault_id",
+    "default_note_dir",
+    "created_at",
+    "updated_at",
+)
+_NOTEBOOK_SELECT = ", ".join(_NOTEBOOK_COLUMNS)
+
+_SOURCE_COLUMNS = (
+    "source_id",
+    "provider_kind",
+    "canonical_key",
+    "normalized_url",
+    "title",
+    "language",
+    "metadata_json",
+    "created_at",
+    "updated_at",
+)
+_SOURCE_SELECT = ", ".join(_SOURCE_COLUMNS)
+_SOURCE_JOIN_SELECT = ", ".join(
+    f"s.{column} AS source_{column}" for column in _SOURCE_COLUMNS
+)
+
+_NOTEBOOK_SOURCE_COLUMNS = (
+    "notebook_source_id",
+    "notebook_id",
+    "source_id",
+    "display_order",
+    "context_policy",
+    "added_at",
+    "removed_at",
+)
+_NOTEBOOK_SOURCE_SELECT = ", ".join(_NOTEBOOK_SOURCE_COLUMNS)
+_NOTEBOOK_SOURCE_ROW_COLUMNS = _NOTEBOOK_SOURCE_COLUMNS + tuple(
+    f"source_{column}" for column in _SOURCE_COLUMNS
+)
+
+_NOTEBOOK_NOTE_COLUMNS = (
+    "notebook_note_id",
+    "notebook_id",
+    "vault_id",
+    "relative_path",
+    "display_name",
+    "display_order",
+    "context_policy",
+    "added_at",
+    "removed_at",
+)
+_NOTEBOOK_NOTE_SELECT = ", ".join(_NOTEBOOK_NOTE_COLUMNS)
+
+_UNSET = object()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+@contextmanager
+def _connection(
+    conn: sqlite3.Connection | None,
+) -> Iterator[tuple[sqlite3.Connection, bool]]:
+    """Yield ``(connection, owned)``; commit and close only when owned."""
+    if conn is not None:
+        yield conn, False
+        return
+    owned = get_db_connection()
+    try:
+        yield owned, True
+        owned.commit()
+    except BaseException:
+        owned.rollback()
+        raise
+    finally:
+        owned.close()
+
+
+def _row_to_dict(row: Any, columns: tuple[str, ...]) -> dict | None:
+    if row is None:
+        return None
+    if isinstance(row, sqlite3.Row):
+        return dict(row)
+    return dict(zip(columns, row))
+
+
+def _parse_json(raw: Any) -> dict:
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _require_text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} is required")
+    return value.strip()
+
+
+def _optional_text(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    return value
+
+
+def _require_metadata(value: Any, field: str) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be a dict")
+    return value
+
+
+def _require_relative_path(value: Any, field: str) -> str:
+    """Accept a canonical POSIX path inside an application-owned root."""
+    text = _require_text(value, field)
+    if text.startswith("/") or text.startswith("\\"):
+        raise ValueError(f"{field} must be relative")
+    if "\\" in text:
+        raise ValueError(f"{field} must use POSIX separators")
+    if any(part in ("", ".", "..") for part in text.split("/")):
+        raise ValueError(f"{field} must be a normalized relative path")
+    return text
+
+
+def _optional_relative_path(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    return _require_relative_path(value, field)
+
+
+def _validate_context_policy(policy: str, allowed: frozenset[str]) -> str:
+    if policy not in ALL_CONTEXT_POLICIES:
+        raise ValueError(f"unknown context_policy: {policy!r}")
+    if policy not in allowed:
+        raise ValueError(
+            f"context_policy {policy!r} is not available in Phase 1 "
+            f"(allowed: {', '.join(sorted(allowed))})"
+        )
+    return policy
+
+
+def _get_notebook(conn: sqlite3.Connection, notebook_id: str) -> dict | None:
+    return _row_to_dict(
+        conn.execute(
+            f"SELECT {_NOTEBOOK_SELECT} FROM notebooks WHERE notebook_id = ?",
+            (notebook_id,),
+        ).fetchone(),
+        _NOTEBOOK_COLUMNS,
+    )
+
+
+def _require_active_notebook(conn: sqlite3.Connection, notebook_id: str) -> dict:
+    notebook = _get_notebook(conn, notebook_id)
+    if notebook is None:
+        raise FileNotFoundError(f"notebook not found: {notebook_id}")
+    if notebook["status"] != NOTEBOOK_STATUS_ACTIVE:
+        raise ValueError(f"notebook is archived: {notebook_id}")
+    return notebook
+
+
+def _source_to_dict(row: Any) -> dict | None:
+    data = _row_to_dict(row, _SOURCE_COLUMNS)
+    if data is None:
+        return None
+    data["metadata"] = _parse_json(data.pop("metadata_json"))
+    return data
+
+
+def _get_source(conn: sqlite3.Connection, source_id: str) -> dict | None:
+    return _source_to_dict(
+        conn.execute(
+            f"SELECT {_SOURCE_SELECT} FROM sources WHERE source_id = ?",
+            (source_id,),
+        ).fetchone()
+    )
+
+
+def _require_source(conn: sqlite3.Connection, source_id: str) -> dict:
+    source = _get_source(conn, source_id)
+    if source is None:
+        raise FileNotFoundError(f"source not found: {source_id}")
+    return source
+
+
+def _next_display_order(conn: sqlite3.Connection, table: str, notebook_id: str) -> int:
+    row = conn.execute(
+        f"SELECT COALESCE(MAX(display_order), -1) + 1 FROM {table} "
+        "WHERE notebook_id = ?",
+        (notebook_id,),
+    ).fetchone()
+    return int(row[0])
+
+
+def _get_notebook_source(
+    conn: sqlite3.Connection, notebook_source_id: str
+) -> dict | None:
+    return _row_to_dict(
+        conn.execute(
+            f"SELECT {_NOTEBOOK_SOURCE_SELECT} FROM notebook_sources "
+            "WHERE notebook_source_id = ?",
+            (notebook_source_id,),
+        ).fetchone(),
+        _NOTEBOOK_SOURCE_COLUMNS,
+    )
+
+
+def _get_notebook_note(
+    conn: sqlite3.Connection, notebook_note_id: str
+) -> dict | None:
+    return _row_to_dict(
+        conn.execute(
+            f"SELECT {_NOTEBOOK_NOTE_SELECT} FROM notebook_notes "
+            "WHERE notebook_note_id = ?",
+            (notebook_note_id,),
+        ).fetchone(),
+        _NOTEBOOK_NOTE_COLUMNS,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Notebooks
+# ---------------------------------------------------------------------------
+
+
+def create_notebook(
+    name: str,
+    description: str | None = None,
+    default_vault_id: str | None = None,
+    default_note_dir: str | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Create an active Notebook and return its row."""
+    notebook_id = ids.new_notebook_id()
+    timestamp = _now_iso()
+    with _connection(conn) as (active, _owned):
+        active.execute(
+            "INSERT INTO notebooks ("
+            "notebook_id, name, description, status, default_vault_id, "
+            "default_note_dir, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                notebook_id,
+                _require_text(name, "name"),
+                _optional_text(description, "description"),
+                NOTEBOOK_STATUS_ACTIVE,
+                _optional_text(default_vault_id, "default_vault_id"),
+                _optional_relative_path(default_note_dir, "default_note_dir"),
+                timestamp,
+                timestamp,
+            ),
+        )
+        created = _get_notebook(active, notebook_id)
+    if created is None:
+        raise RuntimeError("created notebook vanished")
+    return created
+
+
+def get_notebook(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> dict | None:
+    """Return a Notebook row, or None when it does not exist."""
+    with _connection(conn) as (active, _owned):
+        return _get_notebook(active, notebook_id)
+
+
+def list_notebooks(
+    status: str | None = None, *, conn: sqlite3.Connection | None = None
+) -> list[dict]:
+    """List Notebooks, newest first, optionally filtered by status."""
+    if status is not None and status not in NOTEBOOK_STATUSES:
+        raise ValueError(f"unknown notebook status: {status!r}")
+    with _connection(conn) as (active, _owned):
+        if status is None:
+            rows = active.execute(
+                f"SELECT {_NOTEBOOK_SELECT} FROM notebooks "
+                "ORDER BY created_at DESC, notebook_id DESC"
+            ).fetchall()
+        else:
+            rows = active.execute(
+                f"SELECT {_NOTEBOOK_SELECT} FROM notebooks WHERE status = ? "
+                "ORDER BY created_at DESC, notebook_id DESC",
+                (status,),
+            ).fetchall()
+    return [_row_to_dict(row, _NOTEBOOK_COLUMNS) for row in rows]
+
+
+def update_notebook(
+    notebook_id: str,
+    name: str | None = None,
+    description: str | None | object = _UNSET,
+    *,
+    default_vault_id: str | None | object = _UNSET,
+    default_note_dir: str | None | object = _UNSET,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Update editable Notebook fields.
+
+    Omitted fields stay unchanged; ``None`` explicitly clears description or
+    the default Vault values. ``status`` is only changed by
+    :func:`archive_notebook`.
+    """
+    with _connection(conn) as (active, _owned):
+        existing = _get_notebook(active, notebook_id)
+        if existing is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+
+        updates: dict[str, Any] = {}
+        if name is not None:
+            updates["name"] = _require_text(name, "name")
+        if description is not _UNSET:
+            updates["description"] = _optional_text(description, "description")
+        if default_vault_id is not _UNSET:
+            updates["default_vault_id"] = _optional_text(
+                default_vault_id, "default_vault_id"
+            )
+        if default_note_dir is not _UNSET:
+            updates["default_note_dir"] = _optional_relative_path(
+                default_note_dir, "default_note_dir"
+            )
+
+        if updates:
+            assignments = ", ".join(f"{column} = ?" for column in updates)
+            active.execute(
+                f"UPDATE notebooks SET {assignments}, updated_at = ? "
+                "WHERE notebook_id = ?",
+                (*updates.values(), _now_iso(), notebook_id),
+            )
+        updated = _get_notebook(active, notebook_id)
+    if updated is None:
+        raise RuntimeError("updated notebook vanished")
+    return updated
+
+
+def archive_notebook(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> dict:
+    """Archive a Notebook (reversible; rows and memberships are kept)."""
+    with _connection(conn) as (active, _owned):
+        existing = _get_notebook(active, notebook_id)
+        if existing is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        if existing["status"] != NOTEBOOK_STATUS_ARCHIVED:
+            active.execute(
+                "UPDATE notebooks SET status = ?, updated_at = ? "
+                "WHERE notebook_id = ?",
+                (NOTEBOOK_STATUS_ARCHIVED, _now_iso(), notebook_id),
+            )
+        archived = _get_notebook(active, notebook_id)
+    if archived is None:
+        raise RuntimeError("archived notebook vanished")
+    return archived
+
+
+# ---------------------------------------------------------------------------
+# Sources and representations
+# ---------------------------------------------------------------------------
+
+
+def add_source(
+    provider_kind: str,
+    canonical_key: str,
+    normalized_url: str | None = None,
+    title: str | None = None,
+    language: str | None = None,
+    metadata: dict | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Register a Source, idempotent on ``(provider_kind, canonical_key)``.
+
+    An existing Source is returned unchanged: its identity is the provider
+    key, not the display title or URL.
+    """
+    provider = _require_text(provider_kind, "provider_kind")
+    canonical = _require_text(canonical_key, "canonical_key")
+    timestamp = _now_iso()
+    with _connection(conn) as (active, _owned):
+        active.execute(
+            "INSERT INTO sources ("
+            "source_id, provider_kind, canonical_key, normalized_url, title, "
+            "language, metadata_json, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (provider_kind, canonical_key) DO NOTHING",
+            (
+                ids.new_source_id(),
+                provider,
+                canonical,
+                _optional_text(normalized_url, "normalized_url"),
+                _optional_text(title, "title"),
+                _optional_text(language, "language"),
+                json.dumps(
+                    _require_metadata(metadata, "metadata"),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
+                timestamp,
+                timestamp,
+            ),
+        )
+        row = active.execute(
+            f"SELECT {_SOURCE_SELECT} FROM sources "
+            "WHERE provider_kind = ? AND canonical_key = ?",
+            (provider, canonical),
+        ).fetchone()
+    source = _source_to_dict(row)
+    if source is None:
+        raise RuntimeError("registered source vanished")
+    return source
+
+
+def get_source(
+    source_id: str, *, conn: sqlite3.Connection | None = None
+) -> dict | None:
+    """Return a Source row, or None when it does not exist."""
+    with _connection(conn) as (active, _owned):
+        return _get_source(active, source_id)
+
+
+def add_representation(
+    source_id: str,
+    kind: str,
+    content_hash: str | None = None,
+    content_path: str | None = None,
+    provider_metadata: dict | None = None,
+    status: str = representations.STATUS_READY,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Add a reference/excerpt representation version and return its row.
+
+    ``kind`` must be ``reference`` or ``excerpt`` and ``status`` must be
+    ``ready``: full-text fetching and its pending/fetching states arrive in
+    Phase 5. The returned dict uses the Phase 0 lifecycle column names
+    (``representation_kind`` / ``fetch_status`` / ``content_rel_path``).
+    """
+    if kind not in STORABLE_REPRESENTATION_KINDS:
+        raise ValueError(
+            "Phase 1 stores only reference/excerpt representations: "
+            f"{kind!r} is not allowed"
+        )
+    if status != representations.STATUS_READY:
+        raise ValueError(
+            "Phase 1 stores reference/excerpt representations only as ready: "
+            f"{status!r} is not allowed"
+        )
+    if content_hash is not None:
+        content_hash = _require_text(content_hash, "content_hash")
+    if content_path is not None:
+        content_path = _require_relative_path(content_path, "content_path")
+    metadata = _require_metadata(provider_metadata, "provider_metadata")
+
+    representation_id = ids.new_representation_id()
+    timestamp = _now_iso()
+    with _connection(conn) as (active, _owned):
+        _require_source(active, source_id)
+        representations.create_representation(
+            active,
+            representation_id=representation_id,
+            source_id=source_id,
+            kind=kind,
+            status=status,
+            content_hash=content_hash,
+            content_rel_path=content_path,
+            provider_metadata=metadata,
+            fetched_at=timestamp,
+            created_at=timestamp,
+        )
+        created = representations.get_representation(active, representation_id)
+    if created is None:
+        raise RuntimeError("created representation vanished")
+    return created
+
+
+# ---------------------------------------------------------------------------
+# Notebook sources
+# ---------------------------------------------------------------------------
+
+
+def _list_notebook_source_rows(
+    conn: sqlite3.Connection, notebook_id: str
+) -> list[dict]:
+    rows = conn.execute(
+        "SELECT ns.notebook_source_id, ns.notebook_id, ns.source_id, "
+        "ns.display_order, ns.context_policy, ns.added_at, ns.removed_at, "
+        f"{_SOURCE_JOIN_SELECT} "
+        "FROM notebook_sources AS ns "
+        "JOIN sources AS s ON s.source_id = ns.source_id "
+        "WHERE ns.notebook_id = ? AND ns.removed_at IS NULL "
+        "ORDER BY ns.display_order, ns.added_at, ns.notebook_source_id",
+        (notebook_id,),
+    ).fetchall()
+    sources: list[dict] = []
+    for row in rows:
+        data = _row_to_dict(row, _NOTEBOOK_SOURCE_ROW_COLUMNS)
+        if data is None:
+            continue
+        membership = {
+            key: data.pop(key)
+            for key in (
+                "notebook_source_id",
+                "notebook_id",
+                "source_id",
+                "display_order",
+                "context_policy",
+                "added_at",
+                "removed_at",
+            )
+        }
+        source = {
+            column: data.pop(f"source_{column}") for column in _SOURCE_COLUMNS
+        }
+        source["metadata"] = _parse_json(source.pop("metadata_json"))
+        membership["source"] = source
+        # One read per source is deliberate: representations.list_representations
+        # is the Phase 0 contract reader, so this module does not repeat its
+        # column list and JSON shape. A notebook holds a small number of
+        # sources; batch this query here if that stops being true.
+        membership["representations"] = representations.list_representations(
+            conn, membership["source_id"]
+        )
+        sources.append(membership)
+    return sources
+
+
+def list_notebook_sources(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> list[dict]:
+    """List active Source memberships of a Notebook, in display order."""
+    with _connection(conn) as (active, _owned):
+        if _get_notebook(active, notebook_id) is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        return _list_notebook_source_rows(active, notebook_id)
+
+
+def add_notebook_source(
+    notebook_id: str,
+    source_id: str,
+    context_policy: str = CONTEXT_POLICY_MANUAL,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Register a Source in an active Notebook and return the membership.
+
+    Adding a pair that is already active is idempotent and returns the
+    existing membership; only its ``context_policy`` may change. After
+    :func:`remove_notebook_source`, re-adding inserts a new
+    ``notebook_source_id``. The returned row is flat like the other mutation
+    results; use :func:`list_notebook_sources` for the nested ``source`` and
+    ``representations`` shape.
+    """
+    policy = _validate_context_policy(context_policy, SOURCE_CONTEXT_POLICIES)
+    with _connection(conn) as (active, _owned):
+        _require_active_notebook(active, notebook_id)
+        _require_source(active, source_id)
+        existing = _row_to_dict(
+            active.execute(
+                f"SELECT {_NOTEBOOK_SOURCE_SELECT} FROM notebook_sources "
+                "WHERE notebook_id = ? AND source_id = ? AND removed_at IS NULL",
+                (notebook_id, source_id),
+            ).fetchone(),
+            _NOTEBOOK_SOURCE_COLUMNS,
+        )
+        if existing is not None:
+            if existing["context_policy"] != policy:
+                active.execute(
+                    "UPDATE notebook_sources SET context_policy = ? "
+                    "WHERE notebook_source_id = ?",
+                    (policy, existing["notebook_source_id"]),
+                )
+                existing = _get_notebook_source(
+                    active, existing["notebook_source_id"]
+                )
+            if existing is None:
+                raise RuntimeError("notebook source membership vanished")
+            return existing
+
+        notebook_source_id = ids.new_notebook_source_id()
+        active.execute(
+            "INSERT INTO notebook_sources ("
+            "notebook_source_id, notebook_id, source_id, display_order, "
+            "context_policy, added_at"
+            ") VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                notebook_source_id,
+                notebook_id,
+                source_id,
+                _next_display_order(active, "notebook_sources", notebook_id),
+                policy,
+                _now_iso(),
+            ),
+        )
+        created = _get_notebook_source(active, notebook_source_id)
+    if created is None:
+        raise RuntimeError("created notebook source vanished")
+    return created
+
+
+def remove_notebook_source(
+    notebook_source_id: str, *, conn: sqlite3.Connection | None = None
+) -> dict:
+    """Remove a Source membership by setting ``removed_at`` (reversible)."""
+    with _connection(conn) as (active, _owned):
+        existing = _get_notebook_source(active, notebook_source_id)
+        if existing is None:
+            raise FileNotFoundError(
+                f"notebook source not found: {notebook_source_id}"
+            )
+        if existing["removed_at"] is None:
+            active.execute(
+                "UPDATE notebook_sources SET removed_at = ? "
+                "WHERE notebook_source_id = ?",
+                (_now_iso(), notebook_source_id),
+            )
+        removed = _get_notebook_source(active, notebook_source_id)
+    if removed is None:
+        raise RuntimeError("removed notebook source vanished")
+    return removed
+
+
+def update_notebook_source_policy(
+    notebook_source_id: str,
+    context_policy: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Change the context policy of an active Source membership."""
+    policy = _validate_context_policy(context_policy, SOURCE_CONTEXT_POLICIES)
+    with _connection(conn) as (active, _owned):
+        existing = _get_notebook_source(active, notebook_source_id)
+        if existing is None:
+            raise FileNotFoundError(
+                f"notebook source not found: {notebook_source_id}"
+            )
+        if existing["removed_at"] is not None:
+            raise ValueError(
+                f"notebook source membership was removed: {notebook_source_id}"
+            )
+        if existing["context_policy"] != policy:
+            active.execute(
+                "UPDATE notebook_sources SET context_policy = ? "
+                "WHERE notebook_source_id = ?",
+                (policy, notebook_source_id),
+            )
+        updated = _get_notebook_source(active, notebook_source_id)
+    if updated is None:
+        raise RuntimeError("updated notebook source vanished")
+    return updated
+
+
+# ---------------------------------------------------------------------------
+# Notebook notes
+# ---------------------------------------------------------------------------
+
+
+def _list_notebook_note_rows(
+    conn: sqlite3.Connection, notebook_id: str
+) -> list[dict]:
+    rows = conn.execute(
+        f"SELECT {_NOTEBOOK_NOTE_SELECT} FROM notebook_notes "
+        "WHERE notebook_id = ? AND removed_at IS NULL "
+        "ORDER BY display_order, added_at, notebook_note_id",
+        (notebook_id,),
+    ).fetchall()
+    return [_row_to_dict(row, _NOTEBOOK_NOTE_COLUMNS) for row in rows]
+
+
+def list_notebook_notes(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> list[dict]:
+    """List active Vault note links of a Notebook, in display order."""
+    with _connection(conn) as (active, _owned):
+        if _get_notebook(active, notebook_id) is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        return _list_notebook_note_rows(active, notebook_id)
+
+
+def add_notebook_note(
+    notebook_id: str,
+    vault_id: str,
+    relative_path: str,
+    display_name: str | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Link a Vault Markdown note to an active Notebook.
+
+    The note body stays in the Vault. An already-active link is returned
+    unchanged; after removal, re-adding inserts a new ``notebook_note_id``.
+    """
+    vault = _require_text(vault_id, "vault_id")
+    path = _require_relative_path(relative_path, "relative_path")
+    policy = _validate_context_policy(
+        CONTEXT_POLICY_MANUAL, NOTEBOOK_NOTE_CONTEXT_POLICIES
+    )
+    with _connection(conn) as (active, _owned):
+        _require_active_notebook(active, notebook_id)
+        existing = _row_to_dict(
+            active.execute(
+                f"SELECT {_NOTEBOOK_NOTE_SELECT} FROM notebook_notes "
+                "WHERE notebook_id = ? AND vault_id = ? AND relative_path = ? "
+                "AND removed_at IS NULL",
+                (notebook_id, vault, path),
+            ).fetchone(),
+            _NOTEBOOK_NOTE_COLUMNS,
+        )
+        if existing is not None:
+            return existing
+
+        notebook_note_id = ids.new_notebook_note_id()
+        active.execute(
+            "INSERT INTO notebook_notes ("
+            "notebook_note_id, notebook_id, vault_id, relative_path, "
+            "display_name, display_order, context_policy, added_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                notebook_note_id,
+                notebook_id,
+                vault,
+                path,
+                _optional_text(display_name, "display_name"),
+                _next_display_order(active, "notebook_notes", notebook_id),
+                policy,
+                _now_iso(),
+            ),
+        )
+        created = _get_notebook_note(active, notebook_note_id)
+    if created is None:
+        raise RuntimeError("created notebook note vanished")
+    return created
+
+
+def remove_notebook_note(
+    notebook_note_id: str, *, conn: sqlite3.Connection | None = None
+) -> dict:
+    """Remove a Vault note link by setting ``removed_at`` (reversible)."""
+    with _connection(conn) as (active, _owned):
+        existing = _get_notebook_note(active, notebook_note_id)
+        if existing is None:
+            raise FileNotFoundError(f"notebook note not found: {notebook_note_id}")
+        if existing["removed_at"] is None:
+            active.execute(
+                "UPDATE notebook_notes SET removed_at = ? "
+                "WHERE notebook_note_id = ?",
+                (_now_iso(), notebook_note_id),
+            )
+        removed = _get_notebook_note(active, notebook_note_id)
+    if removed is None:
+        raise RuntimeError("removed notebook note vanished")
+    return removed
+
+
+# ---------------------------------------------------------------------------
+# Aggregated read for the detail screen
+# ---------------------------------------------------------------------------
+
+
+def get_notebook_detail(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> dict:
+    """Return a Notebook with its active sources and Vault note links.
+
+    Shape::
+
+        {
+          "notebook": {...},
+          "sources": [
+            {"notebook_source_id": ..., "source_id": ..., "display_order": ...,
+             "context_policy": ..., "added_at": ..., "removed_at": None,
+             "source": {...}, "representations": [{...}, ...]},
+            ...
+          ],
+          "notes": [{"notebook_note_id": ..., ...}, ...],
+        }
+    """
+    with _connection(conn) as (active, _owned):
+        notebook = _get_notebook(active, notebook_id)
+        if notebook is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        return {
+            "notebook": notebook,
+            "sources": _list_notebook_source_rows(active, notebook_id),
+            "notes": _list_notebook_note_rows(active, notebook_id),
+        }

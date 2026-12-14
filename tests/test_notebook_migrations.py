@@ -1,13 +1,16 @@
-"""Notebook migration delegation (docs/notebook/plan.md Phase 0 item 3).
+"""Notebook migration delegation (docs/notebook/plan.md Phase 0 item 3 / Phase 1).
 
 ``database.get_db_connection`` must stay the single ordered migration runner
 while Notebook SQL is dispatched into ``notebooks/migrations.py``. These tests
-pin the seam and the guarantee that an existing DB keeps its Agent sessions.
+pin the seam, the Phase 1 additive tables, and the guarantee that an existing
+DB keeps its Agent sessions.
 """
 
 from __future__ import annotations
 
 import sqlite3
+
+import pytest
 
 from obsidian_ai_hub import database
 from obsidian_ai_hub.notebooks import migrations as notebook_migrations
@@ -104,11 +107,26 @@ def test_migration_delegates_and_preserves_agent_sessions(
                 "SELECT session_id, source, title, notebook_id FROM agent_sessions;"
             ).fetchall()
         }
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table';"
+            ).fetchall()
+        }
     finally:
         conn.close()
 
     assert calls == [True]
-    assert version == 98
+    assert version == 99
+    assert {
+        "notebooks",
+        "sources",
+        "source_representations",
+        "notebook_sources",
+        "notebook_notes",
+    } <= tables
+    # Phase 5 owns passages and their FTS5 index.
+    assert "source_passages" not in tables
     assert (rows["ses_existing"]["source"], rows["ses_existing"]["title"]) == (
         "chat",
         "existing",
@@ -118,3 +136,50 @@ def test_migration_delegates_and_preserves_agent_sessions(
         rows["ses_notebook"]["source"],
         rows["ses_notebook"]["notebook_id"],
     ) == ("notebook", "nb_1")
+
+
+def test_migration_v99_is_idempotent_on_reopen(test_memory_db_path):
+    _write_v97_fixture(test_memory_db_path)
+
+    for _ in range(2):
+        conn = database.get_db_connection()
+        try:
+            version = conn.execute("PRAGMA user_version;").fetchone()[0]
+            notebook_tables = conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+                "AND name IN ('notebooks', 'sources', 'source_representations', "
+                "'notebook_sources', 'notebook_notes');"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+        assert version == 99
+        assert notebook_tables == 5
+
+
+def test_migration_v99_failure_rolls_back_the_whole_step(monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    try:
+        monkeypatch.setattr(
+            notebook_migrations,
+            "SCHEMA_SQL_V99",
+            "BEGIN;\n"
+            "CREATE TABLE half_applied (id TEXT);\n"
+            "CREATE TABLE broken (;\n"
+            "COMMIT;",
+        )
+        with pytest.raises(sqlite3.OperationalError):
+            notebook_migrations.run_migration_v99(conn)
+
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table';"
+            ).fetchall()
+        }
+        assert "half_applied" not in tables
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 0
+        assert not conn.in_transaction
+    finally:
+        conn.close()
+

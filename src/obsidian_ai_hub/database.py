@@ -858,6 +858,11 @@ def get_db_connection() -> sqlite3.Connection:
 
         notebook_migrations.run_migration_v98(conn)
 
+    if current_version <= 98:
+        from obsidian_ai_hub.notebooks import migrations as notebook_migrations
+
+        notebook_migrations.run_migration_v99(conn)
+
     return conn
 
 
