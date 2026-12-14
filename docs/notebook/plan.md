@@ -43,9 +43,10 @@ Agent は振る舞いと利用可能ツール、Notebook は資料と文脈の�
   SQLite FTS5 のみ Notebook 固有とする。
 - **全文取得**: 同期 HTTP ではなく job と状態機械（`pending` / `fetching` / `ready` / `failed` /
   `superseded`）で扱い、同時実行・再取得・失敗時の既存 ready version 維持を契約にする。
-- **JW 連携**: 外部の vectorsearch 検索／保持ファイルを一つの Source Provider として扱い、アプリ側の
-  型付き adapter が結果をパースして `SourceCandidate` / `Representation` に正規化する。外部の JSON や
-  ファイル形式は Phase 0 で fixture 化して固定する。
+- **外部 vectorsearch 連携**: 外部の vectorsearch 検索／保持ファイルを一つの Source Provider として扱い、
+  アプリ側の型付き adapter が結果をパースして `SourceCandidate` / `Representation` に正規化する。外部の
+  JSON やファイル形式は Phase 0 で fixture 化して固定する。初期コンテンツは JW 出版物だが、adapter の
+  コード名に特定コンテンツ名は使わない。
 
 ## 利用者が得る体験
 
@@ -175,9 +176,10 @@ Passage のベクトル索引は、既存 `retrieval` の `retrieval_documents` 
 一般化し、モデル指紋・内容ハッシュ・再構築の規則をメモリ retrieval と共有する。SQLite FTS5 は Notebook
 固有の追加とし、Vault index やメモリ retrieval に外部資料を混ぜない。
 
-JW の初期連携では、外部 vectorsearch の検索結果（JSON）と、そこが保持するソースファイルを一つの
-Source Provider として扱う。アプリ側の型付き adapter が結果をパースし、canonical key、正規 URL、題名、
-言語、抜粋、本文の有無を `SourceCandidate` / `Representation` に正規化する。外部サービスを特別扱いせず、
+外部 vectorsearch との初期連携では、その検索結果（JSON）と、そこが保持するソースファイルを一つの
+Source Provider として扱う。初期コンテンツは JW 出版物だが、adapter は汎用の vectorsearch コネクタと
+して実装し、コード名に特定コンテンツ名は使わない。アプリ側の型付き adapter が結果をパースし、canonical
+key、正規 URL、題名、言語、抜粋、本文の有無を `SourceCandidate` / `Representation` に正規化する。
 他の Provider と同じ `search` / `resolve` / `fetch_full_text` 契約に載せる。Agent プラグインの JSON を
 フロントエンドで解析したり、LLM を経由して資料登録したりしない。外部形式と canonical key は Phase 0 で
 fixture 化して固定する。現行検索は選択済み出版物だけへ絞る API を持たないため、初期段階では検索発見と
@@ -330,11 +332,11 @@ Notebook を archive する操作は可逆で、Source／Vault ノート／会�
 6. application-owned content store の設定キー、containment、テスト・opcheck の隔離を先に用意する。
    `tests/conftest.py` の書込み先一覧、`scripts/opcheck_serve.sh` の env、`docs/testing.md` を同じ変更で
    更新し、テストが一時領域に書くことを確認する。
-7. JW 外部 Source の契約を fixture で固定する。外部 vectorsearch の検索 JSON／ソースファイルのサンプルを
-   用意し、canonical key（例: `docid`）、題名、URL、本文の有無、全文取得可否を確認する。実サービスを
-   通常テストから呼ばない。canonical key が得られない結果は登録しない。外部を一つの Source Provider と
+7. 外部 vectorsearch Source の契約を fixture で固定する。外部 vectorsearch の検索 JSON／ソースファイルの
+   サンプルを用意し、canonical key（例: `docid`）、題名、URL、本文の有無、全文取得可否を確認する。初期
+   コンテンツは JW 出版物だが、コード名は汎用の vectorsearch にする。実サービスを通常テストから呼ばない。canonical key が得られない結果は登録しない。外部を一つの Source Provider と
    して扱い、アプリ側でパースして読み込む経路を型付きにする。Phase 0 の固定物は
-   `tests/fixtures/jw_vectorsearch/` の検索 JSON と HTML 抜粋、`notebooks/jw_source.py` の
+   `tests/fixtures/vectorsearch/` の検索 JSON と HTML 抜粋、`notebooks/vectorsearch_source.py` の
    `SourceCandidate` 正規化で、canonical key は `docid`、絶対ファイルパスは provider 内に留める。
 8. `VaultNoteDetailPanel` の共通 editor 化と Notebook Chat の UI 再利用方針を決める。既存 Agent Chat の
    message/composer/SSE を再実装せず、Notebook は scope と参照チップだけを追加する。
@@ -350,8 +352,10 @@ Phase 1 の migration と Notebook domain を追加できる。ユーザー向�
    実装せず、archive／membership remove は可逆な状態として持つ。
 3. application-owned content store の store 実装を追加する。設定・containment・test/opcheck 隔離は Phase 0 の
    契約を使い、本文保存はまだ有効化せず、reference と excerpt を保存できるようにする。
-4. JW 用の型付き `SourceProvider` adapter を、Phase 0 で fixture 化した外部検索結果／ソースファイルの契約を
-   正規化して実装する。provider の canonical key が得られない結果は Source として登録しない。
+4. 外部 vectorsearch 用の型付き `SourceProvider` adapter を、Phase 0 で fixture 化した外部検索結果／
+   ソースファイルの契約を正規化して実装する（初期コンテンツは JW 出版物）。provider の canonical key が
+   得られない結果は Source として登録しない。adapter のコード名に特定コンテンツ名は使わず、接続先は
+   設定で差し替える。
 
 完了条件: 同じ JW 出版物を複数 Notebook に重複なく追加でき、資料を片方から外しても他方と Source 本体は残る。
 全テストは fake provider で動き、実 Provider は必要なときだけ明示的に呼ばれる。
