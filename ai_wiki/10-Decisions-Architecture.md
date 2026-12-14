@@ -1143,3 +1143,60 @@ Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.7
 - **代替案**: DB 正本＋Markdown 投影（安定 ID・完了日・統計が付くが同期コストが高いため不採用。必要になった時点で、Markdown のみの正本を変更するかを別途判断する）、DB キャッシュのみの同期（正本が二重化するため不採用）。
 
 詳細な操作シナリオ契約・API・画面仕様は [`docs/todo/specification.md`](../docs/todo/specification.md) を正とする。
+
+## Notebook: 資料カタログと Vault 成果物を分離する
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-12-14 |
+| カテゴリ | アーキテクチャ・AI エージェント・Vault・外部資料 |
+| 決定内容 | テーマ／案件単位の Notebook を、Agent・会話・既存 Project とは別の第一級ドメインとして導入する。外部資料はアプリ側の再利用可能な Source カタログと application-owned cache／索引に置き、利用者作成の筋書き・メモ・成果物だけを Vault Markdown の正本にする。Agent は active Notebook の明示参照または限定検索でのみ資料を使い、資料群全体を会話へ自動注入しない。 |
+
+### 背景
+
+講演準備、個人研究、牧羊訪問では、複数の出版物、利用者の筋書き、何度かに分かれる短い会話を同じテーマで
+扱いたい。Agent 単位または一つの長い chat session に資料を抱え込むと、会話履歴と資料の責務が混ざり、
+コンテキスト上限、資料の再利用、出典、プライバシー境界を扱えない。
+
+一方、外部出版物の本文を Vault へ複製すると、利用者が書いた知識と取得キャッシュが混在し、二重管理に
+なる。既存の Vault 検索は Vault ID 単位であり、同じ Vault 内の別テーマを Notebook の資料境界として
+隔離できない。Vault Explorer は閲覧できるが、Web 上で人間が安全に編集する一般的な Markdown editor も
+まだない。
+
+### 決定
+
+- **Notebook を文脈の境界にする**: Notebook は資料 membership、Vault note link、Notebook chat を束ねる。
+  既存 Project は生活・活動記録用の概念であり、Notebook の代わりに流用しない。Agent は振る舞いの設定、
+  chat は短い作業単位のままとする。
+- **Source と Vault の正本を分ける**: Source は provider 固有の安定 ID／正規 URL で同一性を持ち、複数
+  Notebook から関連付けられる。取得済み本文は Vault ではない application-owned content store と索引に
+  version／hash 付きで置く。Notebook から外しても Source、他の membership、Vault ノートを自動削除しない。
+- **明示参照と限定 retrieval を併用する**: Vault ノートや特定の資料 Passage は利用者がそのターンに選んで
+  参照できる。Agent の資料検索は trusted session の active Notebook、active membership、文脈ポリシーで
+  サーバー側を固定し、LLM は Notebook ID や任意の Source ID を検索範囲として指定できない。資料本文は
+  参照情報として扱い、tool result と UI に出典を残す。
+- **Source Provider を型付き境界にする**: Agent 用の `custom:*` ツール出力を UI が直接解析しない。
+  検索、正規化、全文取得を Source Provider adapter の型付き契約に分離し、JW 検索はその最初の adapter とする。
+  本文取得は利用者の明示操作でだけ行い、Provider が許可した canonical key／URL からのみ取得する。
+- **Vault 編集は人間の revision 照合保存にする**: Explorer と Notebook は共通 Markdown editor を使う。
+  保存は `{vault_id, relative_path, expected_revision}` を検証して原子的に行い、外部編集との競合は 409・無書込みにする。
+  これは人間操作の経路であり、既存の「AI の Vault 書込みは有界性と可逆性で許可する」方針を緩めない。
+
+### 代替案
+
+- **Vault フォルダと既存 `@` 参照だけで運用する**: 最小の変更で試せるが、資料の同一性、再利用、本文取得状態、
+  Notebook 限定の検索、出典を構造化して扱えず、手動で会話へ全文を詰める問題が残るため不採用。
+- **chat session を Notebook の正本にする**: 資料・成果物が会話履歴に埋没し、新しい会話を始めるたびに
+  文脈を失うか履歴を肥大化させるため不採用。
+- **外部資料本文も Vault に保存する**: Obsidian から読める利点はあるが、利用者作成物と取得キャッシュの
+  二重管理、同期、削除、索引範囲の混在を招くため不採用。必要な引用は利用者が Vault ノートへ明示保存する。
+- **既存の Vault 検索をそのまま Agent に渡す**: Vault 単位以上に絞れず、個人メモや別テーマの資料が
+  混ざり得るため不採用。
+
+### 結果
+
+- 実装には Notebook／Source／representation／membership の SQLite migration、application-owned content store、
+  Source Provider adapter、Agent runtime の trusted context、Vault editor の revision API が必要になる。
+- external source fetch、選択 Passage の LLM 送信、Vault 書込みは不可逆操作として、それぞれ操作シナリオ契約と
+  focused end-to-end backend test を持つ。資料の除外と Notebook archive は可逆な状態に留める。
+- 詳細な段階、API、テスト、運用は [`docs/notebook/plan.md`](../docs/notebook/plan.md) を正とする。
