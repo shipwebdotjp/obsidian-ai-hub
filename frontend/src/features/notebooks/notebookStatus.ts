@@ -18,6 +18,24 @@ const STATUS_LABELS: Record<SourceRepresentationStatus, string> = {
   superseded: "旧版",
 };
 
+/** 全文取得 job の状態ラベル（API の state は英語のまま `data-state` に出す）。 */
+export function fetchJobLabel(state: string): string {
+  if (state === "pending") return "取得待ち";
+  if (state === "fetching") return "取得中";
+  if (state === "ready") return "取得済み";
+  if (state === "failed") return "取得失敗";
+  if (state === "superseded") return "旧版";
+  if (state === "none") return "未取得";
+  return state;
+}
+
+/** 全文取得 job の状態バッジ色。 */
+export function fetchJobBadgeClass(state: string): string {
+  if (state === "ready") return "bg-emerald-50 text-emerald-700";
+  if (state === "failed") return "bg-rose-50 text-rose-700";
+  return "bg-amber-50 text-amber-700";
+}
+
 /**
  * 資料カードの本文利用状態。
  *

@@ -207,6 +207,8 @@ export default function NotebookDetailPanel({
           <SourcesTab
             notebookId={notebookId}
             sources={detail.sources}
+            brief={detail.notebook.brief ?? ""}
+            pinnedPassages={detail.pinned_passages ?? []}
             onChanged={load}
             notify={notify}
           />

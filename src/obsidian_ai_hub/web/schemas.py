@@ -2906,6 +2906,8 @@ class Notebook(BaseModel):
     default_note_dir: Optional[str] = None
     created_at: str
     updated_at: str
+    # Phase 5: "" means the per-turn brief is disabled.
+    brief: str = ""
     # List-only counts (None on single-notebook responses).
     source_count: Optional[int] = None
     note_count: Optional[int] = None
@@ -2990,6 +2992,8 @@ class NotebookSourceCandidate(BaseModel):
     language: Optional[str] = None
     excerpt: Optional[str] = None
     position_label: Optional[str] = None
+    #: Phase 5: an already-indexed passage this result refers to, when known.
+    passage_id: Optional[str] = None
 
 
 class NotebookSourceRegisterRequest(BaseModel):
@@ -3006,7 +3010,41 @@ class NotebookSourceRegisterResponse(BaseModel):
 
 class NotebookSourcePolicyRequest(BaseModel):
     model_config = {"extra": "forbid"}
-    context_policy: Literal["manual", "retrievable"]
+    context_policy: Literal["manual", "retrievable", "pinned"]
+
+
+class NotebookBriefRequest(BaseModel):
+    """Per-turn Notebook brief. ``""`` clears it."""
+
+    model_config = {"extra": "forbid"}
+    brief: str
+
+
+class NotebookPinnedPassage(BaseModel):
+    """A pinned passage as the detail screen shows it (text is a preview)."""
+
+    passage_id: str
+    source_id: Optional[str] = None
+    source_title: Optional[str] = None
+    position_label: Optional[str] = None
+    text: str
+    added_at: Optional[str] = None
+
+
+class NotebookPinRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    passage_id: str = Field(..., min_length=1)
+
+
+class NotebookPinResponse(BaseModel):
+    pin: NotebookPinnedPassage
+
+
+class NotebookPinRemoveResponse(BaseModel):
+    model_config = {"extra": "forbid"}
+    notebook_id: str
+    passage_id: str
+    removed: bool
 
 
 class NotebookSourceCandidateListResponse(BaseModel):
@@ -3063,11 +3101,55 @@ class NotebookChatCreateRequest(BaseModel):
     title: Optional[str] = None
 
 
+class NotebookFetchRequest(BaseModel):
+    """Queue a full-text fetch for one Source already registered here."""
+
+    model_config = {"extra": "forbid"}
+    source_id: str = Field(..., min_length=1)
+
+
+class NotebookFetchEnqueueResponse(BaseModel):
+    model_config = {"extra": "forbid"}
+    job_id: str
+    source_id: str
+    state: str
+
+
+class NotebookFetchError(BaseModel):
+    code: Optional[str] = None
+    message: Optional[str] = None
+
+
+class NotebookFetchRepresentation(BaseModel):
+    representation_id: str
+    representation_kind: str
+    fetch_status: str
+    content_hash: Optional[str] = None
+    content_rel_path: Optional[str] = None
+    fetched_at: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    error: Optional[NotebookFetchError] = None
+
+
+class NotebookFetchJobResponse(BaseModel):
+    """Progress payload for one queued fetch (``representations.build_progress``)."""
+
+    job_id: str
+    source_id: str
+    state: str
+    in_progress: bool
+    ready_representation_id: Optional[str] = None
+    latest_representation: Optional[NotebookFetchRepresentation] = None
+    representations: list[NotebookFetchRepresentation] = Field(default_factory=list)
+
+
 class NotebookDetailResponse(BaseModel):
     notebook: Notebook
     sources: list[NotebookSourceItem]
     notes: list[NotebookNoteItem]
     chats: list[NotebookChatItem]
+    pinned_passages: list[NotebookPinnedPassage] = Field(default_factory=list)
 
 
 class VaultFileCreateRequest(BaseModel):

@@ -27,6 +27,7 @@ from obsidian_ai_hub.notebooks import content_store, ids, representations
 from obsidian_ai_hub.notebooks import store as notebook_store
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.web.app import create_app
+from tests import phase5_schema
 
 KIND = notebook_context.NOTEBOOK_SOURCE_REF_KIND
 
@@ -35,6 +36,17 @@ KIND = notebook_context.NOTEBOOK_SOURCE_REF_KIND
 def client(api_token):
     app = create_app(host="127.0.0.1", port=0, token=api_token)
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _phase5_schema():
+    """Give the per-test database the Phase 5 shape (see tests/phase5_schema.py)."""
+    connection = get_db_connection()
+    try:
+        phase5_schema.apply_phase5_schema(connection)
+    finally:
+        connection.close()
+    yield
 
 
 def _auth(api_token: str) -> dict[str, str]:

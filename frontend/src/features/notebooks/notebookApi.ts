@@ -3,6 +3,7 @@ import {
   apiGet,
   apiPatch,
   apiPost,
+  apiPut,
   withQuery,
 } from "../../api/client";
 import type {
@@ -13,8 +14,11 @@ import type {
   NotebookChatCreateResponse,
   NotebookChatItem,
   NotebookDetailResponse,
+  NotebookFetchEnqueueResponse,
+  NotebookFetchJobResponse,
   NotebookListResponse,
   NotebookNoteItem,
+  NotebookPinnedPassage,
   NotebookProviderSearchResponse,
   NotebookSourceContextPolicy,
   NotebookSourceItem,
@@ -167,5 +171,56 @@ export function createNotebookChat(
   return apiPost<NotebookChatCreateResponse>(
     `${notebookPath(notebookId)}/chats`,
     payload,
+  );
+}
+
+/** 毎ターン注入するbriefを保存する。空文字で解除。 */
+export function setNotebookBrief(
+  notebookId: string,
+  brief: string,
+): Promise<{ notebook: Notebook }> {
+  return apiPut<{ notebook: Notebook }>(`${notebookPath(notebookId)}/brief`, {
+    brief,
+  });
+}
+
+/** 段落を固定する（source の有効な membership が必要）。 */
+export function pinNotebookPassage(
+  notebookId: string,
+  passageId: string,
+): Promise<{ pin: NotebookPinnedPassage }> {
+  return apiPost<{ pin: NotebookPinnedPassage }>(
+    `${notebookPath(notebookId)}/pins`,
+    { passage_id: passageId },
+  );
+}
+
+export function unpinNotebookPassage(
+  notebookId: string,
+  passageId: string,
+): Promise<{ notebook_id: string; passage_id: string; removed: boolean }> {
+  return apiDelete<{ notebook_id: string; passage_id: string; removed: boolean }>(
+    `${notebookPath(notebookId)}/pins/${encodeURIComponent(passageId)}`,
+  );
+}
+
+/** 全文取得をキューへ入れる（未設定の環境では 503）。 */
+export function enqueueNotebookFetch(
+  notebookId: string,
+  sourceId: string,
+): Promise<NotebookFetchEnqueueResponse> {
+  return apiPost<NotebookFetchEnqueueResponse>(
+    `${notebookPath(notebookId)}/fetch`,
+    { source_id: sourceId },
+  );
+}
+
+/** 全文取得 job の進捗を読む。 */
+export function getNotebookFetchJob(
+  notebookId: string,
+  jobId: string,
+): Promise<NotebookFetchJobResponse> {
+  return apiGet<NotebookFetchJobResponse>(
+    `${notebookPath(notebookId)}/fetch/${encodeURIComponent(jobId)}`,
   );
 }

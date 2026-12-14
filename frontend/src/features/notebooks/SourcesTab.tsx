@@ -1,26 +1,47 @@
-import { useState } from "react";
-import { ExternalLink, Plus, Search, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ExternalLink, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
+  enqueueNotebookFetch,
+  getNotebookFetchJob,
+  pinNotebookPassage,
   registerNotebookSource,
   removeNotebookSource,
   searchNotebookProvider,
+  setNotebookBrief,
+  unpinNotebookPassage,
   updateNotebookSourcePolicy,
 } from "./notebookApi";
-import { sourceStatusBadge } from "./notebookStatus";
+import { fetchJobBadgeClass, fetchJobLabel, sourceStatusBadge } from "./notebookStatus";
 import {
   MANUAL_SOURCE_PROVIDER_KIND,
+  type NotebookPinnedPassage,
   type NotebookSourceContextPolicy,
   type NotebookSourceItem,
   type SourceCandidate,
 } from "./types";
 
+/** brief の上限（API 側の cap と揃える）。 */
+export const NOTEBOOK_BRIEF_MAX_CHARS = 2000;
+
 const POLICY_OPTIONS: { value: NotebookSourceContextPolicy; label: string }[] = [
+  { value: "manual", label: "manual" },
+  { value: "retrievable", label: "retrievable" },
+  { value: "pinned", label: "pinned" },
+];
+
+/** 追加時のポリシー。pinned は固定した段落ができてから選ぶ。 */
+const REGISTER_POLICY_OPTIONS: {
+  value: NotebookSourceContextPolicy;
+  label: string;
+}[] = [
   { value: "manual", label: "manual" },
   { value: "retrievable", label: "retrievable" },
 ];
 
+
 function policyValue(value: string): NotebookSourceContextPolicy {
-  return value === "retrievable" ? "retrievable" : "manual";
+  if (value === "retrievable" || value === "pinned") return value;
+  return "manual";
 }
 
 function candidateLabel(candidate: SourceCandidate): string {
@@ -34,13 +55,25 @@ function errorMessage(err: unknown, fallback: string): string {
 export interface SourcesTabProps {
   notebookId: string;
   sources: NotebookSourceItem[];
+  /** 毎ターン注入するbrief（未指定は空）。 */
+  brief?: string;
+  /** 固定した段落（詳細 API が返すプレビュー）。 */
+  pinnedPassages?: NotebookPinnedPassage[];
   onChanged: () => Promise<void> | void;
   notify: (msg: string, kind?: "info" | "error") => void;
+}
+
+interface FetchJobState {
+  jobId: string;
+  state: string;
+  inProgress: boolean;
 }
 
 export default function SourcesTab({
   notebookId,
   sources,
+  brief = "",
+  pinnedPassages = [],
   onChanged,
   notify,
 }: SourcesTabProps) {
@@ -53,6 +86,17 @@ export default function SourcesTab({
   const [registeringKey, setRegisteringKey] = useState<string | null>(null);
   const [busySourceId, setBusySourceId] = useState<string | null>(null);
 
+  const [briefDraft, setBriefDraft] = useState(brief);
+  const [briefSaving, setBriefSaving] = useState(false);
+
+  const [pinBusy, setPinBusy] = useState<string | null>(null);
+  const [fetchJobs, setFetchJobs] = useState<Record<string, FetchJobState>>({});
+  const [fetchRefreshing, setFetchRefreshing] = useState<string | null>(null);
+  // 実行中の取得は自動で読み直す（終了状態になるまで）。
+  const pollTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // Notebook 切り替え・unmount 後に古い応答で状態を書き換えないための世代。
+  const pollGeneration = useRef(0);
+
   const [manualOpen, setManualOpen] = useState(false);
   const [manualUrl, setManualUrl] = useState("");
   const [manualTitle, setManualTitle] = useState("");
@@ -60,6 +104,55 @@ export default function SourcesTab({
   const [manualPolicy, setManualPolicy] =
     useState<NotebookSourceContextPolicy>("manual");
   const [manualSaving, setManualSaving] = useState(false);
+
+  // 保存済み brief が変わったら下書きも追従する（自分の保存直後は同じ値）。
+  // Notebook を切り替えたときは、brief が同じ空文字でも前の下書きを残さない。
+  useEffect(() => {
+    setBriefDraft(brief);
+  }, [brief, notebookId]);
+
+  // 取得 job は Notebook ごとの状態なので、切り替え時に持ち越さない。
+  useEffect(() => {
+    setFetchJobs({});
+  }, [notebookId]);
+
+  const clearPollTimer = (sourceId?: string) => {
+    if (sourceId === undefined) {
+      for (const timer of Object.values(pollTimers.current)) {
+        clearTimeout(timer);
+      }
+      pollTimers.current = {};
+      return;
+    }
+    const timer = pollTimers.current[sourceId];
+    if (timer) {
+      clearTimeout(timer);
+      delete pollTimers.current[sourceId];
+    }
+  };
+
+  // 画面を離れる／Notebookを切り替えたら未発火の読み直しを止め、
+  // 実行中の応答が古い状態を書き戻さないよう世代を進める。
+  useEffect(() => {
+    return () => {
+      pollGeneration.current += 1;
+      clearPollTimer();
+    };
+  }, [notebookId]);
+
+  const canUsePinned = brief.trim() !== "" || pinnedPassages.length > 0;
+  const registeredKeys = new Set(
+    sources.map(
+      (item) => `${item.source.provider_kind}:${item.source.canonical_key}`,
+    ),
+  );
+  const pinnedBySource = new Map<string, NotebookPinnedPassage[]>();
+  for (const pin of pinnedPassages) {
+    if (!pin.source_id) continue;
+    const list = pinnedBySource.get(pin.source_id) ?? [];
+    list.push(pin);
+    pinnedBySource.set(pin.source_id, list);
+  }
 
   const handleSearch = async () => {
     const q = query.trim();
@@ -136,6 +229,22 @@ export default function SourcesTab({
     }
   };
 
+  const handleBriefSave = async (next: string) => {
+    if (briefSaving) return;
+    setBriefSaving(true);
+    try {
+      const saved = await setNotebookBrief(notebookId, next);
+      const stored = saved.notebook?.brief ?? next.trim();
+      setBriefDraft(stored);
+      notify(stored ? "briefを保存しました。" : "briefを解除しました。", "info");
+      await onChanged();
+    } catch (err) {
+      notify(errorMessage(err, "briefの保存に失敗しました。"), "error");
+    } finally {
+      setBriefSaving(false);
+    }
+  };
+
   const handlePolicyChange = async (
     item: NotebookSourceItem,
     next: NotebookSourceContextPolicy,
@@ -161,6 +270,13 @@ export default function SourcesTab({
     setBusySourceId(item.notebook_source_id);
     try {
       await removeNotebookSource(notebookId, item.notebook_source_id);
+      clearPollTimer(item.source.source_id);
+      setFetchJobs((prev) => {
+        if (!(item.source.source_id in prev)) return prev;
+        const next = { ...prev };
+        delete next[item.source.source_id];
+        return next;
+      });
       notify("資料をNotebookから外しました。", "info");
       await onChanged();
     } catch (err) {
@@ -170,8 +286,215 @@ export default function SourcesTab({
     }
   };
 
+  const handlePin = async (passageId: string) => {
+    if (pinBusy) return;
+    setPinBusy(passageId);
+    try {
+      await pinNotebookPassage(notebookId, passageId);
+      notify("段落を固定しました。", "info");
+      await onChanged();
+    } catch (err) {
+      notify(errorMessage(err, "段落の固定に失敗しました。"), "error");
+    } finally {
+      setPinBusy(null);
+    }
+  };
+
+  const handleUnpin = async (passageId: string) => {
+    if (pinBusy) return;
+    setPinBusy(passageId);
+    try {
+      await unpinNotebookPassage(notebookId, passageId);
+      notify("段落の固定を解除しました。", "info");
+      await onChanged();
+    } catch (err) {
+      notify(errorMessage(err, "固定の解除に失敗しました。"), "error");
+    } finally {
+      setPinBusy(null);
+    }
+  };
+
+  const readFetchJob = async (sourceId: string, jobId: string) => {
+    const generation = pollGeneration.current;
+    try {
+      const detail = await getNotebookFetchJob(notebookId, jobId);
+      if (generation !== pollGeneration.current) return;
+      setFetchJobs((prev) => {
+        return {
+          ...prev,
+          [sourceId]: {
+            jobId,
+            state: detail.state,
+            inProgress: detail.in_progress,
+          },
+        };
+      });
+      clearPollTimer(sourceId);
+      if (detail.in_progress) {
+        // Follow the job while the worker owns it; a terminal state or
+        // unmount cancels the next read.
+        pollTimers.current[sourceId] = setTimeout(() => {
+          delete pollTimers.current[sourceId];
+          void readFetchJob(sourceId, jobId);
+        }, 4000);
+      }
+      // A terminal state changes the Source card (representation) and may add
+      // passages, so the detail has to reload; otherwise the row would show a
+      // stale "参照のみ" badge next to a finished job.
+      if (
+        detail.state !== "pending" &&
+        detail.state !== "fetching" &&
+        detail.state !== "none"
+      ) {
+        await onChanged();
+      }
+    } catch (err) {
+      if (generation !== pollGeneration.current) return;
+      // Keep the last known state but stop pretending it is still running.
+      clearPollTimer(sourceId);
+      setFetchJobs((prev) => {
+        const previous = prev[sourceId];
+        if (!previous) return prev;
+        return { ...prev, [sourceId]: { ...previous, inProgress: false } };
+      });
+      notify(errorMessage(err, "取得状況の読み込みに失敗しました。"), "error");
+    }
+  };
+
+  const handleFetch = async (item: NotebookSourceItem) => {
+    const sourceId = item.source.source_id;
+    if (busySourceId) return;
+    const generation = pollGeneration.current;
+    setBusySourceId(item.notebook_source_id);
+    try {
+      const job = await enqueueNotebookFetch(notebookId, sourceId);
+      if (generation !== pollGeneration.current) return;
+      setFetchJobs((prev) => ({
+        ...prev,
+        [sourceId]: {
+          jobId: job.job_id,
+          state: job.state,
+          inProgress: job.state === "pending" || job.state === "fetching",
+        },
+      }));
+      notify("全文取得を受け付けました。", "info");
+      await readFetchJob(sourceId, job.job_id);
+    } catch (err) {
+      if (generation !== pollGeneration.current) return;
+      notify(errorMessage(err, "全文取得を開始できませんでした。"), "error");
+    } finally {
+      setBusySourceId(null);
+    }
+  };
+
+  const handleFetchRefresh = async (item: NotebookSourceItem) => {
+    const sourceId = item.source.source_id;
+    const job = fetchJobs[sourceId];
+    if (!job || fetchRefreshing || busySourceId) return;
+    setFetchRefreshing(sourceId);
+    try {
+      await readFetchJob(sourceId, job.jobId);
+    } finally {
+      setFetchRefreshing(null);
+    }
+  };
+
   return (
     <div className="space-y-4 p-4">
+      <section className="rounded-lg border border-slate-200 bg-white p-3">
+        <h3 className="mb-1 text-xs font-bold text-slate-700">Notebookのbrief</h3>
+        <p className="mb-2 text-[11px] text-slate-500">
+          毎ターンAgentへ渡す短い前提です。空にすると無効になります。
+        </p>
+        <textarea
+          value={briefDraft}
+          onChange={(e) => setBriefDraft(e.target.value)}
+          rows={3}
+          maxLength={NOTEBOOK_BRIEF_MAX_CHARS}
+          placeholder="例: 祈りをテーマに15分で話す。聞き手は高齢者が中心。"
+          aria-label="Notebookのbrief"
+          data-testid="notebook-brief-input"
+          className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
+        />
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <span className="text-[10px] text-slate-400">
+            {briefDraft.length} / {NOTEBOOK_BRIEF_MAX_CHARS}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleBriefSave("")}
+              disabled={briefSaving || (!brief && !briefDraft)}
+              data-testid="notebook-brief-clear"
+              className="cursor-pointer rounded border border-slate-300 bg-white px-3 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              解除
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBriefSave(briefDraft)}
+              disabled={briefSaving || briefDraft === brief}
+              data-testid="notebook-brief-save"
+              className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {briefSaving ? "保存中…" : "保存"}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="rounded-lg border border-slate-200 bg-white p-3">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h3 className="text-xs font-bold text-slate-700">
+            固定した段落 ({pinnedPassages.length})
+          </h3>
+          {!canUsePinned && (
+            <span
+              data-testid="pinned-policy-hint"
+              className="text-[10px] text-slate-500"
+            >
+              briefまたは固定した段落があると pinned を選べます
+            </span>
+          )}
+        </div>
+        {pinnedPassages.length === 0 ? (
+          <p className="rounded border border-dashed border-slate-200 p-3 text-[11px] text-slate-500">
+            固定した段落はありません。全文取得後に検索結果や資料の段落から固定できます。
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {pinnedPassages.map((pin) => (
+              <li
+                key={pin.passage_id}
+                data-testid="pinned-passage-row"
+                data-passage-id={pin.passage_id}
+                className="flex items-start gap-2 py-2 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[11px] font-semibold text-slate-700">
+                    {pin.source_title || pin.source_id || pin.passage_id}
+                    {pin.position_label ? `（${pin.position_label}）` : ""}
+                  </p>
+                  <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-500">
+                    {pin.text}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleUnpin(pin.passage_id)}
+                  disabled={pinBusy !== null}
+                  aria-label="段落の固定を解除"
+                  data-testid="pinned-passage-unpin"
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                >
+                  <PinOff className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       <section className="rounded-lg border border-slate-200 bg-white p-3">
         <h3 className="mb-2 text-xs font-bold text-slate-700">資料を検索して追加</h3>
         <form
@@ -246,16 +569,32 @@ export default function SourcesTab({
                       </p>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleRegister(candidate)}
-                    disabled={registeringKey !== null}
-                    data-testid="provider-search-add"
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-slate-900 px-2 py-1 text-[11px] text-white hover:bg-slate-700 disabled:opacity-50"
-                  >
-                    <Plus className="h-3 w-3" />
-                    追加
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {candidate.passage_id && registeredKeys.has(key) && (
+                      <button
+                        type="button"
+                        onClick={() => void handlePin(candidate.passage_id!)}
+                        disabled={pinBusy !== null}
+                        aria-label="この段落を固定"
+                        data-testid="provider-search-pin"
+                        data-passage-id={candidate.passage_id}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <Pin className="h-3 w-3" />
+                        固定
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleRegister(candidate)}
+                      disabled={registeringKey !== null}
+                      data-testid="provider-search-add"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded bg-slate-900 px-2 py-1 text-[11px] text-white hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      <Plus className="h-3 w-3" />
+                      追加
+                    </button>
+                  </div>
                 </li>
               );
             })}
@@ -309,7 +648,7 @@ export default function SourcesTab({
                   aria-label="手入力資料の文脈ポリシー"
                   className="cursor-pointer rounded border border-slate-300 px-2 py-1 text-xs"
                 >
-                  {POLICY_OPTIONS.map((option) => (
+                  {REGISTER_POLICY_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
@@ -343,6 +682,9 @@ export default function SourcesTab({
               const badge = sourceStatusBadge(item.representation);
               const source = item.source;
               const link = source.normalized_url;
+              const pins = pinnedBySource.get(source.source_id) ?? [];
+              const job = fetchJobs[source.source_id];
+              const rowBusy = busySourceId === item.notebook_source_id;
               return (
                 <li
                   key={item.notebook_source_id}
@@ -370,7 +712,7 @@ export default function SourcesTab({
                       <button
                         type="button"
                         onClick={() => void handleRemove(item)}
-                        disabled={busySourceId === item.notebook_source_id}
+                        disabled={rowBusy}
                         aria-label="Notebookから資料を外す"
                         data-testid="source-remove"
                         className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
@@ -390,18 +732,60 @@ export default function SourcesTab({
                             e.target.value as NotebookSourceContextPolicy,
                           )
                         }
-                        disabled={busySourceId === item.notebook_source_id}
+                        disabled={rowBusy}
                         aria-label="資料の文脈ポリシー"
                         data-testid="source-policy"
                         className="cursor-pointer rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] disabled:opacity-50"
                       >
                         {POLICY_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>
+                          <option
+                            key={option.value}
+                            value={option.value}
+                            disabled={
+                              option.value === "pinned" &&
+                              !canUsePinned &&
+                              item.context_policy !== "pinned"
+                            }
+                          >
                             {option.label}
                           </option>
                         ))}
                       </select>
                     </label>
+                    <button
+                      type="button"
+                      onClick={() => void handleFetch(item)}
+                      disabled={Boolean(busySourceId) || Boolean(job?.inProgress)}
+                      data-testid="source-fetch"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      全文を取得
+                    </button>
+                    {job && (
+                      <span className="inline-flex items-center gap-1">
+                        <span
+                          data-testid="source-fetch-state"
+                          data-state={job.state}
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${fetchJobBadgeClass(
+                            job.state,
+                          )}`}
+                        >
+                          {fetchJobLabel(job.state)}
+                          {job.inProgress ? "…" : ""}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleFetchRefresh(item)}
+                          disabled={fetchRefreshing !== null || Boolean(busySourceId)}
+                          aria-label="取得状況を更新"
+                          data-testid="source-fetch-refresh"
+                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                      </span>
+                    )}
                     {link && (
                       <a
                         href={link}
@@ -414,6 +798,33 @@ export default function SourcesTab({
                       </a>
                     )}
                   </div>
+                  {pins.length > 0 && (
+                    <ul className="space-y-1 rounded border border-slate-100 bg-slate-50 p-2">
+                      {pins.map((pin) => (
+                        <li
+                          key={pin.passage_id}
+                          data-testid="source-pinned-passage"
+                          className="flex items-start gap-2 text-[11px] text-slate-600"
+                        >
+                          <Pin className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                          <span className="min-w-0 flex-1 line-clamp-2">
+                            {pin.position_label ? `（${pin.position_label}）` : ""}
+                            {pin.text}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleUnpin(pin.passage_id)}
+                            disabled={pinBusy !== null}
+                            aria-label="段落の固定を解除"
+                            data-testid="source-pinned-passage-unpin"
+                            className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                          >
+                            <PinOff className="h-3 w-3" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               );
             })}

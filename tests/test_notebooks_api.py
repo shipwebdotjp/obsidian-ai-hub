@@ -22,6 +22,7 @@ from obsidian_ai_hub.notebooks import store as notebook_store
 from obsidian_ai_hub.utils import config as app_config
 from obsidian_ai_hub.web.app import create_app
 from obsidian_ai_hub.web.services import notebooks as notebook_service
+from tests import phase5_schema
 
 FIXTURES = Path(__file__).parent / "fixtures" / "vectorsearch"
 SEARCH_JSON = FIXTURES / "search_results.json"
@@ -49,6 +50,17 @@ def _reset_vectorsearch():
     notebook_service.reset_vectorsearch_search()
     yield
     notebook_service.reset_vectorsearch_search()
+
+
+@pytest.fixture(autouse=True)
+def _phase5_schema():
+    """Give the per-test database the Phase 5 shape (see tests/phase5_schema.py)."""
+    connection = get_db_connection()
+    try:
+        phase5_schema.apply_phase5_schema(connection)
+    finally:
+        connection.close()
+    yield
 
 
 def _auth(api_token: str) -> dict[str, str]:
@@ -222,12 +234,22 @@ def test_register_source_and_change_policy(client, api_token):
     assert policy.status_code == 200
     assert policy.json()["notebook_source"]["context_policy"] == "retrievable"
 
+    # Phase 5 accepts ``pinned`` as a policy value, but the store refuses it
+    # until the Notebook has a brief or a pinned passage (400, not 422).
     invalid_policy = client.patch(
         f"/api/v1/notebooks/{notebook_id}/sources/{membership_id}",
         json={"context_policy": "pinned"},
         headers=_auth(api_token),
     )
-    assert invalid_policy.status_code == 422
+    assert invalid_policy.status_code == 400
+    assert "pinned" in invalid_policy.text
+
+    unknown_policy = client.patch(
+        f"/api/v1/notebooks/{notebook_id}/sources/{membership_id}",
+        json={"context_policy": "auto"},
+        headers=_auth(api_token),
+    )
+    assert unknown_policy.status_code == 422
 
 
 def test_register_source_validates_candidate(client, api_token):

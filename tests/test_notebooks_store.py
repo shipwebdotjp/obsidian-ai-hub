@@ -14,6 +14,7 @@ import pytest
 
 from obsidian_ai_hub import database
 from obsidian_ai_hub.notebooks import ids, migrations, representations, store
+from tests import phase5_schema
 
 
 @pytest.fixture
@@ -22,6 +23,8 @@ def conn():
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON;")
     migrations.run_migration_v99(connection)
+    # Phase 5c pinned-context scaffolding (see tests/phase5_schema.py).
+    phase5_schema.apply_phase5_schema(connection)
     try:
         yield connection
     finally:
@@ -496,6 +499,7 @@ def test_store_works_on_plain_connections_without_row_factory():
     connection = sqlite3.connect(":memory:")
     try:
         migrations.run_migration_v99(connection)
+        phase5_schema.apply_phase5_schema(connection)
         notebook = store.create_notebook("Plain connection", conn=connection)
         source = store.add_source("scratch", "key", conn=connection)
         store.add_notebook_source(

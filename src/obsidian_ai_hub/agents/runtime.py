@@ -1285,13 +1285,16 @@ async def generate_agent_stream(
             elif role == "assistant":
                 langchain_messages.append(AIMessage(content=content))
 
-        # Context block order: Vault notes, then Notebook sources, then the
-        # user's instruction (see notebook_context.compose_user_text).
+        # Context block order: Vault notes, Notebook explicit references, the
+        # pinned candidate block, then the user's instruction (see
+        # notebook_context.compose_user_text). Pinned context is per turn, so
+        # only the current message asks for it.
         current_text = notebook_context.compose_user_text(
             user_content,
             context_refs,
             notebook_id=trusted_ctx.get("notebook_id"),
             resolver=notebook_sources,
+            include_pinned=True,
         )
         langchain_messages.append(
             _build_user_message(provider, current_text, attachments)

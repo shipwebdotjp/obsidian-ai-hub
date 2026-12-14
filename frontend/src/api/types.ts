@@ -1,4 +1,5 @@
 import type { QuestionItem } from "../components/InConversationQuestionCard";
+import type { NotebookAnswerSource } from "../features/notebooks/types";
 
 export type Stability = "stable" | "tentative" | "explicitly_settled";
 
@@ -1347,6 +1348,11 @@ export interface AgentToolCall {
   status: "succeeded" | "failed";
   error?: string | null;
   iteration: number;
+  /**
+   * Notebook 検索ツールが出典を構造化して返した場合の `sources[]`。
+   * raw な result 文字列は UI で再解析しない。
+   */
+  sources?: NotebookAnswerSource[];
 }
 
 /** Reference to a media artifact recorded in ``generated_media``. */
