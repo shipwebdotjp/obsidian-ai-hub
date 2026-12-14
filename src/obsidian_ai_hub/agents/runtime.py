@@ -20,8 +20,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from obsidian_ai_hub.agents import registry, store
-from obsidian_ai_hub.agents import vault_context
+from obsidian_ai_hub.agents import notebook_context, registry, store
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.utils import execution_logger
 from obsidian_ai_hub.utils.llm_client import (
@@ -1041,6 +1040,10 @@ async def generate_agent_stream(
         trusted_ctx: Dict[str, Any] = {
             "agent_id": agent.get("agent_id"),
             "session_id": session.get("session_id"),
+            # Notebook scope: the trusted Notebook id comes from the session
+            # row (server-side only). Notebook source refs are resolved
+            # against this one Notebook; the LLM can never widen or change it.
+            "notebook_id": session.get("notebook_id"),
             "run_id": run.get("run_id"),
             "user_message_id": run.get("user_message_id"),
             "user_content": user_content,
@@ -1249,6 +1252,13 @@ async def generate_agent_stream(
             else history_messages
         )
 
+        # One Notebook read per turn: history and the current message share
+        # memberships/content, while a new turn builds a new resolver and
+        # therefore re-reads the live state.
+        notebook_sources = notebook_context.NotebookSourceResolver(
+            trusted_ctx.get("notebook_id")
+        )
+
         for m in recent_history:
             role = m.get("role")
             content = m.get("content", "")
@@ -1257,11 +1267,13 @@ async def generate_agent_stream(
                 continue
             if role == "user":
                 history_refs = m.get("context_refs")
-                history_text = (
-                    vault_context.compose_user_text(
-                        content,
-                        history_refs if isinstance(history_refs, list) else None,
-                    )
+                # Per-message refs are re-resolved live for history too, with
+                # the same trusted Notebook scope as the current turn.
+                history_text = notebook_context.compose_user_text(
+                    content,
+                    history_refs if isinstance(history_refs, list) else None,
+                    notebook_id=trusted_ctx.get("notebook_id"),
+                    resolver=notebook_sources,
                 )
                 langchain_messages.append(
                     _build_user_message(
@@ -1273,7 +1285,14 @@ async def generate_agent_stream(
             elif role == "assistant":
                 langchain_messages.append(AIMessage(content=content))
 
-        current_text = vault_context.compose_user_text(user_content, context_refs)
+        # Context block order: Vault notes, then Notebook sources, then the
+        # user's instruction (see notebook_context.compose_user_text).
+        current_text = notebook_context.compose_user_text(
+            user_content,
+            context_refs,
+            notebook_id=trusted_ctx.get("notebook_id"),
+            resolver=notebook_sources,
+        )
         langchain_messages.append(
             _build_user_message(provider, current_text, attachments)
         )

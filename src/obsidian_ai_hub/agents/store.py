@@ -288,6 +288,9 @@ def _row_to_session(row: sqlite3.Row) -> dict[str, Any]:
         "title_is_edited": title_is_edited,
         "pinned_at": pinned_at,
         "source": _safe_row_get(row, "source"),
+        # Notebook-bound sessions carry the trusted Notebook id (v97 column).
+        # Regular chat / Task / Workflow sessions keep None.
+        "notebook_id": _safe_row_get(row, "notebook_id"),
         "is_ephemeral": is_ephemeral,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
