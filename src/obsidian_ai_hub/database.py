@@ -849,6 +849,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 95:
         run_migration_v96(conn)
 
+    if current_version <= 96:
+        run_migration_v97(conn)
+
     return conn
 
 
@@ -4533,3 +4536,63 @@ def run_migration_v96(conn: sqlite3.Connection) -> None:
 
     conn.execute("PRAGMA user_version = 96;")
     conn.commit()
+
+
+def run_migration_v97(conn: sqlite3.Connection) -> None:
+    """Run migration for version 97 (Notebook Chat sessions).
+
+    ``agent_sessions.source`` gains ``notebook`` for sessions started from a
+    Notebook, and the nullable ``agent_sessions.notebook_id`` records which
+    Notebook a session belongs to. Existing rows keep their source (or NULL)
+    and stay ``notebook_id = NULL``, so regular chats, Task, and Workflow
+    sessions are unchanged.
+
+    The ``source`` CHECK constraint is inline, so SQLite requires a table
+    rebuild; rows are copied by column name and ``idx_agent_sessions_agent_id``
+    is recreated. ``notebook_id`` deliberately has no foreign key: the
+    ``notebooks`` table arrives with the Notebook domain migrations, and this
+    column must be usable before that table exists.
+    """
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    try:
+        conn.execute("DROP TABLE IF EXISTS agent_sessions_v97;")
+        conn.execute("""
+            CREATE TABLE agent_sessions_v97 (
+                session_id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                pinned_at TEXT,
+                title_is_edited INTEGER NOT NULL DEFAULT 0,
+                source TEXT CHECK (
+                    source IS NULL OR source IN ('chat', 'task', 'workflow', 'notebook')
+                ),
+                is_ephemeral INTEGER NOT NULL DEFAULT 0,
+                notebook_id TEXT,
+                FOREIGN KEY(agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("""
+            INSERT INTO agent_sessions_v97 (
+                session_id, agent_id, title, created_at, updated_at, pinned_at,
+                title_is_edited, source, is_ephemeral
+            )
+            SELECT
+                session_id, agent_id, title, created_at, updated_at, pinned_at,
+                title_is_edited, source, is_ephemeral
+            FROM agent_sessions;
+        """)
+        conn.execute("DROP TABLE agent_sessions;")
+        conn.execute("ALTER TABLE agent_sessions_v97 RENAME TO agent_sessions;")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent_id "
+            "ON agent_sessions(agent_id);"
+        )
+        conn.execute("PRAGMA user_version = 97;")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON;")

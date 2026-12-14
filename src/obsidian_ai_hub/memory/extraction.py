@@ -720,9 +720,12 @@ def _load_weekly_agent_messages(
     """Load Web-chat agent messages for the week, grouped by session.
 
     Returns ``(sessions, included_message_ids)``. Assistant replies are loaded
-    as context only; callers must never turn them into evidence. Task Agent and
-    Workflow Agent Node sessions are machine-generated, and sessions created
-    before the ``source`` column existed stay NULL, so both are excluded.
+    as context only; callers must never turn them into evidence. Task Agent,
+    Workflow Agent Node, and Notebook sessions are machine- or
+    Notebook-scoped conversations and never feed long-term memory, so the
+    ``source = 'chat'`` predicate keeps them out. Sessions created before the
+    ``source`` column existed stay NULL and are excluded the same way
+    (forward-only rollout).
     """
     if not config.MEMORY_AGENT_CONVERSATION_ENABLED:
         return [], []

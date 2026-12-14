@@ -1,4 +1,7 @@
+import sqlite3
+
 import pytest
+from obsidian_ai_hub import database
 from obsidian_ai_hub.agents import store
 from obsidian_ai_hub.database import get_db_connection
 
@@ -341,6 +344,7 @@ def test_list_sessions_includes_legacy_null_source_as_web_chat():
     store.create_session(agent["agent_id"], title="一時会話", ephemeral=True)
     store.create_session(agent["agent_id"], title="Task t1 step 1", source="task")
     store.create_session(agent["agent_id"], title="Workflow run1", source="workflow")
+    store.create_session(agent["agent_id"], title="Notebook 会話", source="notebook")
 
     # Sessions created before the source column existed carry NULL. They are
     # human Web chats and stay visible in the history list (the v65 NULL
@@ -464,3 +468,154 @@ def test_agent_delegate_agent_ids_crud_and_deletion():
     store.delete_agent(child1["agent_id"])
     updated_parent = store.get_agent(parent["agent_id"])
     assert updated_parent["delegate_agent_ids"] == [child2["agent_id"]]
+
+
+def test_notebook_sessions_are_accepted_but_outside_chat_history_and_usage():
+    """Notebook Chat is a separate session kind from the /agents history.
+
+    See docs/notebook/plan.md: Notebook conversations are listed on their
+    Notebook screen only, so they must not appear in the conversation history
+    list nor count as "recent usage" for the sidebar ordering.
+    """
+    chat_agent = store.create_agent(name="Chat History Agent", system_prompt="Prompt")
+    notebook_agent = store.create_agent(
+        name="Notebook History Agent", system_prompt="Prompt"
+    )
+
+    chat = store.create_session(chat_agent["agent_id"], title="Webチャット")
+    notebook = store.create_session(
+        notebook_agent["agent_id"], title="Notebook 会話", source="notebook"
+    )
+    assert notebook["source"] == "notebook"
+    # The session stays readable by ID even though it is hidden from the list.
+    assert store.get_session(notebook["session_id"])["source"] == "notebook"
+
+    store.start_user_run(chat["session_id"], "通常会話のユーザー発話")
+    store.start_user_run(notebook["session_id"], "Notebook のユーザー発話")
+
+    assert [s["session_id"] for s in store.list_sessions(chat_agent["agent_id"])] == [
+        chat["session_id"]
+    ]
+    assert store.list_sessions(notebook_agent["agent_id"]) == []
+
+    # Web-chat usage moves an agent up the sidebar ordering; Notebook usage
+    # alone must not. The Notebook agent is created later, so if its Notebook
+    # turn counted it would sort first as the more recently used agent.
+    ordered = [a["agent_id"] for a in store.list_agents_by_recent_usage()]
+    assert ordered.index(chat_agent["agent_id"]) < ordered.index(
+        notebook_agent["agent_id"]
+    )
+
+
+def test_migration_v97_adds_notebook_source_and_notebook_id(tmp_path):
+    """Rebuild extends the source CHECK and adds a nullable notebook_id.
+
+    Existing rows keep their source (or NULL) and stay unattached, the new
+    ``notebook`` source is accepted, and the child tables still cascade.
+    """
+    db_file = tmp_path / "v96.sqlite3"
+    conn = sqlite3.connect(str(db_file))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("""
+        CREATE TABLE agents (
+            agent_id TEXT PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL,
+            system_prompt TEXT NOT NULL
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE agent_sessions (
+            session_id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            pinned_at TEXT,
+            title_is_edited INTEGER NOT NULL DEFAULT 0,
+            source TEXT CHECK (source IS NULL OR source IN ('chat', 'task', 'workflow')),
+            is_ephemeral INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
+        );
+    """)
+    conn.execute(
+        "CREATE INDEX idx_agent_sessions_agent_id ON agent_sessions(agent_id);"
+    )
+    conn.execute("""
+        CREATE TABLE agent_messages (
+            message_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(session_id) REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+            UNIQUE(session_id, sequence)
+        );
+    """)
+    conn.execute("INSERT INTO agents VALUES ('a1', 'Agent One', 'prompt');")
+    conn.executemany(
+        "INSERT INTO agent_sessions"
+        " (session_id, agent_id, title, created_at, updated_at, source)"
+        " VALUES (?, 'a1', ?, 't', 't', ?);",
+        [
+            ("s_chat", "Web", "chat"),
+            ("s_task", "Task", "task"),
+            ("s_workflow", "Workflow", "workflow"),
+            ("s_legacy", "Legacy", None),
+        ],
+    )
+    conn.execute(
+        "INSERT INTO agent_messages VALUES ('m1', 's_chat', 1, 'user', '本文', 't');"
+    )
+    conn.execute("PRAGMA user_version = 96;")
+    conn.commit()
+
+    try:
+        database.run_migration_v97(conn)
+
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 97
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(agent_sessions);")
+        }
+        assert "notebook_id" in columns
+
+        rows = {
+            (row["session_id"], row["source"], row["notebook_id"])
+            for row in conn.execute(
+                "SELECT session_id, source, notebook_id FROM agent_sessions;"
+            )
+        }
+        assert rows == {
+            ("s_chat", "chat", None),
+            ("s_task", "task", None),
+            ("s_workflow", "workflow", None),
+            ("s_legacy", None, None),
+        }
+
+        conn.execute(
+            "INSERT INTO agent_sessions"
+            " (session_id, agent_id, title, created_at, updated_at, source, notebook_id)"
+            " VALUES ('s_notebook', 'a1', 'Notebook', 't', 't', 'notebook', 'nb_1');"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE agent_sessions SET source = 'bogus' WHERE session_id = 's_chat';"
+            )
+
+        # The rebuilt table keeps the cascade contract with agent_messages.
+        conn.execute("DELETE FROM agent_sessions WHERE session_id = 's_chat';")
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM agent_messages WHERE session_id = 's_chat';"
+            ).fetchone()[0]
+            == 0
+        )
+        assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+
+        indexes = {
+            row["name"] for row in conn.execute("PRAGMA index_list(agent_sessions);")
+        }
+        assert "idx_agent_sessions_agent_id" in indexes
+    finally:
+        conn.close()
