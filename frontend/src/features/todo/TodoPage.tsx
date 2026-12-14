@@ -83,7 +83,7 @@ export default function TodoPage() {
 
   if (loading) {
     return (
-      <div className="min-h-full bg-slate-50 p-4" data-testid="todo-page">
+      <div className="h-full overflow-y-auto bg-slate-50 p-4" data-testid="todo-page">
         <p className="text-sm text-slate-500">読み込み中…</p>
       </div>
     );
@@ -91,7 +91,7 @@ export default function TodoPage() {
 
   if (!view) {
     return (
-      <div className="min-h-full bg-slate-50 p-4" data-testid="todo-page">
+      <div className="h-full overflow-y-auto bg-slate-50 p-4" data-testid="todo-page">
         {error && <p className="text-sm text-rose-700">{error}</p>}
         <button
           type="button"
@@ -109,7 +109,7 @@ export default function TodoPage() {
     expanded[section.ordinal] ?? section.kind === "open";
 
   return (
-    <div className="min-h-full bg-slate-50 p-4" data-testid="todo-page">
+    <div className="h-full overflow-y-auto bg-slate-50 p-4" data-testid="todo-page">
       <header className="mb-4 border-b border-slate-200 pb-3">
         <h1 className="text-lg font-semibold text-slate-800">ToDo（期限なし）</h1>
         <p className="mt-1 text-xs text-slate-500">

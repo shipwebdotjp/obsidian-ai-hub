@@ -77,6 +77,7 @@
 - Tailwind の `sr-only` は `position: absolute` を伴う。スクロール可能な一覧・カード内に置くときは、置く要素に `relative` を付け、包含ブロックをその場に閉じ込める
 - `relative` がないと、非表示ラベルが記事の文書上の位置に応じて `document` のスクロール高さを押し広げ、ページ全体のスクロールバーや下部の余白を生む
 - 一覧ページに `sr-only` を追加・変更したら、DevTools などで `document.documentElement.scrollHeight` がビューポート高さと一致することを確認する
+- ページ最上位要素は `h-full overflow-y-auto` とし、`min-h-full` のみにしない（親の `main` が `overflow-hidden` のため、はみ出した内容がスクロールできず切り捨てられる）
 
 ## データ属性（E2E テスト用）
 
