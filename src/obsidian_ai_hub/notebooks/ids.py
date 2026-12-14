@@ -15,6 +15,7 @@ Prefix           Object
 ``rep_``         Source representation version
 ``nbs_``         Notebook ↔ Source membership
 ``nbn_``         Notebook ↔ Vault note link
+``psg_``         Passage extracted from a source representation
 ===============  =========================================
 """
 
@@ -29,6 +30,7 @@ ID_PREFIXES: dict[str, str] = {
     "representation": "rep",
     "notebook_source": "nbs",
     "notebook_note": "nbn",
+    "passage": "psg",
 }
 
 #: 128 bits of randomness: collision-safe for local single-writer SQLite.
@@ -62,3 +64,7 @@ def new_notebook_source_id() -> str:
 
 def new_notebook_note_id() -> str:
     return generate_id("notebook_note")
+
+
+def new_passage_id() -> str:
+    return generate_id("passage")
