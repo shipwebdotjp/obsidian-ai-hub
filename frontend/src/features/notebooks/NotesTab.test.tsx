@@ -14,7 +14,9 @@ vi.mock("../../api/client", () => ({
 }));
 
 vi.mock("../vault-search/VaultNoteDetailPanel", () => ({
-  default: () => <div data-testid="note-preview" />,
+  default: ({ editable }: { editable?: boolean }) => (
+    <div data-testid="note-preview" data-editable={editable ? "true" : "false"} />
+  ),
 }));
 
 vi.mock("./VaultNotePicker", () => ({
@@ -79,9 +81,10 @@ function renderTab(notes: NotebookNoteItem[] = NOTES) {
 beforeEach(() => {
   vi.clearAllMocks();
   mockCreateVaultFile.mockResolvedValue({
-    content: "",
+    vault_id: "main",
     relative_path: "Notebooks/講演/筋書き.md",
-    vault_name: "Personal",
+    bytes_written: 6,
+    revision: "rev-1",
   });
   mockAddNote.mockResolvedValue({});
   mockRemoveNote.mockResolvedValue(undefined);
@@ -125,7 +128,10 @@ describe("NotesTab", () => {
       });
     });
     expect(onChanged).toHaveBeenCalled();
-    expect(await screen.findByTestId("note-preview")).toBeInTheDocument();
+    expect(await screen.findByTestId("note-preview")).toHaveAttribute(
+      "data-editable",
+      "true",
+    );
   });
 
   it("links an existing vault note selected from the picker", async () => {

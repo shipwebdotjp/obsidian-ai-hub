@@ -21,6 +21,7 @@ describe("VaultNoteDetailPanel", () => {
       content: "---\ntitle: Hello\n---\n# World",
       relative_path: "notes/a.md",
       vault_name: "MyVault",
+      revision: "rev-1",
     });
 
     render(
@@ -37,6 +38,7 @@ describe("VaultNoteDetailPanel", () => {
       content: "body",
       relative_path: "notes/a.md",
       vault_name: "MyVault",
+      revision: "rev-1",
     });
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 

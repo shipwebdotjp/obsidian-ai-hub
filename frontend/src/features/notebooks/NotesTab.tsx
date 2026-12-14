@@ -42,6 +42,7 @@ export default function NotesTab({
   notify,
 }: NotesTabProps) {
   const [selected, setSelected] = useState<SelectedNote | null>(null);
+  const [dirty, setDirty] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [filename, setFilename] = useState("");
   const [content, setContent] = useState("");
@@ -60,10 +61,22 @@ export default function NotesTab({
 
   useEffect(() => {
     setSelected(null);
+    setDirty(false);
     setPickerOpen(false);
     setFilename("");
     setContent("");
   }, [notebook.notebook_id]);
+
+  const closeSelected = () => {
+    if (
+      dirty &&
+      !window.confirm("編集中のテキストは破棄されます。プレビューを閉じますか？")
+    ) {
+      return;
+    }
+    setDirty(false);
+    setSelected(null);
+  };
 
   const handleCreate = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -139,14 +152,24 @@ export default function NotesTab({
 
   const handleRemove = async (note: NotebookNoteItem) => {
     if (busyNoteId) return;
+    const removedSelected =
+      selected !== null &&
+      selected.vault_id === note.vault_id &&
+      selected.relative_path === note.relative_path;
+    if (
+      removedSelected &&
+      dirty &&
+      !window.confirm(
+        "編集中のテキストは破棄されます。ノートの関連付けを外しますか？",
+      )
+    ) {
+      return;
+    }
     setBusyNoteId(note.notebook_note_id);
     try {
       await removeNotebookNote(notebook.notebook_id, note.notebook_note_id);
-      if (
-        selected &&
-        selected.vault_id === note.vault_id &&
-        selected.relative_path === note.relative_path
-      ) {
+      if (removedSelected) {
+        setDirty(false);
         setSelected(null);
       }
       notify("ノートの関連付けを外しました。Vaultファイルは残っています。", "info");
@@ -288,7 +311,7 @@ export default function NotesTab({
             </span>
             <button
               type="button"
-              onClick={() => setSelected(null)}
+              onClick={closeSelected}
               aria-label="プレビューを閉じる"
               className="cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-200"
             >
@@ -300,6 +323,8 @@ export default function NotesTab({
               relativePath={selected.relative_path}
               vaultId={selected.vault_id}
               notify={notify}
+              editable
+              onDirtyChange={setDirty}
             />
           </div>
         </section>

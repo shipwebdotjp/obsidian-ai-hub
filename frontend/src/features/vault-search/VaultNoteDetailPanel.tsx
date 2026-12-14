@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { getVaultFile } from "../../api/client";
-import MarkdownPreview from "../../components/MarkdownPreview";
-import { buildObsidianUrl, parseNoteContent } from "../../utils/vault";
+import { buildObsidianUrl } from "../../utils/vault";
 import NotebookLinkDialog from "../notebooks/NotebookLinkDialog";
+import VaultMarkdownEditor, { type VaultMarkdownMeta } from "./VaultMarkdownEditor";
 import { formatMtime, formatScore } from "./utils";
 
 export interface VaultNoteDetailPanelProps {
@@ -12,11 +11,18 @@ export interface VaultNoteDetailPanelProps {
   score?: number;
   chunkIndex?: number | null;
   mtime?: number | null;
+  /** 編集ボタンと編集モードを表示する。既定は閲覧専用。 */
+  editable?: boolean;
+  /** 保存成功後に一覧などを更新するためのコールバック。 */
+  onSaved?: () => void;
+  /** 未保存の編集があるかを通知する。 */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /**
- * 検索結果とファイルエクスプローラーで共用するノートビューアー。
- * 本文・frontmatter・Markdown 描画・取得エラー・Obsidian 起動を一箇所に集約する。
+ * 検索結果とファイルエクスプローラーで共用するノートパネル。
+ * メタ情報・Obsidian 起動・Notebook 関連付けを担当し、本文の表示と編集は
+ * 共通の VaultMarkdownEditor に委ねる。
  */
 export default function VaultNoteDetailPanel({
   relativePath,
@@ -25,58 +31,20 @@ export default function VaultNoteDetailPanel({
   score,
   chunkIndex,
   mtime,
+  editable = false,
+  onSaved,
+  onDirtyChange,
 }: VaultNoteDetailPanelProps) {
-  const [content, setContent] = useState<string>("");
-  const [vaultName, setVaultName] = useState<string | null>(null);
-  const [resolvedVaultId, setResolvedVaultId] = useState<string | null>(null);
+  const [meta, setMeta] = useState<VaultMarkdownMeta | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLinkOpen(false);
-    if (!relativePath) {
-      setContent("");
-      setVaultName(null);
-      setResolvedVaultId(null);
-      setError("相対パスが不足しているため、ノートの全文を取得できません");
-      setLoading(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setContent("");
-    setVaultName(null);
-    setResolvedVaultId(null);
-
-    getVaultFile(relativePath, vaultId ?? null, controller.signal)
-      .then((res) => {
-        setContent(res.content);
-        setVaultName(res.vault_name ?? null);
-        setResolvedVaultId(res.vault_id ?? null);
-        setError(null);
-      })
-      .catch((err) => {
-        if ((err instanceof DOMException && err.name === "AbortError") || controller.signal.aborted) {
-          return;
-        }
-        setError(err instanceof Error && err.message ? err.message : "ノートの取得に失敗しました");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      controller.abort();
-    };
+    setMeta(null);
   }, [relativePath, vaultId]);
 
   const handleOpenInObsidian = () => {
-    const url = buildObsidianUrl(vaultName, relativePath);
+    const url = buildObsidianUrl(meta?.vaultName ?? null, relativePath);
     if (!url) {
       notify("Obsidian の vault 名が不明です", "error");
       return;
@@ -84,8 +52,7 @@ export default function VaultNoteDetailPanel({
     window.open(url, "_blank");
   };
 
-  const { frontmatter, body } = parseNoteContent(content);
-  const effectiveVaultId = vaultId ?? resolvedVaultId;
+  const effectiveVaultId = vaultId ?? meta?.vaultId ?? null;
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">
@@ -117,10 +84,10 @@ export default function VaultNoteDetailPanel({
                 <td>{formatMtime(mtime)}</td>
               </tr>
             )}
-            {vaultName && (
+            {meta?.vaultName && (
               <tr>
                 <td className="pr-3 font-medium">Vault</td>
-                <td>{vaultName}</td>
+                <td>{meta.vaultName}</td>
               </tr>
             )}
           </tbody>
@@ -143,27 +110,15 @@ export default function VaultNoteDetailPanel({
         </button>
       </div>
       <div className="flex-1 flex flex-col min-h-0 mt-4">
-        <h3 className="mb-2 text-xs font-medium text-slate-500">本文</h3>
-        {loading && (
-          <div className="p-4 rounded border border-slate-200 bg-slate-50 text-sm text-slate-500 animate-pulse">
-            読み込み中…
-          </div>
-        )}
-        {error && (
-          <div className="p-4 rounded border border-red-200 bg-red-50 text-sm text-red-600">
-            {error}
-          </div>
-        )}
-        {!loading && !error && (
-          <div className="flex-1 text-sm leading-relaxed text-slate-800">
-            {frontmatter && (
-              <pre className="mb-4 whitespace-pre-wrap break-words rounded border border-slate-200 bg-slate-50 p-3 text-xs font-mono text-slate-700">
-                {frontmatter}
-              </pre>
-            )}
-            <MarkdownPreview content={body} />
-          </div>
-        )}
+        <VaultMarkdownEditor
+          relativePath={relativePath}
+          vaultId={vaultId}
+          notify={notify}
+          editable={editable}
+          onMetaChange={setMeta}
+          onSaved={onSaved}
+          onDirtyChange={onDirtyChange}
+        />
       </div>
       {linkOpen && (
         <NotebookLinkDialog

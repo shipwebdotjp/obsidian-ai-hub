@@ -4,6 +4,12 @@ import { describe, it, expect, vi } from "vitest";
 import VaultExplorerTab, { type VaultExplorerTabProps } from "./VaultExplorerTab";
 import type { VaultFileListItem } from "../../api/types";
 
+vi.mock("./VaultNoteDetailPanel", () => ({
+  default: ({ editable }: { editable?: boolean }) => (
+    <div data-testid="note-panel" data-editable={editable ? "true" : "false"} />
+  ),
+}));
+
 function file(relative_path: string, mtime: number): VaultFileListItem {
   return { relative_path, size: 100, mtime };
 }
@@ -79,6 +85,11 @@ describe("VaultExplorerTab", () => {
     const props = renderExplorer({ selectedDir: "" });
     await userEvent.click(screen.getByText("root.md"));
     expect(props.onSelectNote).toHaveBeenCalledWith("root.md");
+  });
+
+  it("opens the shared editor in editable mode for the selected note", () => {
+    renderExplorer({ selectedDir: "", notePath: "root.md" });
+    expect(screen.getByTestId("note-panel")).toHaveAttribute("data-editable", "true");
   });
 
   it("selects a directory from the tree", async () => {

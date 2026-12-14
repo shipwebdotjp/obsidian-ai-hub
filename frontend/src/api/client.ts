@@ -21,6 +21,8 @@ import type {
   ResearchRunAcceptedResponse,
   VaultSearchResponse,
   VaultFileResponse,
+  VaultFileSaveRequest,
+  VaultFileWriteResponse,
   VaultFilesResponse,
   VaultListResponse,
   SummaryDetail,
@@ -973,9 +975,25 @@ export function createVaultFile(payload: {
   vault_id: string;
   relative_path: string;
   content: string;
-}): Promise<VaultFileResponse> {
-  return request<VaultFileResponse>("/api/v1/vault-files", {
+}): Promise<VaultFileWriteResponse> {
+  return request<VaultFileWriteResponse>("/api/v1/vault-files", {
     method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * Update an existing Vault Markdown note as a human.
+ *
+ * `expected_revision` is the revision returned by a previous read (or save).
+ * The server rejects a stale revision with 409 and writes nothing, so the UI
+ * can surface the external change instead of overwriting it.
+ */
+export function saveVaultFile(
+  payload: VaultFileSaveRequest,
+): Promise<VaultFileWriteResponse> {
+  return request<VaultFileWriteResponse>("/api/v1/vault-file", {
+    method: "PUT",
     body: JSON.stringify(payload),
   });
 }
