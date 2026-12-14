@@ -508,10 +508,13 @@ class VaultSearchResponse(BaseModel):
 
 
 class VaultFileResponse(BaseModel):
+    model_config = {"extra": "forbid"}
     content: str
     relative_path: str
     vault_id: Optional[str] = None
     vault_name: str
+    # Raw-byte SHA-256; the human editor sends it back as expected_revision.
+    revision: str
 
 
 class VaultFileListItem(BaseModel):
@@ -3075,7 +3078,22 @@ class VaultFileCreateRequest(BaseModel):
 
 
 class VaultFileWriteResponse(BaseModel):
+    model_config = {"extra": "forbid"}
     vault_id: str
     relative_path: str
     bytes_written: int
     revision: str
+
+
+class VaultFileSaveRequest(BaseModel):
+    """Human editor save: compare-and-swap on the revision that was read.
+
+    ``actor`` and ``bounded_operation`` are intentionally absent: this is the
+    human path only, and the route fixes the actor to ``human``.
+    """
+
+    model_config = {"extra": "forbid"}
+    vault_id: Optional[str] = None
+    path: str = Field(..., min_length=1)
+    content: str
+    expected_revision: str = Field(..., min_length=1)

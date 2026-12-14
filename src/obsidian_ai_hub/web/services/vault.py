@@ -8,6 +8,7 @@ from obsidian_ai_hub.utils.vault_files import (
     TODO_OPERATION_ADD,
     TODO_OPERATION_TOGGLE,
     ActorKind,
+    VaultRevisionMismatch,
     _BOUNDED_TODO_OPERATIONS,
     check_ai_read_access,
     check_ai_write_access,
@@ -21,6 +22,7 @@ __all__ = [
     "TODO_OPERATION_ADD",
     "TODO_OPERATION_TOGGLE",
     "ActorKind",
+    "VaultRevisionMismatch",
     "check_ai_read_access",
     "check_ai_write_access",
     "list_vaults",
@@ -30,6 +32,8 @@ __all__ = [
     "list_vault_files",
     "write_vault_file",
     "write_todo_note",
+    "save_vault_file_content",
+    "current_vault_file_revision",
 ]
 
 logger = logging.getLogger(__name__)
@@ -325,3 +329,44 @@ def _write_vault_file(
         actor=actor,
         bounded_operation=bounded_operation,
     )
+
+
+# --- Human editor revision save (Phase 3) ---
+# The compare-and-swap itself lives in utils.vault_files; these wrappers only
+# fix the human path (actor='human', overwrite=True) and read the current
+# revision for the conflict response.
+
+
+def save_vault_file_content(
+    path: str,
+    content: str,
+    expected_revision: str,
+    vault_id: str | None = None,
+) -> dict:
+    """Save a human edit when the stored bytes still match *expected_revision*.
+
+    Raises :class:`VaultRevisionMismatch` without writing when the file is
+    missing or was changed after the client read it.
+    """
+    return save_vault_file(
+        relative_path=path,
+        content=content,
+        vault_id=vault_id,
+        expected_revision=expected_revision,
+        overwrite=True,
+        actor="human",
+    )
+
+
+def current_vault_file_revision(
+    path: str, vault_id: str | None = None
+) -> str | None:
+    """Return the stored raw-byte revision, or ``None`` when the file is gone.
+
+    Read-only lookup used only to fill the conflict response (client reload
+    hint); it never writes.
+    """
+    try:
+        return read_vault_file(path, vault_id=vault_id).revision
+    except FileNotFoundError:
+        return None
