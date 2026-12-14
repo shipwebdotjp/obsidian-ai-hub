@@ -473,7 +473,10 @@ export function useAgentSessions({
   };
 
   // Session Actions
-  const handleCreateSession = async (ephemeral: boolean = false): Promise<string | null> => {
+  const handleCreateSession = async (
+    ephemeral: boolean = false,
+    options?: { clearNotebookId?: boolean },
+  ): Promise<string | null> => {
     if (!selectedAgentId) return null;
     onActionError(null);
     try {
@@ -497,6 +500,7 @@ export function useAgentSessions({
         (prev) => {
           const next = new URLSearchParams(prev);
           next.set("session_id", res.session.session_id);
+          if (options?.clearNotebookId) next.delete("notebook_id");
           return next;
         },
         { replace: true },
@@ -508,19 +512,26 @@ export function useAgentSessions({
     }
   };
 
-  const handleSelectSession = (sessionId: string) => {
+  const handleSelectSession = (
+    sessionId: string,
+    options?: { clearNotebookId?: boolean },
+  ) => {
     setSelectedSessionId(sessionId);
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
         next.set("session_id", sessionId);
+        if (options?.clearNotebookId) next.delete("notebook_id");
         return next;
       },
       { replace: true },
     );
   };
 
-  const handleSelectSearchResult = (result: AgentMessageSearchResult) => {
+  const handleSelectSearchResult = (
+    result: AgentMessageSearchResult,
+    options?: { clearNotebookId?: boolean },
+  ) => {
     const isCurrentSession =
       selectedSessionId === result.session_id && loadedSessionId === result.session_id;
     if (isCurrentSession) {
@@ -550,6 +561,7 @@ export function useAgentSessions({
       (prev) => {
         const next = new URLSearchParams(prev);
         next.set("session_id", result.session_id);
+        if (options?.clearNotebookId) next.delete("notebook_id");
         return next;
       },
       { replace: true },
@@ -587,6 +599,8 @@ export function useAgentSessions({
             (prev) => {
               const next = new URLSearchParams(prev);
               next.set("session_id", nextId);
+              // 削除後の選択は Notebook 会話とは限らないため文脈を解除する。
+              next.delete("notebook_id");
               return next;
             },
             { replace: true },
@@ -596,6 +610,7 @@ export function useAgentSessions({
             (prev) => {
               const next = new URLSearchParams(prev);
               next.delete("session_id");
+              next.delete("notebook_id");
               return next;
             },
             { replace: true },

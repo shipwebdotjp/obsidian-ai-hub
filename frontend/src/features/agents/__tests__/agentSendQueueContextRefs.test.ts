@@ -17,7 +17,24 @@ describe("agent send queue context refs", () => {
     });
     expect(writeAgentSendQueue("asess_1", [item])).toBe("ok");
     const restored = readAgentSendQueue("asess_1");
-    expect(restored[0].context_refs).toEqual([{ kind: "vault_file", path: "a/b.md" }]);
+    expect(restored[0].context_refs).toEqual([
+      { kind: "vault_file", vault_id: "main", path: "a/b.md" },
+    ]);
+  });
+
+  it("preserves vault_id and notebook source refs", () => {
+    const refs = [
+      { kind: "vault_file" as const, vault_id: "work", path: "会議/議事録.md" },
+      {
+        kind: "notebook_source" as const,
+        notebook_source_id: "nsrc_1",
+        representation_id: "rep_1",
+        passage_id: "psg_2",
+      },
+    ];
+    const item = createQueuedMessage({ content: "x", context_refs: refs });
+    expect(writeAgentSendQueue("asess_1", [item])).toBe("ok");
+    expect(readAgentSendQueue("asess_1")[0].context_refs).toEqual(refs);
   });
 
   it("defaults legacy items without context_refs to []", () => {
@@ -51,6 +68,8 @@ describe("agent send queue context refs", () => {
         { kind: "project", path: "bad" } as never,
       ],
     });
-    expect(item.context_refs).toEqual([{ kind: "vault_file", path: "ok.md" }]);
+    expect(item.context_refs).toEqual([
+      { kind: "vault_file", vault_id: "main", path: "ok.md" },
+    ]);
   });
 });

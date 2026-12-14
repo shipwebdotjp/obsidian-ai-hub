@@ -26,16 +26,36 @@ export interface PendingAttachment {
   size: number;
 }
 
-export interface PendingContextRef {
+export interface PendingVaultFileContextRef {
   kind: "vault_file";
   vault_id?: string;
   path: string;
 }
 
-/** Vault ファイル参照の形状検証（下書き・キューの正規化で共用）。 */
+export interface PendingNotebookSourceContextRef {
+  kind: "notebook_source";
+  notebook_source_id: string;
+  representation_id?: string;
+  passage_id?: string;
+}
+
+export type PendingContextRef =
+  | PendingVaultFileContextRef
+  | PendingNotebookSourceContextRef;
+
+/** 参照チップの形状検証（下書き・キューの正規化で共用）。 */
 export function isValidContextRef(value: unknown): value is PendingContextRef {
   if (!value || typeof value !== "object") return false;
-  const ref = value as PendingContextRef;
+  const ref = value as Record<string, unknown>;
+  if (ref.kind === "notebook_source") {
+    return (
+      typeof ref.notebook_source_id === "string" &&
+      ref.notebook_source_id.length > 0 &&
+      (ref.representation_id === undefined ||
+        typeof ref.representation_id === "string") &&
+      (ref.passage_id === undefined || typeof ref.passage_id === "string")
+    );
+  }
   return (
     ref.kind === "vault_file" &&
     typeof ref.path === "string" &&
@@ -44,13 +64,56 @@ export function isValidContextRef(value: unknown): value is PendingContextRef {
   );
 }
 
-export function toAgentContextRef(ref: PendingContextRef): AgentContextRef {
-  return { kind: ref.kind, vault_id: ref.vault_id ?? "main", path: ref.path };
+function toNotebookSourceContextRef(
+  ref: PendingNotebookSourceContextRef,
+): AgentContextRef {
+  const out: AgentContextRef = {
+    kind: "notebook_source",
+    notebook_source_id: ref.notebook_source_id,
+  };
+  if (ref.representation_id) out.representation_id = ref.representation_id;
+  if (ref.passage_id) out.passage_id = ref.passage_id;
+  return out;
 }
 
-/** 参照チップの表示キー（Vault をまたぐ同名ファイルを区別する）。 */
-export function contextRefKey(ref: PendingContextRef): string {
+export function toAgentContextRef(ref: PendingContextRef): AgentContextRef {
+  if (ref.kind === "notebook_source") return toNotebookSourceContextRef(ref);
+  return { kind: "vault_file", vault_id: ref.vault_id ?? "main", path: ref.path };
+}
+
+/**
+ * 保存済み/送信済み ref を下書き・キューの形へ正規化する。
+ * `toAgentContextRef` と同じ項目を保ち、経路ごとの欠落を防ぐ。
+ */
+export function toPendingContextRef(ref: AgentContextRef): PendingContextRef {
+  return toAgentContextRef(ref);
+}
+
+/** 参照チップの表示キー（Vault をまたぐ同名ファイル・同資料の別版を区別する）。 */
+export function contextRefKey(
+  ref: AgentContextRef | PendingContextRef,
+): string {
+  if (ref.kind === "notebook_source") {
+    return `notebook_source:${ref.notebook_source_id}:${
+      ref.representation_id ?? ""
+    }:${ref.passage_id ?? ""}`;
+  }
   return `${ref.vault_id ?? "main"}:${ref.path}`;
+}
+
+/** Notebook 資料参照を正規化する。空の ID は null。 */
+export function normalizeNotebookSourceContextRef(
+  raw: unknown,
+): PendingNotebookSourceContextRef | null {
+  if (!isValidContextRef(raw)) return null;
+  if (raw.kind !== "notebook_source") return null;
+  const out: PendingNotebookSourceContextRef = {
+    kind: "notebook_source",
+    notebook_source_id: raw.notebook_source_id,
+  };
+  if (raw.representation_id) out.representation_id = raw.representation_id;
+  if (raw.passage_id) out.passage_id = raw.passage_id;
+  return out;
 }
 
 function normalizeHandoffPath(raw: unknown): string | null {
@@ -89,7 +152,9 @@ function normalizeHandoffVaultId(raw: unknown): string | null {
  * チップ追加の呼び出し側でも共用し、画面間引き継ぎ以外の入口から
  * 不正な参照が混入しないようにする。
  */
-export function normalizeContextRef(raw: unknown): PendingContextRef | null {
+export function normalizeContextRef(
+  raw: unknown,
+): PendingVaultFileContextRef | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;
   const path = normalizeHandoffPath(record.path);
@@ -105,7 +170,7 @@ export function normalizeContextRef(raw: unknown): PendingContextRef | null {
  */
 export function parseAgentHandoffRefsParam(
   raw: string | null,
-): PendingContextRef[] | null {
+): PendingVaultFileContextRef[] | null {
   if (!raw) return null;
   let parsed: unknown;
   try {
@@ -116,7 +181,7 @@ export function parseAgentHandoffRefsParam(
   if (!Array.isArray(parsed) || parsed.length === 0) return null;
   if (parsed.length > MAX_AGENT_CONTEXT_REFS) return null;
 
-  const refs: PendingContextRef[] = [];
+  const refs: PendingVaultFileContextRef[] = [];
   const seen = new Set<string>();
   for (const item of parsed) {
     const ref = normalizeContextRef(item);

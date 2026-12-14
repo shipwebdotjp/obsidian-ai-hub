@@ -54,7 +54,10 @@ export default function NotebooksPage() {
   };
 
   const handleOpenChat = (sessionId: string) => {
-    navigate(`${ROUTES.AGENTS}?session_id=${encodeURIComponent(sessionId)}`);
+    const params = new URLSearchParams({ session_id: sessionId });
+    // エージェント画面の composer に Notebook の資料候補を渡す。
+    if (notebookId) params.set("notebook_id", notebookId);
+    navigate(`${ROUTES.AGENTS}?${params.toString()}`);
   };
 
   return (

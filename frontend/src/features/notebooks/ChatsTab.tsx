@@ -139,7 +139,7 @@ export default function ChatsTab({
           </button>
         </form>
         <p className="mt-2 text-[10px] text-slate-400">
-          Notebookの会話はエージェント画面で開きます。通常の会話履歴には混ざりません。
+          Notebookの会話はエージェント画面で開きます。通常の会話履歴には混ざりません。会話画面の入力欄の「＋」から、VaultノートとこのNotebookの資料を参照できます。
         </p>
       </section>
 

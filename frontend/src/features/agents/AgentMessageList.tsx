@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, type MutableRefObject, type RefObject } from "react";
 import { Link } from "react-router-dom";
-import { FileText } from "lucide-react";
+import { FileText, Quote } from "lucide-react";
 import type {
   AgentContextRef,
   AgentLiveToolCall,
@@ -21,13 +21,17 @@ import {
 import { AnsweredRequirementCard } from "../../components/AnsweredRequirementCard";
 import { GeneratedMediaList } from "../media/GeneratedMediaList";
 import { extractMediaIdsFromMarkdown } from "../media/generatedMedia";
+import {
+  buildNotebookSourceIndex,
+  describeContextRef,
+} from "../notebooks/notebookSourceRefs";
+import type { NotebookSourceItem } from "../notebooks/types";
 import { formatDateTime } from "../../utils/date";
 import type { QueuedAgentMessage } from "./agentSendQueue";
 import { useMessageSpeech } from "./useMessageSpeech";
 import {
   buildRunsByMessageId,
   buildRunsByUserMessageId,
-  contextRefKey,
   getLiveStatusClass,
   getLiveStatusLabel,
   truncateLiveResult,
@@ -59,36 +63,108 @@ interface AgentMessageListProps {
   messagesEndRef: RefObject<HTMLDivElement>;
   /** Stop progressive read-aloud and clear the page's sentence buffer. */
   onStopStreaming?: () => void;
+  /** Notebook 会話だけ渡す。回答に付く参照を資料カードとして表示する。 */
+  notebookSources?: NotebookSourceItem[];
 }
 
 /** 会話メッセージ一覧とストリーミング・待機中質問・リンク・エラー表示。 */
 // sm未満ではp-4の内側いっぱいに広げて横スクロールを防ぎ、sm以上では自動幅に戻す。
 const ASSISTANT_BUBBLE_WIDTH_CLASS = "w-full min-w-0 sm:w-auto";
 
-/** ユーザーメッセージに付随した Vault 参照チップ。 */
+/** ユーザーメッセージに付随した参照チップ。 */
 function ContextRefChips({
   refs,
   dark,
+  sourceIndex,
 }: {
   refs: AgentContextRef[];
   dark: boolean;
+  sourceIndex: Map<string, NotebookSourceItem> | null;
 }) {
   if (!refs || refs.length === 0) return null;
   return (
     <div className="mb-1 flex flex-wrap gap-1.5">
-      {refs.map((ref, index) => (
-        <span
-          key={`${contextRefKey(ref)}-${index}`}
-          title={`[${ref.vault_id ?? "main"}] ${ref.path}`}
-          data-testid="message-context-ref"
-          className={`inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
-            dark ? "bg-slate-800 text-slate-200" : "bg-slate-100 text-slate-600"
-          }`}
-        >
-          <FileText className="h-3 w-3 shrink-0" />
-          <span className="max-w-48 truncate">[{ref.vault_id ?? "main"}] {ref.path}</span>
-        </span>
-      ))}
+      {refs.map((ref, index) => {
+        const card = describeContextRef(ref, sourceIndex);
+        const display =
+          ref.kind === "notebook_source"
+            ? card.label
+            : `[${ref.vault_id ?? "main"}] ${ref.path}`;
+        return (
+          <span
+            key={`${card.key}-${index}`}
+            title={display}
+            data-testid={
+              ref.kind === "notebook_source"
+                ? "message-notebook-source-chip"
+                : "message-context-ref"
+            }
+            data-notebook-source-id={
+              ref.kind === "notebook_source" ? ref.notebook_source_id : undefined
+            }
+            data-missing={card.missing || undefined}
+            className={`inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
+              dark ? "bg-slate-800 text-slate-200" : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            {ref.kind === "notebook_source" ? (
+              <Quote className="h-3 w-3 shrink-0" />
+            ) : (
+              <FileText className="h-3 w-3 shrink-0" />
+            )}
+            <span className="max-w-48 truncate">{display}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 回答に付く参照を資料カードとして表示する（Notebook 会話のみ）。 */
+function AnswerSourceCards({
+  refs,
+  sourceIndex,
+}: {
+  refs: AgentContextRef[];
+  sourceIndex: Map<string, NotebookSourceItem> | null;
+}) {
+  if (refs.length === 0) return null;
+  return (
+    <div
+      className="flex flex-wrap gap-1.5"
+      data-testid="answer-source-cards"
+      aria-label="回答に使用した参照資料"
+    >
+      {refs.map((ref, index) => {
+        const card = describeContextRef(ref, sourceIndex);
+        return (
+          <span
+            key={`${card.key}-${index}`}
+            data-testid="answer-source-card"
+            data-kind={card.kind}
+            data-notebook-source-id={
+              ref.kind === "notebook_source" ? ref.notebook_source_id : undefined
+            }
+            data-missing={card.missing ? "true" : "false"}
+            title={card.detail ? `${card.label} (${card.detail})` : card.label}
+            className={`inline-flex max-w-full items-center gap-1.5 rounded border px-2 py-1 text-[10px] ${
+              card.missing
+                ? "border-amber-200 bg-amber-50 text-amber-700"
+                : "border-slate-200 bg-white text-slate-600"
+            }`}
+          >
+            {card.kind === "notebook_source" ? (
+              <Quote className="h-3 w-3 shrink-0 text-slate-400" />
+            ) : (
+              <FileText className="h-3 w-3 shrink-0 text-slate-400" />
+            )}
+            <span className="max-w-64 truncate font-medium">{card.label}</span>
+            {card.detail && (
+              <span className="shrink-0 text-slate-400">{card.detail}</span>
+            )}
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -114,9 +190,14 @@ export function AgentMessageList({
   messageRefs,
   messagesEndRef,
   onStopStreaming,
+  notebookSources,
 }: AgentMessageListProps) {
   const speech = useMessageSpeech();
   const sessionKey = messages.length > 0 ? messages[0].session_id : null;
+  const notebookSourceIndex = useMemo(
+    () => buildNotebookSourceIndex(notebookSources),
+    [notebookSources],
+  );
 
   // Leaving the conversation stops playback; the request is aborted so the
   // server does not finish synthesizing audio nobody will hear.
@@ -131,6 +212,20 @@ export function AgentMessageList({
   // Memoize assistant_message_id -> run & user_message_id -> run
   const runsByMessageId = useMemo(() => buildRunsByMessageId(runs), [runs]);
   const runsByUserMessageId = useMemo(() => buildRunsByUserMessageId(runs), [runs]);
+
+  // 回答の直前に送られたユーザーメッセージの参照を、回答側の資料カードに使う。
+  const answerSourceRefs = useMemo(() => {
+    const map = new Map<string, AgentContextRef[]>();
+    let userRefs: AgentContextRef[] = [];
+    for (const m of messages) {
+      if (m.role === "user") {
+        userRefs = m.context_refs ?? [];
+      } else if (m.role === "assistant" && userRefs.length > 0) {
+        map.set(m.message_id, userRefs);
+      }
+    }
+    return map;
+  }, [messages]);
 
   // Media ids already embedded in each assistant body. Tool-result cards for
   // the same ids are suppressed so the artifact shows once, inline.
@@ -165,6 +260,10 @@ export function AgentMessageList({
           const bodyMediaIds = isAssistant
             ? bodyMediaIdsByMessageId.get(m.message_id)
             : undefined;
+          const answerRefs =
+            isAssistant && notebookSources !== undefined
+              ? answerSourceRefs.get(m.message_id) ?? []
+              : [];
           const userRounds = m.role === "user"
             ? answerHistory.filter((h) => h.user_message_id === m.message_id)
             : [];
@@ -244,6 +343,17 @@ export function AgentMessageList({
                   </div>
                 </div>
               )}
+              {/* Attached refs as source cards above the answer (Notebook chat). */}
+              {answerRefs.length > 0 && (
+                <div className="flex justify-start">
+                  <div className="max-w-xl w-full sm:w-auto">
+                    <AnswerSourceCards
+                      refs={answerRefs}
+                      sourceIndex={notebookSourceIndex}
+                    />
+                  </div>
+                </div>
+              )}
               {/* Message bubble (user: plain text, assistant: Markdown) */}
               <div
                 className={`flex ${
@@ -289,7 +399,11 @@ export function AgentMessageList({
                           ))}
                         </div>
                       )}
-                      <ContextRefChips refs={m.context_refs ?? []} dark />
+                      <ContextRefChips
+                        refs={m.context_refs ?? []}
+                        dark
+                        sourceIndex={notebookSourceIndex}
+                      />
                       {m.content && <div>{m.content}</div>}
                     </div>
                   )}
@@ -530,7 +644,11 @@ export function AgentMessageList({
                     ))}
                   </div>
                 )}
-                <ContextRefChips refs={item.context_refs} dark={false} />
+                <ContextRefChips
+                  refs={item.context_refs}
+                  dark={false}
+                  sourceIndex={notebookSourceIndex}
+                />
                 {item.content && <div className="whitespace-pre-wrap">{item.content}</div>}
                 {item.status === "error" && (
                   <div className="mt-1 flex items-center gap-2 text-[11px] text-rose-600">

@@ -13,6 +13,7 @@ import {
   renderCopilotProfile,
   reviewMemory,
   setToken,
+  startAgentRun,
   submitHitlAnswer,
   updateSummary,
   generateSummary,
@@ -359,6 +360,64 @@ describe("api/client", () => {
       const result = await deleteMemory("m1");
       expect(result).toBeUndefined();
     });
+  });
+});
+
+describe("startAgentRun context refs", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    localStorage.clear();
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps vault_id and notebook source identifiers in the request body", async () => {
+    fetchMock.mockResolvedValue(
+      makeResponse({ body: { run: { run_id: "run_1" } } }),
+    );
+    await startAgentRun("asess_1", {
+      content: "この抜粋を踏まえて",
+      context_refs: [
+        { kind: "vault_file", vault_id: "work", path: "会議/議事録.md" },
+        {
+          kind: "notebook_source",
+          notebook_source_id: "nsrc_1",
+          representation_id: "rep_1",
+          passage_id: "psg_1",
+        },
+      ],
+    });
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.context_refs).toEqual([
+      { kind: "vault_file", vault_id: "work", path: "会議/議事録.md" },
+      {
+        kind: "notebook_source",
+        notebook_source_id: "nsrc_1",
+        representation_id: "rep_1",
+        passage_id: "psg_1",
+      },
+    ]);
+  });
+
+  it("defaults the vault id to main", async () => {
+    fetchMock.mockResolvedValue(
+      makeResponse({ body: { run: { run_id: "run_1" } } }),
+    );
+    await startAgentRun("asess_1", {
+      content: "x",
+      context_refs: [{ kind: "vault_file", path: "a.md" }],
+    });
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.context_refs).toEqual([
+      { kind: "vault_file", vault_id: "main", path: "a.md" },
+    ]);
   });
 });
 

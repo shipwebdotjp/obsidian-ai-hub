@@ -17,6 +17,9 @@ import {
   ROUTES,
   agentNewChatPath,
 } from "../../constants/routes";
+import { getNotebook } from "../notebooks/notebookApi";
+import { toNotebookSourceRef } from "../notebooks/notebookSourceRefs";
+import type { NotebookSourceItem } from "../notebooks/types";
 import { parseAgentHandoffRefsParam } from "./agentViewUtils";
 import { useAgentChat } from "./useAgentChat";
 import { useAgentVoiceInput } from "./useAgentVoiceInput";
@@ -33,9 +36,19 @@ export default function AgentsPage() {
   const sessionIdParam = searchParams.get("session_id");
   const promptParam = searchParams.get("prompt");
   const refsParam = searchParams.get(AGENT_HANDOFF_REFS_PARAM);
+  // Notebook 会話の入口は notebook_id を付けてくる。資料チップの候補に使う。
+  const notebookIdParam = searchParams.get("notebook_id");
+  // 資料チップは、Notebook 画面から開いた会話（notebook_id + session_id）だけで有効。
+  const notebookContextActive = Boolean(notebookIdParam && sessionIdParam);
   const pendingHandoffRedirect = Boolean(refsParam) && !sessionIdParam;
   const [actionError, setActionError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [notebookSources, setNotebookSources] = useState<
+    NotebookSourceItem[] | undefined
+  >(undefined);
+  const [notebookSourcesError, setNotebookSourcesError] = useState<
+    string | null
+  >(null);
   const [shortcutUrlCopied, setShortcutUrlCopied] = useState(false);
   // 「＋ 新しい会話」を一時会話として作成するトグル。
   const [ephemeralNew, setEphemeralNew] = useState(false);
@@ -169,6 +182,37 @@ export default function AgentsPage() {
       { replace: true },
     );
   }, [searchParams, setSearchParams]);
+
+  // Notebook 会話の資料チップ候補。Notebook 詳細（資料一覧）を正本にする。
+  useEffect(() => {
+    if (!notebookIdParam) {
+      setNotebookSources(undefined);
+      setNotebookSourcesError(null);
+      return;
+    }
+    let cancelled = false;
+    // 別 Notebook へ切り替えた瞬間に前の資料名を出さない。
+    setNotebookSources(undefined);
+    setNotebookSourcesError(null);
+    getNotebook(notebookIdParam)
+      .then((res) => {
+        if (cancelled) return;
+        setNotebookSources(res.sources);
+        setNotebookSourcesError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setNotebookSources([]);
+        setNotebookSourcesError(
+          err instanceof Error && err.message
+            ? err.message
+            : "Notebookの資料一覧を取得できませんでした。",
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [notebookIdParam]);
 
   const speech = useMessageSpeech();
 
@@ -422,6 +466,10 @@ export default function AgentsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions.selectedSessionId]);
 
+  const clearNotebookSources = useCallback(() => {
+    setNotebookSources(undefined);
+  }, []);
+
   const handleSelectAgentRow = (agentId: string) => {
     catalog.selectAgent(agentId);
     ui.setLeftPaneOpen(false);
@@ -430,28 +478,46 @@ export default function AgentsPage() {
       (prev) => {
         const next = new URLSearchParams(prev);
         next.delete("session_id");
+        next.delete("notebook_id");
         return next;
       },
       { replace: true },
     );
+    clearNotebookSources();
   };
 
   const handleSelectSession = (sessionId: string) => {
-    sessions.handleSelectSession(sessionId);
+    // 別セッションへ移ったら Notebook の資料候補は解除する（Notebook 境界を守る）。
+    const switching = sessionId !== sessions.selectedSessionId;
+    if (switching) clearNotebookSources();
+    sessions.handleSelectSession(sessionId, { clearNotebookId: switching });
     ui.setLeftPaneOpen(false);
+  };
+
+  const handleSelectSearchResult = (result: Parameters<
+    typeof sessions.handleSelectSearchResult
+  >[0]) => {
+    // 同一セッション内のヒットは選択も URL も変わらないため、資料候補を消さない。
+    const switching = result.session_id !== sessions.selectedSessionId;
+    if (switching) clearNotebookSources();
+    sessions.handleSelectSearchResult(result, { clearNotebookId: switching });
   };
 
   // 「＋ 新しい会話」ボタンからの作成成功後は、読み込み完了時に入力欄へフォーカスする。
   // ref ではなく state で保持し、設定時に確実に再レンダーを起こす。
   const [focusAfterCreate, setFocusAfterCreate] = useState(false);
   const handleCreateSessionAndFocus = () => {
-    void sessions.handleCreateSession(ephemeralNew).then((createdId) => {
-      if (createdId) {
-        setFocusAfterCreate(true);
-        // 一時指定は作成時にのみ適用し、次回作成への持ち越しはしない。
-        setEphemeralNew(false);
-      }
-    });
+    void sessions
+      .handleCreateSession(ephemeralNew, { clearNotebookId: true })
+      .then((createdId) => {
+        if (createdId) {
+          // 新規会話は Notebook 所属ではないため、資料候補の文脈を引き継がない。
+          clearNotebookSources();
+          setFocusAfterCreate(true);
+          // 一時指定は作成時にのみ適用し、次回作成への持ち越しはしない。
+          setEphemeralNew(false);
+        }
+      });
   };
 
   // 一時会話の終了ボタン：確認モーダルを経て削除する。本文は表示しない。
@@ -554,7 +620,7 @@ export default function AgentsPage() {
         sessionSearchResults={sessions.sessionSearchResults}
         isSessionSearchLoading={sessions.isSessionSearchLoading}
         sessionSearchError={sessions.sessionSearchError}
-        onSelectSearchResult={sessions.handleSelectSearchResult}
+        onSelectSearchResult={handleSelectSearchResult}
         activeSessionMenuId={sessions.activeSessionMenuId}
         onToggleSessionMenu={(id) =>
           sessions.setActiveSessionMenuId((current) => (current === id ? null : id))
@@ -678,6 +744,11 @@ export default function AgentsPage() {
               messageRefs={sessions.messageElementRefs}
               messagesEndRef={ui.messagesEndRef}
               onStopStreaming={handleAssistantStopped}
+              notebookSources={
+                notebookContextActive && !notebookSourcesError
+                  ? notebookSources
+                  : undefined
+              }
             />
 
             {/* Input Footer */}
@@ -699,6 +770,7 @@ export default function AgentsPage() {
                 paletteDismissedBeforePickerRef.current =
                   templates.isCommandPaletteDismissed;
                 templates.setIsCommandPaletteDismissed(true);
+                chat.setNotebookPickerOpen(false);
                 chat.setVaultPickerOpen(true);
               }}
               onCloseVaultPicker={() => {
@@ -707,6 +779,29 @@ export default function AgentsPage() {
                   paletteDismissedBeforePickerRef.current,
                 );
               }}
+              notebookSources={
+                notebookContextActive ? notebookSources : undefined
+              }
+              notebookSourcesError={
+                notebookContextActive ? notebookSourcesError : null
+              }
+              notebookPickerOpen={chat.notebookPickerOpen}
+              onOpenNotebookPicker={() => {
+                paletteDismissedBeforePickerRef.current =
+                  templates.isCommandPaletteDismissed;
+                templates.setIsCommandPaletteDismissed(true);
+                chat.setVaultPickerOpen(false);
+                chat.setNotebookPickerOpen(true);
+              }}
+              onCloseNotebookPicker={() => {
+                chat.setNotebookPickerOpen(false);
+                templates.setIsCommandPaletteDismissed(
+                  paletteDismissedBeforePickerRef.current,
+                );
+              }}
+              onToggleNotebookSource={(source) =>
+                chat.handleToggleNotebookSource(toNotebookSourceRef(source))
+              }
               selectedSkill={chat.selectedSkill}
               onClearSkill={() => chat.setSelectedSkill(null)}
               isPaletteActive={templates.isPaletteActive}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import {
   FileText,
   FolderSearch,
@@ -6,6 +6,7 @@ import {
   Loader2,
   Mic,
   Plus,
+  Quote,
   SendHorizontal,
   Square,
   X,
@@ -22,12 +23,18 @@ import {
   shouldSendOnEnter,
   useChatSendMode,
 } from "../settings/chatSendMode";
+import NotebookSourcePicker from "../notebooks/NotebookSourcePicker";
+import {
+  buildNotebookSourceIndex,
+  describeContextRef,
+  isSelectableNotebookSource,
+} from "../notebooks/notebookSourceRefs";
+import type { NotebookSourceItem } from "../notebooks/types";
 import { AgentVaultFilePicker } from "./AgentVaultFilePicker";
 import type { AgentVoiceInputControls, VoiceInputStatus } from "./useAgentVoiceInput";
 import {
   MAX_AGENT_CONTEXT_REFS,
   MAX_AGENT_IMAGES,
-  contextRefKey,
   type PendingAttachment,
   type PendingContextRef,
 } from "./agentViewUtils";
@@ -48,6 +55,13 @@ interface AgentChatInputProps {
   vaultPickerOpen: boolean;
   onOpenVaultPicker: () => void;
   onCloseVaultPicker: () => void;
+  /** Notebook 会話のときだけ渡す。未指定なら資料ピッカーは出さない。 */
+  notebookSources?: NotebookSourceItem[];
+  notebookSourcesError?: string | null;
+  notebookPickerOpen?: boolean;
+  onOpenNotebookPicker?: () => void;
+  onCloseNotebookPicker?: () => void;
+  onToggleNotebookSource?: (source: NotebookSourceItem) => void;
   selectedSkill: SlashInvocation | null;
   onClearSkill: () => void;
   isPaletteActive: boolean;
@@ -125,6 +139,12 @@ export function AgentChatInput({
   vaultPickerOpen,
   onOpenVaultPicker,
   onCloseVaultPicker,
+  notebookSources,
+  notebookSourcesError,
+  notebookPickerOpen = false,
+  onOpenNotebookPicker,
+  onCloseNotebookPicker,
+  onToggleNotebookSource,
   selectedSkill,
   onClearSkill,
   isPaletteActive,
@@ -161,6 +181,11 @@ export function AgentChatInput({
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const vaultPickerRef = useRef<HTMLDivElement | null>(null);
+  const notebookPickerRef = useRef<HTMLDivElement | null>(null);
+  const notebookSourceIndex = useMemo(
+    () => buildNotebookSourceIndex(notebookSources),
+    [notebookSources],
+  );
   // onAutoFocusComplete is an inline prop from AgentsPage; keep it in a ref so
   // the auto-focus effect does not re-run on every parent re-render.
   const onAutoFocusCompleteRef = useRef(onAutoFocusComplete);
@@ -282,8 +307,10 @@ export function AgentChatInput({
   onClosePlusMenuRef.current = onClosePlusMenu;
   const onCloseVaultPickerRef = useRef(onCloseVaultPicker);
   onCloseVaultPickerRef.current = onCloseVaultPicker;
+  const onCloseNotebookPickerRef = useRef(onCloseNotebookPicker);
+  onCloseNotebookPickerRef.current = onCloseNotebookPicker;
   useEffect(() => {
-    if (!plusMenuOpen && !templateSelectorOpen && !vaultPickerOpen) return;
+    if (!plusMenuOpen && !templateSelectorOpen && !vaultPickerOpen && !notebookPickerOpen) return;
     const onClick = (e: MouseEvent) => {
       if (!(e.target instanceof Node)) return;
       if (plusMenuRef.current && !plusMenuRef.current.contains(e.target)) {
@@ -292,10 +319,16 @@ export function AgentChatInput({
       if (vaultPickerRef.current && !vaultPickerRef.current.contains(e.target)) {
         onCloseVaultPickerRef.current();
       }
+      if (
+        notebookPickerRef.current &&
+        !notebookPickerRef.current.contains(e.target)
+      ) {
+        onCloseNotebookPickerRef.current?.();
+      }
     };
     document.addEventListener("mousedown", onClick);
     return () => document.removeEventListener("mousedown", onClick);
-  }, [plusMenuOpen, templateSelectorOpen, vaultPickerOpen]);
+  }, [plusMenuOpen, templateSelectorOpen, vaultPickerOpen, notebookPickerOpen]);
 
   const inputPlaceholder = !selectedSessionId
     ? "左側の「＋ 新しい会話」をクリックして会話を開始してください"
@@ -322,27 +355,56 @@ export function AgentChatInput({
       )}
       {pendingContextRefs.length > 0 && (
         <div className="flex flex-wrap gap-1.5" aria-label="送信前の参照コンテキスト">
-          {pendingContextRefs.map((ref, index) => (
-            <span
-              key={`${contextRefKey(ref)}-${index}`}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-slate-800 py-1 pl-3 pr-1.5 text-xs text-white shadow-sm"
-              data-testid="context-ref-chip"
-            >
-              <FileText className="h-3 w-3 shrink-0 text-slate-300" />
-              <span className="max-w-48 truncate font-mono" title={`[${ref.vault_id ?? "main"}] ${ref.path}`}>
-                [{ref.vault_id ?? "main"}] {ref.path}
-              </span>
-              <button
-                type="button"
-                onClick={() => onRemoveContextRef(index)}
-                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer"
-                aria-label={`${ref.path} の参照を取り除く`}
+          {pendingContextRefs.map((ref, index) => {
+            const card = describeContextRef(ref, notebookSourceIndex);
+            const isNotebookSource = ref.kind === "notebook_source";
+            const display = isNotebookSource
+              ? card.label
+              : `[${card.detail ?? "main"}] ${card.label}`;
+            return (
+              <span
+                key={`${card.key}-${index}`}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-slate-800 py-1 pl-3 pr-1.5 text-xs text-white shadow-sm"
+                data-testid={
+                  isNotebookSource ? "notebook-source-chip" : "context-ref-chip"
+                }
+                data-notebook-source-id={
+                  isNotebookSource ? ref.notebook_source_id : undefined
+                }
+                data-missing={card.missing || undefined}
               >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
+                {isNotebookSource ? (
+                  <Quote className="h-3 w-3 shrink-0 text-slate-300" />
+                ) : (
+                  <FileText className="h-3 w-3 shrink-0 text-slate-300" />
+                )}
+                <span className="max-w-48 truncate font-mono" title={display}>
+                  {display}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRemoveContextRef(index)}
+                  className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-300 hover:bg-slate-700 hover:text-white"
+                  aria-label={
+                    isNotebookSource
+                      ? `${card.label} の参照を取り除く`
+                      : `${ref.path} の参照を取り除く`
+                  }
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            );
+          })}
         </div>
+      )}
+      {pendingContextRefs.length >= MAX_AGENT_CONTEXT_REFS && (
+        <p
+          data-testid="context-ref-limit-notice"
+          className="text-[11px] text-amber-600"
+        >
+          参照は最大{MAX_AGENT_CONTEXT_REFS}件までです。
+        </p>
       )}
       {pendingAttachments.length > 0 && (        <div className="flex flex-wrap gap-2 border border-slate-200 rounded-lg p-2 bg-slate-50/50" aria-label="送信前の添付画像">
           {pendingAttachments.map((att, index) => (
@@ -486,6 +548,20 @@ export function AgentChatInput({
           />
         </div>
       )}
+      {notebookPickerOpen &&
+        selectedSessionId &&
+        notebookSources &&
+        onToggleNotebookSource && (
+          <div ref={notebookPickerRef}>
+            <NotebookSourcePicker
+              sources={notebookSources}
+              error={notebookSourcesError}
+              selected={pendingContextRefs}
+              onToggle={onToggleNotebookSource}
+              onClose={onCloseNotebookPicker ?? (() => {})}
+            />
+          </div>
+        )}
       {/* Row 2: tools + model + send */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -531,6 +607,29 @@ export function AgentChatInput({
                     </span>
                   )}
                 </button>
+                {notebookSources !== undefined && (
+                  <button
+                    type="button"
+                    disabled={
+                      !activeAgent ||
+                      !selectedSessionId ||
+                      pendingContextRefs.length >= MAX_AGENT_CONTEXT_REFS
+                    }
+                    onClick={() => {
+                      onOpenNotebookPicker?.();
+                      onClosePlusMenu();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Quote className="h-3.5 w-3.5 text-slate-500" />
+                    Notebook資料
+                    {notebookSources.length > 0 && (
+                      <span className="ml-auto text-[10px] text-slate-400">
+                        {notebookSources.filter(isSelectableNotebookSource).length}件
+                      </span>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={
