@@ -17,6 +17,7 @@ import WorkflowEditorPage from "./features/workflows/WorkflowEditorPage";
 import WorkflowRunPage from "./features/workflows/WorkflowRunPage";
 import CapabilitySettingsPage from "./features/task-agent/CapabilitySettingsPage";
 import VaultSearchPage from "./features/vault-search/VaultSearchPage";
+import NotebooksPage from "./features/notebooks/NotebooksPage";
 import SummaryDashboardPage from "./features/summary-dashboard/SummaryDashboardPage";
 import HealthcarePage from "./features/healthcare/HealthcarePage";
 import RecurringEventsPage from "./features/recurring-events/RecurringEventsPage";
@@ -230,6 +231,8 @@ export default function App() {
             element={<CapabilitySettingsPage />}
           />
           <Route path={ROUTES.VAULT_SEARCH} element={<VaultSearchPage />} />
+          <Route path={ROUTES.NOTEBOOKS} element={<NotebooksPage />} />
+          <Route path={ROUTES.NOTEBOOK_DETAIL} element={<NotebooksPage />} />
           <Route path={ROUTES.SUMMARY_DASHBOARD} element={<SummaryDashboardPage />} />
           <Route path={ROUTES.HEALTHCARE} element={<HealthcarePage />} />
           <Route path={ROUTES.RECURRING_EVENTS} element={<RecurringEventsPage />} />

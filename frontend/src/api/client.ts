@@ -862,6 +862,23 @@ export function listVaultFiles(vault?: string | null, signal?: AbortSignal): Pro
   return request<VaultFilesResponse>(withQuery("/api/v1/vault-files", vault ? { vault } : {}), { signal });
 }
 
+/**
+ * Create a new Markdown note in a Vault (human-initiated create).
+ *
+ * The endpoint never overwrites an existing file; callers choose a relative
+ * path that does not exist yet.
+ */
+export function createVaultFile(payload: {
+  vault_id: string;
+  relative_path: string;
+  content: string;
+}): Promise<VaultFileResponse> {
+  return request<VaultFileResponse>("/api/v1/vault-files", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 // Summary Dashboard API
 
 import type {

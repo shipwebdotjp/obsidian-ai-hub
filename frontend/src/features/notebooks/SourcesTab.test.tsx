@@ -1,0 +1,194 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import SourcesTab from "./SourcesTab";
+import type { NotebookSourceItem, SourceCandidate } from "./types";
+
+vi.mock("./notebookApi", () => ({
+  registerNotebookSource: vi.fn(),
+  removeNotebookSource: vi.fn(),
+  searchNotebookProvider: vi.fn(),
+  updateNotebookSourcePolicy: vi.fn(),
+}));
+
+import {
+  registerNotebookSource,
+  removeNotebookSource,
+  searchNotebookProvider,
+  updateNotebookSourcePolicy,
+} from "./notebookApi";
+
+const mockRegister = vi.mocked(registerNotebookSource);
+const mockRemove = vi.mocked(removeNotebookSource);
+const mockSearch = vi.mocked(searchNotebookProvider);
+const mockUpdatePolicy = vi.mocked(updateNotebookSourcePolicy);
+
+const SOURCES: NotebookSourceItem[] = [
+  {
+    notebook_source_id: "nbs1",
+    source: {
+      source_id: "src1",
+      provider_kind: "vectorsearch",
+      canonical_key: "doc1",
+      normalized_url: "https://example.com/doc1",
+      title: "資料1",
+      language: "ja",
+    },
+    representation: null,
+    context_policy: "manual",
+    added_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    notebook_source_id: "nbs2",
+    source: {
+      source_id: "src2",
+      provider_kind: "vectorsearch",
+      canonical_key: "doc2",
+      normalized_url: null,
+      title: "資料2",
+      language: "ja",
+    },
+    representation: { kind: "excerpt", status: "ready" },
+    context_policy: "retrievable",
+    added_at: "2026-01-02T00:00:00Z",
+  },
+  {
+    notebook_source_id: "nbs3",
+    source: {
+      source_id: "src3",
+      provider_kind: "vectorsearch",
+      canonical_key: "doc3",
+      normalized_url: null,
+      title: "資料3",
+      language: "ja",
+    },
+    representation: { kind: "full_text", status: "fetching" },
+    context_policy: "manual",
+    added_at: "2026-01-03T00:00:00Z",
+  },
+];
+
+function renderTab(sources: NotebookSourceItem[] = SOURCES) {
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+  const notify = vi.fn();
+  render(
+    <SourcesTab
+      notebookId="nb1"
+      sources={sources}
+      onChanged={onChanged}
+      notify={notify}
+    />,
+  );
+  return { onChanged, notify };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockRegister.mockResolvedValue({});
+  mockRemove.mockResolvedValue(undefined);
+  mockUpdatePolicy.mockResolvedValue({});
+});
+
+describe("SourcesTab", () => {
+  it("derives the representation state badge per source", () => {
+    renderTab();
+    const statuses = screen
+      .getAllByTestId("source-status")
+      .map((node) => node.dataset.status);
+    expect(statuses).toEqual(["reference", "excerpt", "full_text:fetching"]);
+  });
+
+  it("updates the context policy of a registered source", async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderTab();
+
+    const rows = screen.getAllByTestId("source-row");
+    await user.selectOptions(
+      within(rows[0]!).getByTestId("source-policy"),
+      "retrievable",
+    );
+
+    await waitFor(() => {
+      expect(mockUpdatePolicy).toHaveBeenCalledWith(
+        "nb1",
+        "nbs1",
+        "retrievable",
+      );
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("removes a source membership", async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderTab();
+
+    const rows = screen.getAllByTestId("source-row");
+    await user.click(within(rows[2]!).getByTestId("source-remove"));
+
+    await waitFor(() => {
+      expect(mockRemove).toHaveBeenCalledWith("nb1", "nbs3");
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("registers a provider search result as a manual source", async () => {
+    const user = userEvent.setup();
+    const candidate: SourceCandidate = {
+      provider_kind: "vectorsearch",
+      canonical_key: "doc9",
+      normalized_url: "https://example.com/doc9",
+      title: "検索結果",
+      excerpt: "抜粋",
+      position_label: "p1",
+    };
+    mockSearch.mockResolvedValue({ items: [candidate], provider: "vectorsearch" });
+    const { onChanged } = renderTab();
+
+    await user.type(screen.getByTestId("provider-search-input"), "希望");
+    await user.click(screen.getByTestId("provider-search-submit"));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("provider-search-result")).toHaveLength(1);
+    });
+    expect(mockSearch).toHaveBeenCalledWith("nb1", "希望", 10);
+
+    await user.click(screen.getByTestId("provider-search-add"));
+
+    await waitFor(() => {
+      expect(mockRegister).toHaveBeenCalledWith("nb1", {
+        candidate,
+        context_policy: "manual",
+      });
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("adds a URL manually using a manual provider candidate", async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderTab([]);
+
+    await user.click(screen.getByTestId("manual-form-toggle"));
+    await user.type(
+      screen.getByTestId("manual-url"),
+      "https://example.com/manual",
+    );
+    await user.type(screen.getByTestId("manual-title"), "手入力資料");
+    await user.click(screen.getByTestId("manual-submit"));
+
+    await waitFor(() => {
+      expect(mockRegister).toHaveBeenCalledWith(
+        "nb1",
+        expect.objectContaining({
+          context_policy: "manual",
+          candidate: expect.objectContaining({
+            provider_kind: "manual",
+            canonical_key: "https://example.com/manual",
+            normalized_url: "https://example.com/manual",
+            title: "手入力資料",
+          }),
+        }),
+      );
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+});
