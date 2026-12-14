@@ -86,6 +86,7 @@ def search_index(
     record_filter: Callable[[dict], bool] | None = None,
     rank_key: Callable[[dict], tuple] | None = None,
     normalize_query: Callable[[str], str] | None = None,
+    chroma_where: dict | None = None,
 ) -> list[tuple[float, dict]]:
     """Search one source corpus through the shared retrieval index.
 
@@ -97,7 +98,10 @@ def search_index(
 
     ``record_filter`` drops records the caller cannot use (e.g. a memory
     ``kind``); ``rank_key`` adds a deterministic tie-breaker after similarity;
-    ``normalize_query`` prepares the query text before embedding.
+    ``normalize_query`` prepares the query text before embedding;
+    ``chroma_where`` narrows the candidate window inside Chroma (for example
+    to one Notebook's representation ids) so a crowded shared corpus cannot
+    consume the top-K window before validation.
 
     Returns ``[(cosine_similarity, record)]`` sorted by similarity and then
     ``rank_key`` (descending). Raises :class:`RetrievalUnavailableError` when
@@ -135,9 +139,12 @@ def search_index(
         raise RetrievalUnavailableError(f"query embedding failed: {e}") from e
 
     n_results = max(limit * 3, 10)
+    where: dict = {"source_type": adapter.source_type}
+    if chroma_where:
+        where = {"$and": [where, chroma_where]}
     try:
         res = chroma_store.query_vectors(
-            q_vec, n_results, where={"source_type": adapter.source_type}
+            q_vec, n_results, where=where
         )
     except Exception as e:
         raise RetrievalUnavailableError(f"vector query failed: {e}") from e

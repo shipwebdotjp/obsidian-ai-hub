@@ -82,6 +82,16 @@ def prepare_index_write(adapter, source_id: str, record: dict) -> dict:
 
     index_text = adapter.build_index_text(record)
     content_hash = content_hash_for(index_text)
+    metadata = {"source_type": adapter.source_type, "source_id": source_id}
+    metadata_hook = getattr(adapter, "index_metadata", None)
+    if callable(metadata_hook):
+        extra_metadata = metadata_hook(record)
+        if isinstance(extra_metadata, dict):
+            metadata.update(extra_metadata)
+    # source_type/source_id are the authoritative catalog scoping keys; an
+    # adapter hook may add fields but must not overwrite them.
+    metadata["source_type"] = adapter.source_type
+    metadata["source_id"] = source_id
     try:
         vectors = embed_texts(embedder, [index_text])
         from obsidian_ai_hub.retrieval import chroma_store
@@ -90,9 +100,7 @@ def prepare_index_write(adapter, source_id: str, record: dict) -> dict:
             ids=[chroma_doc_id(adapter.source_type, source_id)],
             embeddings=vectors,
             documents=[index_text],
-            metadatas=[
-                {"source_type": adapter.source_type, "source_id": source_id}
-            ],
+            metadatas=[metadata],
         )
     except Exception as e:
         raise RetrievalSyncError(
