@@ -121,6 +121,38 @@ def create_app(
         from obsidian_ai_hub.runs.manager import run_worker_lifespan
         from obsidian_ai_hub.stt.service import reaper_lifespan
 
+        from obsidian_ai_hub.web.services import notebooks as notebooks_service
+        from obsidian_ai_hub.notebooks import fetch as notebook_fetch
+        from obsidian_ai_hub.notebooks import representations as notebook_reps
+        from obsidian_ai_hub.database import get_db_connection
+
+        def _enqueue_notebook_fetch(
+            notebook_id: str, source_id: str
+        ) -> dict:
+            job = notebook_fetch.enqueue_fetch(source_id, actor="human")
+            return {"job_id": job["job_id"]}
+
+        def _read_notebook_fetch_job(notebook_id: str, job_id: str) -> dict:
+            job = notebook_fetch.get_fetch_job(job_id)
+            if job is None:
+                raise FileNotFoundError(f"fetch job not found: {job_id}")
+            allowed = {
+                item["source"]["source_id"]
+                for item in notebooks_service.list_sources(notebook_id)["items"]
+            }
+            if job["source_id"] not in allowed:
+                raise FileNotFoundError(f"fetch job not found: {job_id}")
+            conn = get_db_connection()
+            try:
+                progress = notebook_reps.build_progress(conn, job["source_id"])
+            finally:
+                conn.close()
+            return {"job_id": job_id, **progress}
+
+        notebooks_service.configure_notebook_fetch(
+            _enqueue_notebook_fetch, _read_notebook_fetch_job
+        )
+
         async with run_worker_lifespan(), reaper_lifespan():
             yield
 
