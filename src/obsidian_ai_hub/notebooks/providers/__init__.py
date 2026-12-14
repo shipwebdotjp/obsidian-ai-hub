@@ -6,7 +6,8 @@ key plus the URL derived from it; display titles and client-supplied text are
 never used to identify a source.
 
 Phase 1 implements search-result registration only. ``fetch_full_text`` is
-part of the contract but its implementation is Phase 5 work.
+part of the contract and is implemented by fetch-capable providers in Phase 5
+through a caller-injected loader (no network in this repository).
 """
 
 from __future__ import annotations
@@ -62,5 +63,10 @@ class SourceProvider(Protocol):
     def resolve(self, canonical_key: str) -> SourceCandidate:
         """Re-derive a candidate from its canonical key alone."""
 
-    def fetch_full_text(self, source: SourceCandidate) -> str:
-        """Fetch and return full text for a source (not in Phase 1)."""
+    def fetch_full_text(self, source: SourceCandidate) -> bytes | str:
+        """Fetch and return full text for a source.
+
+        Only providers that implement full-text fetch expose a working
+        implementation; the default contract is to raise
+        ``NotImplementedError`` when no loader is configured.
+        """

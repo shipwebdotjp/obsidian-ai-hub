@@ -23,6 +23,13 @@ real: ``representation_kind``, ``fetch_status``, ``content_rel_path``, and
 ``provider_metadata`` (not ``kind`` / ``status`` / ``content_path`` /
 ``provider_metadata_json``). The store maps the shorter argument names onto
 these columns so the lifecycle helpers keep working against the migrated DB.
+
+Version 100 adds the Phase 5 schema: ``notebooks.brief``, ``source_passages``
+with its application-managed FTS5 table ``notebook_passage_fts``,
+``notebook_pinned_passages``, and the minimal ``notebook_fetch_jobs`` ledger.
+The Phase 1 active-fetch guard index already exists from v99; the v100 script
+repeats the same ``IF NOT EXISTS`` clause so a database migrated from an
+intermediate state still gets the guard before the first fetch job runs.
 """
 
 from __future__ import annotations
@@ -156,5 +163,99 @@ def run_migration_v99(conn: sqlite3.Connection) -> None:
     except Exception:
         # The script's BEGIN stays open when a statement fails; roll back so
         # the caller never inherits a half-applied schema.
+        conn.rollback()
+        raise
+
+
+#: Phase 5 schema. Additive only: the Notebook brief, source passages with
+#: their explicitly-managed FTS5 table, pinned passages, the fetch job ledger,
+#: and (idempotently) the single-active-fetch guard index that Phase 1 already
+#: created in ``SCHEMA_SQL_V99``.
+SCHEMA_SQL_V100 = """
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS source_passages (
+    passage_id TEXT PRIMARY KEY,
+    representation_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    position_label TEXT,
+    text TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (representation_id)
+        REFERENCES source_representations (representation_id),
+    FOREIGN KEY (source_id) REFERENCES sources (source_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_source_passages_representation_ordinal
+    ON source_passages (representation_id, ordinal);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS notebook_passage_fts USING fts5(
+    passage_id UNINDEXED,
+    text
+);
+
+CREATE TABLE IF NOT EXISTS notebook_pinned_passages (
+    notebook_id TEXT NOT NULL,
+    passage_id TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    FOREIGN KEY (notebook_id)
+        REFERENCES notebooks (notebook_id) ON DELETE CASCADE,
+    FOREIGN KEY (passage_id)
+        REFERENCES source_passages (passage_id) ON DELETE CASCADE,
+    UNIQUE (notebook_id, passage_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_source_representations_active_fetch
+    ON source_representations (source_id)
+    WHERE fetch_status IN ('pending', 'fetching');
+
+CREATE TABLE IF NOT EXISTS notebook_fetch_jobs (
+    job_id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued', 'running', 'done', 'failed')),
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (source_id) REFERENCES sources (source_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_notebook_fetch_jobs_source_status
+    ON notebook_fetch_jobs (source_id, status, created_at);
+
+PRAGMA user_version = 100;
+COMMIT;
+"""
+
+
+def run_migration_v100(conn: sqlite3.Connection) -> None:
+    """Add the Phase 5 Notebook tables, brief, and fetch job ledger.
+
+    ``ALTER TABLE ... ADD COLUMN`` is the only non-idempotent statement in this
+    step, so it is guarded by ``PRAGMA table_info(notebooks)`` and run before
+    the idempotent ``IF NOT EXISTS`` script. A concurrent first connection or
+    a database left with a pre-existing ``brief`` column at version 99
+    therefore never fails with ``duplicate column name``.
+    """
+    columns = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(notebooks);").fetchall()
+    }
+    if "brief" not in columns:
+        try:
+            conn.execute(
+                "ALTER TABLE notebooks "
+                "ADD COLUMN brief TEXT NOT NULL DEFAULT ''"
+            )
+            conn.commit()
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+            conn.rollback()
+    try:
+        conn.executescript(SCHEMA_SQL_V100)
+    except Exception:
         conn.rollback()
         raise
