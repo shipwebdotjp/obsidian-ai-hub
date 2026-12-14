@@ -2887,3 +2887,195 @@ class TodoMoveRequest(BaseModel):
 class TodoDeleteRequest(BaseModel):
     expected_text: str
     file_revision: str
+
+
+# --- Notebook workspace (docs/notebook/plan.md Phase 2) ---
+# Response models filter store rows down to the fields the workspace UI uses.
+# IDs stay opaque: nothing here accepts a display name or URL as identity.
+
+
+class Notebook(BaseModel):
+    notebook_id: str
+    name: str
+    description: Optional[str] = None
+    status: str
+    default_vault_id: Optional[str] = None
+    default_note_dir: Optional[str] = None
+    created_at: str
+    updated_at: str
+    # List-only counts (None on single-notebook responses).
+    source_count: Optional[int] = None
+    note_count: Optional[int] = None
+    chat_count: Optional[int] = None
+
+
+class NotebookListResponse(BaseModel):
+    items: list[Notebook]
+    total: int
+
+
+class NotebookResponse(BaseModel):
+    notebook: Notebook
+
+
+class NotebookCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    name: str = Field(..., min_length=1)
+    description: Optional[str] = None
+    default_vault_id: Optional[str] = None
+    default_note_dir: Optional[str] = None
+
+
+class NotebookUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    name: Optional[str] = Field(default=None, min_length=1)
+    description: Optional[str] = None
+    default_vault_id: Optional[str] = None
+    default_note_dir: Optional[str] = None
+
+
+class NotebookSourceSummary(BaseModel):
+    source_id: str
+    provider_kind: str
+    canonical_key: str
+    normalized_url: Optional[str] = None
+    title: Optional[str] = None
+    language: Optional[str] = None
+
+
+class NotebookRepresentationSummary(BaseModel):
+    kind: str
+    status: str
+
+
+class NotebookSourceItem(BaseModel):
+    notebook_source_id: str
+    source: NotebookSourceSummary
+    representation: Optional[NotebookRepresentationSummary] = None
+    context_policy: str
+    added_at: str
+
+
+class NotebookSourceListResponse(BaseModel):
+    items: list[NotebookSourceItem]
+
+
+class NotebookSourceMembership(BaseModel):
+    notebook_source_id: str
+    notebook_id: str
+    source_id: str
+    display_order: int
+    context_policy: str
+    added_at: str
+    removed_at: Optional[str] = None
+
+
+class NotebookSourceResponse(BaseModel):
+    notebook_source: NotebookSourceMembership
+
+
+class NotebookSourceCandidate(BaseModel):
+    # Extra fields are ignored: a manual source may arrive with UI-only
+    # metadata and that must not turn registration into a 422.
+    model_config = {"extra": "ignore"}
+    provider_kind: str
+    # ``manual`` sources may omit the key (or send an empty string); the
+    # service derives it from the normalized URL or another input string.
+    canonical_key: Optional[str] = None
+    normalized_url: Optional[str] = None
+    title: Optional[str] = None
+    language: Optional[str] = None
+    excerpt: Optional[str] = None
+    position_label: Optional[str] = None
+
+
+class NotebookSourceRegisterRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    candidate: NotebookSourceCandidate
+    context_policy: Literal["manual", "retrievable"] = "manual"
+
+
+class NotebookSourceRegisterResponse(BaseModel):
+    source: NotebookSourceSummary
+    representation: Optional[NotebookRepresentationSummary] = None
+    notebook_source: NotebookSourceMembership
+
+
+class NotebookSourcePolicyRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    context_policy: Literal["manual", "retrievable"]
+
+
+class NotebookSourceCandidateListResponse(BaseModel):
+    items: list[NotebookSourceCandidate]
+    provider: str
+
+
+class NotebookNoteItem(BaseModel):
+    notebook_note_id: str
+    vault_id: str
+    relative_path: str
+    display_name: Optional[str] = None
+    context_policy: str
+    added_at: str
+
+
+class NotebookNoteListResponse(BaseModel):
+    items: list[NotebookNoteItem]
+
+
+class NotebookNoteResponse(BaseModel):
+    note: NotebookNoteItem
+
+
+class NotebookNoteCreateRequest(BaseModel):
+    # Unknown fields are ignored on purpose: the UI may send extra note
+    # metadata and the link itself must not fail on it.
+    model_config = {"extra": "ignore"}
+    vault_id: str = Field(..., min_length=1)
+    relative_path: str = Field(..., min_length=1)
+    display_name: Optional[str] = None
+    # Only ``manual`` is accepted in Phase 2; anything else is a 400.
+    context_policy: Optional[str] = None
+
+
+class NotebookChatItem(BaseModel):
+    session_id: str
+    agent_id: str
+    title: str
+    updated_at: str
+
+
+class NotebookChatListResponse(BaseModel):
+    items: list[NotebookChatItem]
+
+
+class NotebookChatResponse(BaseModel):
+    session: NotebookChatItem
+
+
+class NotebookChatCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    agent_id: str = Field(..., min_length=1)
+    title: Optional[str] = None
+
+
+class NotebookDetailResponse(BaseModel):
+    notebook: Notebook
+    sources: list[NotebookSourceItem]
+    notes: list[NotebookNoteItem]
+    chats: list[NotebookChatItem]
+
+
+class VaultFileCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    vault_id: str = Field(..., min_length=1)
+    relative_path: str = Field(..., min_length=1)
+    content: str
+
+
+class VaultFileWriteResponse(BaseModel):
+    vault_id: str
+    relative_path: str
+    bytes_written: int
+    revision: str
