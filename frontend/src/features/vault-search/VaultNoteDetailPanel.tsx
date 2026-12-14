@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getVaultFile } from "../../api/client";
 import MarkdownPreview from "../../components/MarkdownPreview";
 import { buildObsidianUrl, parseNoteContent } from "../../utils/vault";
+import NotebookLinkDialog from "../notebooks/NotebookLinkDialog";
 import { formatMtime, formatScore } from "./utils";
 
 export interface VaultNoteDetailPanelProps {
@@ -27,13 +28,17 @@ export default function VaultNoteDetailPanel({
 }: VaultNoteDetailPanelProps) {
   const [content, setContent] = useState<string>("");
   const [vaultName, setVaultName] = useState<string | null>(null);
+  const [resolvedVaultId, setResolvedVaultId] = useState<string | null>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setLinkOpen(false);
     if (!relativePath) {
       setContent("");
       setVaultName(null);
+      setResolvedVaultId(null);
       setError("相対パスが不足しているため、ノートの全文を取得できません");
       setLoading(false);
       return;
@@ -44,11 +49,13 @@ export default function VaultNoteDetailPanel({
     setError(null);
     setContent("");
     setVaultName(null);
+    setResolvedVaultId(null);
 
     getVaultFile(relativePath, vaultId ?? null, controller.signal)
       .then((res) => {
         setContent(res.content);
         setVaultName(res.vault_name ?? null);
+        setResolvedVaultId(res.vault_id ?? null);
         setError(null);
       })
       .catch((err) => {
@@ -78,6 +85,7 @@ export default function VaultNoteDetailPanel({
   };
 
   const { frontmatter, body } = parseNoteContent(content);
+  const effectiveVaultId = vaultId ?? resolvedVaultId;
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">
@@ -124,6 +132,15 @@ export default function VaultNoteDetailPanel({
         >
           Obsidian で開く
         </button>
+        <button
+          type="button"
+          onClick={() => setLinkOpen(true)}
+          disabled={!relativePath || !effectiveVaultId}
+          data-testid="notebook-link-open"
+          className="ml-2 cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          Notebookへ関連付け
+        </button>
       </div>
       <div className="flex-1 flex flex-col min-h-0 mt-4">
         <h3 className="mb-2 text-xs font-medium text-slate-500">本文</h3>
@@ -148,6 +165,14 @@ export default function VaultNoteDetailPanel({
           </div>
         )}
       </div>
+      {linkOpen && (
+        <NotebookLinkDialog
+          vaultId={effectiveVaultId}
+          relativePath={relativePath}
+          onClose={() => setLinkOpen(false)}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }

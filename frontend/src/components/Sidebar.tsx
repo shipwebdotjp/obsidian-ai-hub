@@ -181,6 +181,9 @@ export default function Sidebar({
         <NavLink to={ROUTES.VAULT_SEARCH} className={linkClass} onClick={onClose}>
           Vault 検索
         </NavLink>
+        <NavLink to={ROUTES.NOTEBOOKS} className={linkClass} onClick={onClose}>
+          Notebook
+        </NavLink>
         <NavLink to={ROUTES.SUMMARY_DASHBOARD} className={linkClass} onClick={onClose}>
           サマリダッシュボード
         </NavLink>

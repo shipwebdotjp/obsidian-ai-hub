@@ -10,6 +10,8 @@ export const ROUTES = {
   AGENT_NEW: `${AGENT_NEW_BASE}/:agentId`,
   CODING: "/coding",
   VAULT_SEARCH: "/vault-search",
+  NOTEBOOKS: "/notebooks",
+  NOTEBOOK_DETAIL: "/notebooks/:notebookId",
   SUMMARY_DASHBOARD: "/summary-dashboard",
   HEALTHCARE: "/healthcare",
   RECURRING_EVENTS: "/recurring-events",
@@ -98,4 +100,8 @@ export function workflowRunPath(runId: string): string {
 
 export function coachGoalDetailPath(goalId: string): string {
   return `/coach/goals/${encodeURIComponent(goalId)}`;
+}
+
+export function notebookDetailPath(notebookId: string): string {
+  return `/notebooks/${encodeURIComponent(notebookId)}`;
 }
