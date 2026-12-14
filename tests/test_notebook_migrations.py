@@ -117,16 +117,18 @@ def test_migration_delegates_and_preserves_agent_sessions(
         conn.close()
 
     assert calls == [True]
-    assert version == 99
+    assert version == 100
     assert {
         "notebooks",
         "sources",
         "source_representations",
         "notebook_sources",
         "notebook_notes",
+        "source_passages",
+        "notebook_passage_fts",
+        "notebook_pinned_passages",
+        "notebook_fetch_jobs",
     } <= tables
-    # Phase 5 owns passages and their FTS5 index.
-    assert "source_passages" not in tables
     assert (rows["ses_existing"]["source"], rows["ses_existing"]["title"]) == (
         "chat",
         "existing",
@@ -153,7 +155,7 @@ def test_migration_v99_is_idempotent_on_reopen(test_memory_db_path):
         finally:
             conn.close()
 
-        assert version == 99
+        assert version == 100
         assert notebook_tables == 5
 
 
@@ -183,3 +185,175 @@ def test_migration_v99_failure_rolls_back_the_whole_step(monkeypatch):
     finally:
         conn.close()
 
+
+
+def test_migration_v100_adds_phase5_schema_and_fts(test_memory_db_path):
+    conn = database.get_db_connection()
+    try:
+        version = conn.execute("PRAGMA user_version;").fetchone()[0]
+        brief_columns = {
+            row["name"]: dict(row)
+            for row in conn.execute("PRAGMA table_info(notebooks);").fetchall()
+        }
+        passage_columns = {
+            row["name"]: dict(row)
+            for row in conn.execute("PRAGMA table_info(source_passages);").fetchall()
+        }
+        pinned_columns = {
+            row["name"]: dict(row)
+            for row in conn.execute(
+                "PRAGMA table_info(notebook_pinned_passages);"
+            ).fetchall()
+        }
+        job_columns = {
+            row["name"]: dict(row)
+            for row in conn.execute(
+                "PRAGMA table_info(notebook_fetch_jobs);"
+            ).fetchall()
+        }
+        guard_indexes = {
+            row["name"]: dict(row)
+            for row in conn.execute(
+                "PRAGMA index_list(source_representations);"
+            ).fetchall()
+        }
+
+        assert version == 100
+        assert brief_columns["brief"]["notnull"] == 1
+        assert brief_columns["brief"]["dflt_value"] == "''"
+        assert {
+            "passage_id",
+            "representation_id",
+            "source_id",
+            "ordinal",
+            "position_label",
+            "text",
+            "content_hash",
+            "created_at",
+        } <= set(passage_columns)
+        assert {
+            "notebook_id",
+            "passage_id",
+            "added_at",
+        } <= set(pinned_columns)
+        assert {
+            "job_id",
+            "source_id",
+            "status",
+            "error",
+            "created_at",
+            "updated_at",
+        } <= set(job_columns)
+        assert "ux_source_representations_active_fetch" in guard_indexes
+
+        # The brief column defaults to an empty string for existing/writable rows.
+        conn.execute(
+            "INSERT INTO notebooks (notebook_id, name, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            ("nb_1", "test", "now", "now"),
+        )
+        brief = conn.execute(
+            "SELECT brief FROM notebooks WHERE notebook_id = ?", ("nb_1",)
+        ).fetchone()[0]
+        assert brief == ""
+
+        conn.execute(
+            "INSERT INTO sources (source_id, provider_kind, canonical_key, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("src_1", "vectorsearch", "2026001", "now", "now"),
+        )
+        conn.execute(
+            "INSERT INTO source_representations (representation_id, source_id, "
+            "representation_kind, fetch_status, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("rep_1", "src_1", "full_text", "ready", "now", "now"),
+        )
+        conn.execute(
+            "INSERT INTO source_passages (passage_id, representation_id, "
+            "source_id, ordinal, position_label, text, content_hash, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("psg_1", "rep_1", "src_1", 0, "15", "本文", "hash", "now"),
+        )
+        conn.execute(
+            "INSERT INTO notebook_passage_fts (passage_id, text) VALUES (?, ?)",
+            ("psg_1", "本文"),
+        )
+        conn.execute(
+            "INSERT INTO notebook_pinned_passages (notebook_id, passage_id, added_at) "
+            "VALUES (?, ?, ?)",
+            ("nb_1", "psg_1", "now"),
+        )
+        conn.commit()
+
+        hits = conn.execute(
+            "SELECT passage_id FROM notebook_passage_fts WHERE text MATCH ?",
+            ("本文",),
+        ).fetchall()
+        assert [row[0] for row in hits] == ["psg_1"]
+
+        conn.execute("DELETE FROM source_passages WHERE passage_id = ?", ("psg_1",))
+        conn.commit()
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM notebook_pinned_passages"
+            ).fetchone()[0]
+            == 0
+        )
+    finally:
+        conn.close()
+
+
+def test_migration_v100_tolerates_preexisting_brief_column():
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE notebooks (
+                notebook_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                default_vault_id TEXT,
+                default_note_dir TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                brief TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE sources (
+                source_id TEXT PRIMARY KEY,
+                provider_kind TEXT NOT NULL,
+                canonical_key TEXT NOT NULL,
+                normalized_url TEXT,
+                title TEXT,
+                language TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (provider_kind, canonical_key)
+            );
+            CREATE TABLE source_representations (
+                representation_id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                representation_kind TEXT NOT NULL,
+                fetch_status TEXT NOT NULL DEFAULT 'pending',
+                content_hash TEXT,
+                content_rel_path TEXT,
+                provider_metadata TEXT NOT NULL DEFAULT '{}',
+                fetched_at TEXT,
+                error_code TEXT,
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 99;
+            """
+        )
+        notebook_migrations.run_migration_v100(conn)
+        notebook_migrations.run_migration_v100(conn)
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 100
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(notebooks);").fetchall()
+        }
+        assert "brief" in columns
+    finally:
+        conn.close()

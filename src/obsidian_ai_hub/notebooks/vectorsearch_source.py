@@ -56,6 +56,10 @@ _LOCATOR_KEYS = ("paragraph", "rel_paragraph", "parNum", "book", "filename")
 #: Loader signature: ``(query, limit) -> vectorsearch JSON payload``.
 SearchPayloadLoader = Callable[[str, int], dict]
 
+#: Full-text loader signature: ``(source) -> bytes`` (``str`` is accepted and
+#: encoded as UTF-8). No network invocation lives in this module.
+FetchTextLoader = Callable[[SourceCandidate], bytes | str]
+
 _CANONICAL_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
@@ -100,6 +104,7 @@ class VectorSearchProvider:
         *,
         base_url: str,
         search_loader: SearchPayloadLoader | None = None,
+        fetch_loader: FetchTextLoader | None = None,
         language: str = VECTORSEARCH_DEFAULT_LANGUAGE,
     ) -> None:
         if not isinstance(base_url, str) or not base_url.strip():
@@ -110,6 +115,7 @@ class VectorSearchProvider:
         self.base_url = normalized_base
         self.language = language
         self._search_loader = search_loader
+        self._fetch_loader = fetch_loader
 
     def canonical_url(self, canonical_key: str) -> str:
         """Return the stable URL for a canonical document id."""
@@ -247,11 +253,53 @@ class VectorSearchProvider:
             raw_metadata={"docid": key},
         )
 
-    def fetch_full_text(self, source: SourceCandidate) -> str:
-        """Full-text fetch belongs to Phase 5 and is not available here."""
-        raise NotImplementedError(
-            "vectorsearch full-text fetch is not implemented in Phase 1"
-        )
+    def fetch_full_text(self, source: SourceCandidate) -> bytes:
+        """Return full-text bytes for *source* through the injected loader.
+
+        The source identity is validated before the loader runs: the provider
+        kind must match, the canonical key must be normalized, the normalized
+        URL must be the provider's canonical URL for that key, and any
+        ``docid`` metadata must agree with the key. Without a ``fetch_loader``
+        the method refuses with ``NotImplementedError`` (no network calls are
+        made here).
+        """
+        if not isinstance(source, SourceCandidate):
+            raise ValueError("source must be a SourceCandidate")
+        if source.provider_kind != self.provider_kind:
+            raise ValueError(
+                f"expected a {self.provider_kind} source, "
+                f"got {source.provider_kind!r}"
+            )
+        try:
+            key = normalize_canonical_key(source.canonical_key)
+        except ValueError as exc:
+            raise ValueError("source canonical_key is not valid") from exc
+        if key != source.canonical_key:
+            raise ValueError("source canonical_key is not normalized")
+        expected_url = self.canonical_url(key)
+        if source.normalized_url != expected_url:
+            raise ValueError("source normalized_url does not match canonical_key")
+        docid = source.raw_metadata.get("docid") if source.raw_metadata else None
+        if docid is not None:
+            try:
+                docid_key = normalize_canonical_key(docid)
+            except ValueError as exc:
+                raise ValueError("source metadata docid is invalid") from exc
+            if docid_key != key:
+                raise ValueError("source metadata docid does not match canonical_key")
+        if self._fetch_loader is None:
+            raise NotImplementedError(
+                "vectorsearch full-text fetch requires an injected fetch_loader"
+            )
+
+        result = self._fetch_loader(source)
+        if isinstance(result, bytearray):
+            return bytes(result)
+        if isinstance(result, str):
+            return result.encode("utf-8")
+        if isinstance(result, bytes):
+            return result
+        raise ValueError("fetch_loader must return bytes or str")
 
 
 def parse_search_payload(
