@@ -73,7 +73,7 @@ def build_context_block(refs: Optional[Sequence[dict[str, Any]]]) -> str:
     normalized = normalize_context_refs(refs)
     if not normalized:
         return ""
-    from obsidian_ai_hub.web.services.vault import get_vault_file
+    from obsidian_ai_hub.utils.vault_files import read_vault_file
 
     lines = [CONTEXT_BLOCK_HEADER, CONTEXT_BLOCK_NOTE, ""]
     for ref in normalized:
@@ -82,10 +82,10 @@ def build_context_block(refs: Optional[Sequence[dict[str, Any]]]) -> str:
         label = f"[{vault_id}] {path}"
         try:
             # User-attached references are human-authorized; the runtime only
-            # re-reads what the user explicitly picked.
-            body = str(
-                get_vault_file(path, vault_id=vault_id, actor="human").get("content")
-                or ""
+            # re-reads what the user explicitly picked. Raw bytes are decoded
+            # as UTF-8 without normalizing newlines or a BOM.
+            body = read_vault_file(path, vault_id=vault_id, actor="human").raw.decode(
+                "utf-8"
             )
         except FileNotFoundError:
             lines.append(f"### {label}")
