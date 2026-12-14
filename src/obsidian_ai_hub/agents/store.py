@@ -335,7 +335,7 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-AGENT_SESSION_SOURCES = frozenset({"chat", "task", "workflow"})
+AGENT_SESSION_SOURCES = frozenset({"chat", "notebook", "task", "workflow"})
 EMPTY_CHAT_SESSION_TITLE = "新しい会話"
 
 #: TTL for ephemeral (temporary) chat sessions. They are purged regardless
@@ -633,7 +633,7 @@ def list_agents_by_recent_usage(
 
     "Used" means a user message was saved in a persistent Web-chat session
     (``source = 'chat'`` and not ephemeral).  CLI conversations share the same
-    source and therefore count.  Task / Workflow sessions, temporary
+    source and therefore count.  Task / Workflow / Notebook sessions, temporary
     conversations, and empty sessions do not count, and updating an agent's
     settings does not move it.
 
@@ -1021,9 +1021,10 @@ def list_sessions(
 ) -> list[dict[str, Any]]:
     """List persistent Web-chat sessions for an agent.
 
-    Task / Workflow sessions stay stored for audit, search, and daily
-    summaries, but they are machine-started conversations and are not part of
-    the conversation history list. Ephemeral sessions are excluded as well.
+    Task / Workflow / Notebook sessions stay stored for audit, search, and
+    daily summaries, but they are not part of the conversation history list:
+    Task / Workflow sessions are machine-started, and Notebook sessions belong
+    to their Notebook screen. Ephemeral sessions are excluded as well.
 
     Rows that predate the ``source`` column keep NULL (the v65 migration was
     forward-only for memory extraction). They are human Web chats and remain

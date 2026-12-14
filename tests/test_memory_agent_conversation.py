@@ -96,12 +96,14 @@ def test_extract_agent_conversation_memories_requires_user_evidence():
     workflow_sid = _make_source_session(
         agent["agent_id"], "workflow", "Workflow arun_x"
     )
+    notebook_sid = _make_source_session(agent["agent_id"], "notebook", "Notebook 会話")
     legacy_sid = _make_null_source_session(agent["agent_id"], "古い会話")
 
     user_mid = _insert_message(chat_sid, "user", "AIの返答は簡潔な日本語にしてほしい")
     assistant_mid = _insert_message(chat_sid, "assistant", "承知しました。以後簡潔にします。")
     task_user_mid = _insert_message(task_sid, "user", "タスク指示の本文")
     workflow_user_mid = _insert_message(workflow_sid, "user", "ワークフロー入力の本文")
+    notebook_user_mid = _insert_message(notebook_sid, "user", "Notebook の発話本文")
     legacy_user_mid = _insert_message(legacy_sid, "user", "導入前セッションの本文")
 
     response = json.dumps(
@@ -129,6 +131,12 @@ def test_extract_agent_conversation_memories_requires_user_evidence():
                 "ワークフロー由来の候補",
                 f"agent://sessions/{workflow_sid}/messages/{workflow_user_mid}",
                 "ワークフロー入力の本文",
+            ),
+            _candidate(
+                "notebook-evidence",
+                "Notebook 由来の候補",
+                f"agent://sessions/{notebook_sid}/messages/{notebook_user_mid}",
+                "Notebook の発話本文",
             ),
             _candidate(
                 "legacy-evidence",
@@ -169,6 +177,7 @@ def test_extract_agent_conversation_memories_requires_user_evidence():
     assert "承知しました。以後簡潔にします。" in prompt
     assert "タスク指示の本文" not in prompt
     assert "ワークフロー入力の本文" not in prompt
+    assert "Notebook の発話本文" not in prompt
     assert "導入前セッションの本文" not in prompt
 
     saved = memory.load_all_memories()
@@ -265,12 +274,14 @@ def test_load_weekly_agent_messages_groups_context_and_exclusions():
     agent = _make_agent("Context Agent")
     chat_sid = _make_chat_session(agent["agent_id"], title="会話タイトル")
     task_sid = _make_source_session(agent["agent_id"], "task", "Task step")
+    notebook_sid = _make_source_session(agent["agent_id"], "notebook", "Notebook 会話")
     legacy_sid = _make_null_source_session(agent["agent_id"], "古い会話")
 
     user_mid = _insert_message(chat_sid, "user", "ユーザー発話")
     assistant_mid = _insert_message(chat_sid, "assistant", "アシスタント返答")
     _insert_message(chat_sid, "user", "")
     _insert_message(task_sid, "user", "タスク指示")
+    notebook_mid = _insert_message(notebook_sid, "user", "Notebook の発話")
     _insert_message(legacy_sid, "user", "導入前の発話")
 
     week_start, week_end = memory._week_bounds(WEEK_DATE)
@@ -284,6 +295,7 @@ def test_load_weekly_agent_messages_groups_context_and_exclusions():
         ("assistant", assistant_mid),
     ]
     assert included_ids == [user_mid, assistant_mid]
+    assert notebook_mid not in included_ids
 
 
 def test_load_weekly_agent_messages_ignores_out_of_window_and_disabled(monkeypatch):
