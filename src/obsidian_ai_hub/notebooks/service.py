@@ -16,18 +16,21 @@ from importlib import import_module
 
 from . import content_store
 from .providers import SourceCandidate
-from .providers.jw import JW_PROVIDER_KIND, normalize_canonical_key
+from .vectorsearch_source import (
+    VECTORSEARCH_PROVIDER_KIND,
+    normalize_canonical_key,
+)
 
 _CONTEXT_POLICIES = frozenset({"manual", "retrievable"})
 
 
-def register_jw_search_result(
+def register_vectorsearch_result(
     notebook_id: str,
     candidate: SourceCandidate,
     *,
     context_policy: str = "manual",
 ) -> dict:
-    """Register one JW search result as an excerpt source in a Notebook.
+    """Register one vectorsearch result as an excerpt source in a Notebook.
 
     Validates the candidate first, stores the excerpt bytes, then performs
     ``store.add_source`` (idempotent on provider kind and canonical key),
@@ -51,9 +54,9 @@ def register_jw_search_result(
         )
     if not isinstance(candidate, SourceCandidate):
         raise ValueError("candidate must be a SourceCandidate")
-    if candidate.provider_kind != JW_PROVIDER_KIND:
+    if candidate.provider_kind != VECTORSEARCH_PROVIDER_KIND:
         raise ValueError(
-            f"expected a {JW_PROVIDER_KIND} candidate, "
+            f"expected a {VECTORSEARCH_PROVIDER_KIND} candidate, "
             f"got {candidate.provider_kind!r}"
         )
     if not candidate.canonical_key:

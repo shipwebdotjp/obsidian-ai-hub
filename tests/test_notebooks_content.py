@@ -1,4 +1,4 @@
-"""Content store and JW source registration service (plan Phase 1 items 3-4).
+"""Content store and vectorsearch source registration service (plan Phase 1 items 3-4).
 
 The content store tests pin the application-owned root, content-addressed
 paths, idempotent writes, and the inherited containment rules. The service
@@ -18,7 +18,7 @@ import pytest
 
 from obsidian_ai_hub.notebooks import content_store, service
 from obsidian_ai_hub.notebooks.providers import SourceCandidate
-from obsidian_ai_hub.notebooks.providers.jw import JwSourceProvider
+from obsidian_ai_hub.notebooks.vectorsearch_source import VectorSearchProvider
 from obsidian_ai_hub.utils import config as app_config
 
 
@@ -58,7 +58,7 @@ def fake_store(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
 
 def _candidate(**overrides) -> SourceCandidate:
     values = {
-        "provider_kind": "jw",
+        "provider_kind": "vectorsearch",
         "canonical_key": "2026001",
         "normalized_url": "https://wol.jw.org/ja/wol/d/r7/lp-j/2026001",
         "title": "祈りを学ぶ",
@@ -161,8 +161,8 @@ def test_put_bytes_rejects_symlink_escape(tmp_path):
     assert list(outside.rglob("*")) == []
 
 
-def test_register_jw_search_result_orchestrates_store_and_content(fake_store, tmp_path):
-    result = service.register_jw_search_result("nb_1", _candidate())
+def test_register_vectorsearch_result_orchestrates_store_and_content(fake_store, tmp_path):
+    result = service.register_vectorsearch_result("nb_1", _candidate())
 
     assert result["source"]["source_id"] == "src_1"
     assert result["representation"]["representation_id"] == "rep_1"
@@ -175,7 +175,7 @@ def test_register_jw_search_result_orchestrates_store_and_content(fake_store, tm
     ]
 
     _, provider_kind, canonical_key, source_kwargs = fake_store.calls[0]
-    assert provider_kind == "jw"
+    assert provider_kind == "vectorsearch"
     assert canonical_key == "2026001"
     assert source_kwargs["normalized_url"] == (
         "https://wol.jw.org/ja/wol/d/r7/lp-j/2026001"
@@ -204,8 +204,8 @@ def test_register_jw_search_result_orchestrates_store_and_content(fake_store, tm
 
 
 def test_registering_the_same_source_in_two_notebooks_keeps_one_source(fake_store):
-    service.register_jw_search_result("nb_1", _candidate())
-    service.register_jw_search_result("nb_2", _candidate())
+    service.register_vectorsearch_result("nb_1", _candidate())
+    service.register_vectorsearch_result("nb_2", _candidate())
 
     source_calls = [c for c in fake_store.calls if c[0] == "add_source"]
     link_calls = [c for c in fake_store.calls if c[0] == "add_notebook_source"]
@@ -215,7 +215,7 @@ def test_registering_the_same_source_in_two_notebooks_keeps_one_source(fake_stor
 
 
 def test_context_policy_accepts_retrievable(fake_store):
-    service.register_jw_search_result(
+    service.register_vectorsearch_result(
         "nb_1", _candidate(), context_policy="retrievable"
     )
 
@@ -224,7 +224,7 @@ def test_context_policy_accepts_retrievable(fake_store):
 
 def test_register_rejects_pinned_policy_before_writing(fake_store):
     with pytest.raises(ValueError, match="context_policy"):
-        service.register_jw_search_result(
+        service.register_vectorsearch_result(
             "nb_1", _candidate(), context_policy="pinned"
         )
 
@@ -233,7 +233,7 @@ def test_register_rejects_pinned_policy_before_writing(fake_store):
 
 def test_register_rejects_candidate_without_canonical_key(fake_store):
     with pytest.raises(ValueError, match="canonical_key"):
-        service.register_jw_search_result(
+        service.register_vectorsearch_result(
             "nb_1", _candidate(canonical_key="")
         )
 
@@ -242,7 +242,7 @@ def test_register_rejects_candidate_without_canonical_key(fake_store):
 
 def test_register_rejects_unsafe_canonical_key(fake_store):
     with pytest.raises(ValueError, match="normalized"):
-        service.register_jw_search_result(
+        service.register_vectorsearch_result(
             "nb_1", _candidate(canonical_key="../admin")
         )
 
@@ -251,15 +251,15 @@ def test_register_rejects_unsafe_canonical_key(fake_store):
 
 def test_register_rejects_candidate_without_excerpt(fake_store):
     with pytest.raises(ValueError, match="excerpt"):
-        service.register_jw_search_result("nb_1", _candidate(excerpt="   "))
+        service.register_vectorsearch_result("nb_1", _candidate(excerpt="   "))
 
     assert fake_store.calls == []
     assert not Path(app_config.CONTENT_STORE_ROOT).exists()
 
 
 def test_register_rejects_foreign_provider(fake_store):
-    with pytest.raises(ValueError, match="jw"):
-        service.register_jw_search_result(
+    with pytest.raises(ValueError, match="vectorsearch"):
+        service.register_vectorsearch_result(
             "nb_1", _candidate(provider_kind="other")
         )
 
@@ -268,19 +268,20 @@ def test_register_rejects_foreign_provider(fake_store):
 
 def test_register_rejects_blank_notebook_id(fake_store):
     with pytest.raises(ValueError, match="notebook_id"):
-        service.register_jw_search_result("  ", _candidate())
+        service.register_vectorsearch_result("  ", _candidate())
 
     assert fake_store.calls == []
 
 
 def test_register_trims_the_notebook_id(fake_store):
-    service.register_jw_search_result(" nb_1 ", _candidate())
+    service.register_vectorsearch_result(" nb_1 ", _candidate())
 
     assert fake_store.calls[-1][1] == "nb_1"
 
 
 def test_register_accepts_a_parsed_provider_candidate(fake_store, tmp_path):
-    provider = JwSourceProvider(
+    provider = VectorSearchProvider(
+        base_url="https://wol.jw.org/ja/wol/d/r7/lp-j",
         search_loader=lambda query, limit: {
             "collection": "wol-ja",
             "results": [
@@ -299,7 +300,7 @@ def test_register_accepts_a_parsed_provider_candidate(fake_store, tmp_path):
     )
     candidate = provider.search("祈り", limit=1)[0]
 
-    service.register_jw_search_result("nb_1", candidate)
+    service.register_vectorsearch_result("nb_1", candidate)
 
     source_kwargs = fake_store.calls[0][3]
     assert source_kwargs["title"] == "祈りを学ぶ"

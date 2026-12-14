@@ -19,9 +19,13 @@ from typing import Protocol, runtime_checkable
 class SourceCandidate:
     """Normalized search result, before it becomes a Source row.
 
-    ``canonical_key`` is the provider's stable identity (for JW, the external
-    ``docid``). ``normalized_url`` must be derived from that key, never copied
-    from client display text.
+    ``canonical_key`` is the provider's stable identity. ``normalized_url``
+    must be derived from that key, never copied from client display text.
+
+    ``locator`` keeps provider-specific position fields for excerpt
+    references. It, ``raw_metadata``, and the provider-file flag are excluded
+    from equality and hashing so a candidate remains a hashable value object;
+    equality covers identity and the normalized content fields.
     """
 
     provider_kind: str
@@ -31,7 +35,19 @@ class SourceCandidate:
     language: str | None = None
     excerpt: str = ""
     position_label: str = ""
+    locator: dict[str, str] = field(default_factory=dict, compare=False)
     raw_metadata: dict[str, object] = field(default_factory=dict, compare=False)
+    has_source_file: bool = field(default=False, compare=False)
+
+    @property
+    def canonical_url(self) -> str:
+        """Backward-compatible name for :attr:`normalized_url`."""
+        return self.normalized_url
+
+    @property
+    def provider_metadata(self) -> dict[str, object]:
+        """Backward-compatible name for :attr:`raw_metadata`."""
+        return self.raw_metadata
 
 
 @runtime_checkable
