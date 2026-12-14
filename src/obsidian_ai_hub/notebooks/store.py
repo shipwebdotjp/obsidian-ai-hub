@@ -425,6 +425,26 @@ def archive_notebook(
     return archived
 
 
+def unarchive_notebook(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> dict:
+    """Return an archived Notebook to active (the reverse of archive)."""
+    with _connection(conn) as (active, _owned):
+        existing = _get_notebook(active, notebook_id)
+        if existing is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        if existing["status"] != NOTEBOOK_STATUS_ACTIVE:
+            active.execute(
+                "UPDATE notebooks SET status = ?, updated_at = ? "
+                "WHERE notebook_id = ?",
+                (NOTEBOOK_STATUS_ACTIVE, _now_iso(), notebook_id),
+            )
+        restored = _get_notebook(active, notebook_id)
+    if restored is None:
+        raise RuntimeError("unarchived notebook vanished")
+    return restored
+
+
 # ---------------------------------------------------------------------------
 # Sources and representations
 # ---------------------------------------------------------------------------
@@ -824,8 +844,123 @@ def remove_notebook_note(
 
 
 # ---------------------------------------------------------------------------
+# Notebook chats (Agent sessions bound to a Notebook)
+# ---------------------------------------------------------------------------
+
+_SESSION_COLUMNS = ("session_id", "agent_id", "title", "updated_at")
+
+
+def list_notebook_sessions(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> list[dict]:
+    """List Agent sessions bound to a Notebook, newest first.
+
+    Only sessions created from the Notebook (``source='notebook'``) match, so
+    regular chat, Task, and Workflow sessions never appear here even if they
+    carry a ``notebook_id``. The query lives in this module on purpose: the
+    Agent session listing behavior in :mod:`obsidian_ai_hub.agents.store` is
+    unchanged.
+    """
+    with _connection(conn) as (active, _owned):
+        if _get_notebook(active, notebook_id) is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        rows = active.execute(
+            "SELECT session_id, agent_id, title, updated_at FROM agent_sessions "
+            "WHERE notebook_id = ? AND source = 'notebook' "
+            "ORDER BY updated_at DESC, session_id DESC",
+            (notebook_id,),
+        ).fetchall()
+    return [_row_to_dict(row, _SESSION_COLUMNS) for row in rows]
+
+
+def bind_session_to_notebook(
+    session_id: str,
+    notebook_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Attach an existing Agent session to a Notebook and return its row.
+
+    The session must exist and must not already belong to another Notebook:
+    rebinding is refused rather than silently moving a conversation. The
+    session's ``source`` is the Agent store's concern and is not changed here.
+    """
+    session = _require_text(session_id, "session_id")
+    notebook = _require_text(notebook_id, "notebook_id")
+    with _connection(conn) as (active, _owned):
+        if _get_notebook(active, notebook) is None:
+            raise FileNotFoundError(f"notebook not found: {notebook}")
+        current = active.execute(
+            "SELECT notebook_id, source FROM agent_sessions WHERE session_id = ?",
+            (session,),
+        ).fetchone()
+        if current is None:
+            raise FileNotFoundError(f"agent session not found: {session}")
+        bound_to, source = current[0], current[1]
+        if source != "notebook":
+            raise ValueError(
+                f"agent session {session} is not a notebook session "
+                f"(source={source!r})"
+            )
+        if bound_to is not None and bound_to != notebook:
+            raise ValueError(
+                f"agent session {session} is already bound to notebook {bound_to}"
+            )
+        if bound_to is None:
+            active.execute(
+                "UPDATE agent_sessions SET notebook_id = ? WHERE session_id = ?",
+                (notebook, session),
+            )
+        row = active.execute(
+            "SELECT session_id, agent_id, title, updated_at FROM agent_sessions "
+            "WHERE session_id = ?",
+            (session,),
+        ).fetchone()
+    result = _row_to_dict(row, _SESSION_COLUMNS)
+    if result is None:
+        raise RuntimeError("bound agent session vanished")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Aggregated read for the detail screen
 # ---------------------------------------------------------------------------
+
+
+def list_notebook_member_counts(
+    *, conn: sqlite3.Connection | None = None
+) -> dict[str, dict[str, int]]:
+    """Return active source/note/chat counts keyed by ``notebook_id``.
+
+    One grouped query per membership kind keeps the Notebook list from issuing
+    a query per row. Chat counts follow :func:`list_notebook_sessions`: only
+    ``source='notebook'`` sessions bound to the Notebook count.
+    """
+    with _connection(conn) as (active, _owned):
+        counts: dict[str, dict[str, int]] = {
+            row[0]: {"source_count": 0, "note_count": 0, "chat_count": 0}
+            for row in active.execute("SELECT notebook_id FROM notebooks")
+        }
+        for table, field in (
+            ("notebook_sources", "source_count"),
+            ("notebook_notes", "note_count"),
+        ):
+            rows = active.execute(
+                f"SELECT notebook_id, COUNT(*) FROM {table} "
+                "WHERE removed_at IS NULL GROUP BY notebook_id"
+            ).fetchall()
+            for notebook_id, count in rows:
+                if notebook_id in counts:
+                    counts[notebook_id][field] = int(count)
+        rows = active.execute(
+            "SELECT notebook_id, COUNT(*) FROM agent_sessions "
+            "WHERE source = 'notebook' AND notebook_id IS NOT NULL "
+            "GROUP BY notebook_id"
+        ).fetchall()
+        for notebook_id, count in rows:
+            if notebook_id in counts:
+                counts[notebook_id]["chat_count"] = int(count)
+    return counts
 
 
 def get_notebook_detail(
