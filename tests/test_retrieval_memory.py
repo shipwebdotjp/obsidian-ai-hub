@@ -403,3 +403,97 @@ def test_vertical_approve_search_inject_delete_absent(keyword_embedder):
     assert _search_ids("cat-key") == []
     assert ctx.compile_agent_context(query="cat-key")["used_memory_ids"] == []
     assert catalog.get_entry("memory", "m1") is None
+
+
+# ---------------------------------------------------------------------------
+# Regression: the generic search refactor keeps memory results identical
+# ---------------------------------------------------------------------------
+
+
+def test_search_memory_index_threshold_and_priority_unchanged(keyword_embedder):
+    from obsidian_ai_hub.retrieval.service import search_memory_index
+
+    low = _make_memory("m_low", "猫の餌やり cat-key")
+    low["extraction_confidence"] = 0.2
+    high = _make_memory("m_high", "猫の餌やり cat-key")
+    high["extraction_confidence"] = 0.9
+    memory.save_all_memories([low, high])
+    assert memory.batch_review_memories(["m_low", "m_high"], "approve")[
+        "updated"
+    ] == ["m_low", "m_high"]
+
+    hits = search_memory_index("cat-key", threshold=0.9)
+    assert [m["memory_id"] for _, m in hits] == ["m_high", "m_low"]
+    assert all(score == pytest.approx(1.0) for score, _ in hits)
+
+    # Threshold still drops unrelated vectors; lowering it admits them.
+    assert search_memory_index("dog-key", threshold=0.9) == []
+    uncapped = search_memory_index("dog-key", threshold=0.0)
+    assert [m["memory_id"] for _, m in uncapped] == ["m_high", "m_low"]
+    assert all(score == pytest.approx(0.0) for score, _ in uncapped)
+
+    # The kind filter is still applied after vector search.
+    assert search_memory_index("cat-key", kind="fact", threshold=0.9) == []
+
+
+def test_search_memory_index_hides_model_mismatch_directly(
+    keyword_embedder, monkeypatch
+):
+    from obsidian_ai_hub.retrieval.service import search_memory_index
+
+    memory.save_all_memories([_make_memory("m1", "猫の餌やり cat-key")])
+    assert memory.review_memory("m1", "approve") is True
+    assert [m["memory_id"] for _, m in search_memory_index("cat-key")] == ["m1"]
+
+    from obsidian_ai_hub.retrieval import documents
+
+    monkeypatch.setattr(documents, "current_model_fingerprint", lambda: "changed-model")
+    assert search_memory_index("cat-key") == []
+
+
+def test_memory_rebuild_preserves_other_source_types(keyword_embedder):
+    from obsidian_ai_hub.database import get_db_connection
+    from obsidian_ai_hub.retrieval import indexing
+    from obsidian_ai_hub.retrieval.adapters import NOTEBOOK_PASSAGE_SOURCE_TYPE
+    from obsidian_ai_hub.retrieval.service import rebuild_memory_index, search_index
+
+    class PassageAdapter:
+        source_type = NOTEBOOK_PASSAGE_SOURCE_TYPE
+
+        def __init__(self):
+            self.records = {
+                "p1": {"passage_id": "p1", "text": "猫の餌 cat-key"},
+            }
+
+        def build_index_text(self, record):
+            return record["text"]
+
+        def is_indexable(self, record, now=None):
+            return True
+
+        def load_record(self, source_id):
+            return self.records.get(source_id)
+
+        def is_record_valid(self, record, now=None):
+            return True
+
+    passage_adapter = PassageAdapter()
+    action = indexing.prepare_index_write(
+        passage_adapter, "p1", passage_adapter.records["p1"]
+    )
+    conn = get_db_connection()
+    try:
+        with conn:
+            indexing.apply_index_catalog_write(
+                conn, passage_adapter.source_type, "p1", action
+            )
+    finally:
+        conn.close()
+
+    memory.save_all_memories([_make_memory("m1", "犬の散歩 dog-key")])
+    assert memory.review_memory("m1", "approve") is True
+
+    assert rebuild_memory_index()["indexed"] == 1
+
+    hits = search_index(passage_adapter, "cat-key", threshold=0.5)
+    assert [record["passage_id"] for _, record in hits] == ["p1"]

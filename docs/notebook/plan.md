@@ -317,15 +317,25 @@ Notebook を archive する操作は可逆で、Source／Vault ノート／会�
    呼び、古い DB フィクスチャからの migration と既存 Agent session の保持をテストする。
 4. `retrieval` の検索を SourceAdapter 汎用に一般化し、`source_type='notebook_passage'` の catalog/Chroma
    書き込み・検索・モデル指紋照合を fake embedder で検証する。FTS5 の追加は Notebook 側に閉じる。
+   共有する入口は `service.search_index(adapter, ...)` と `retrieval/indexing.py` の
+   `prepare_index_write` / `apply_index_catalog_write` とし、`search_memory_index` は既存の結果・
+   しきい値・モデル不一致時の除外を変えない薄い wrapper として残す。
 5. 全文取得の状態機械と job 契約を定義する。`source_representations` の状態、同時 fetch の一意制約、
    再取得・失敗時の ready version 維持、進捗 API の形を先に決める。実装は Phase 5 で行う。
+   Phase 0 の固定物は `notebooks/representations.py` に置く。状態は
+   `pending → fetching → ready`、失敗は `failed`、新 version の ready 確定後のみ旧版を `superseded`
+   とし、`source_id` ごとに `pending` / `fetching` を 1 行に限る部分一意 index
+   （`ux_source_representations_active_fetch`）で同時 fetch を防ぐ。進捗 payload の項目も同 module の
+   `build_progress` を正本にする。
 6. application-owned content store の設定キー、containment、テスト・opcheck の隔離を先に用意する。
    `tests/conftest.py` の書込み先一覧、`scripts/opcheck_serve.sh` の env、`docs/testing.md` を同じ変更で
    更新し、テストが一時領域に書くことを確認する。
 7. JW 外部 Source の契約を fixture で固定する。外部 vectorsearch の検索 JSON／ソースファイルのサンプルを
    用意し、canonical key（例: `docid`）、題名、URL、本文の有無、全文取得可否を確認する。実サービスを
    通常テストから呼ばない。canonical key が得られない結果は登録しない。外部を一つの Source Provider と
-   して扱い、アプリ側でパースして読み込む経路を型付きにする。
+   して扱い、アプリ側でパースして読み込む経路を型付きにする。Phase 0 の固定物は
+   `tests/fixtures/jw_vectorsearch/` の検索 JSON と HTML 抜粋、`notebooks/jw_source.py` の
+   `SourceCandidate` 正規化で、canonical key は `docid`、絶対ファイルパスは provider 内に留める。
 8. `VaultNoteDetailPanel` の共通 editor 化と Notebook Chat の UI 再利用方針を決める。既存 Agent Chat の
    message/composer/SSE を再実装せず、Notebook は scope と参照チップだけを追加する。
 

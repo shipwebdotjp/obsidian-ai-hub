@@ -86,14 +86,32 @@ def delete_vectors(ids: list[str]) -> None:
     collection.delete(ids=ids)
 
 
-def query_vectors(
-    query_embedding: list[float], n_results: int
-) -> dict:
-    """Query nearest vectors. Returns Chroma's result dict."""
+def delete_vectors_where(where: dict) -> None:
+    """Delete vectors matching a metadata filter, leaving other sources intact."""
     collection = get_collection()
+    collection.delete(where=where)
+
+
+def query_vectors(
+    query_embedding: list[float], n_results: int, *, where: dict | None = None
+) -> dict:
+    """Query nearest vectors. Returns Chroma's result dict.
+
+    ``where`` filters by metadata inside Chroma. The retrieval collection is
+    shared by every source type, so callers must filter to their own type;
+    otherwise another corpus can consume the whole top-K window.
+    """
+    collection = get_collection()
+    if where is None:
+        return collection.query(
+            query_embeddings=[query_embedding],
+            n_results=n_results,
+            include=["documents", "metadatas", "distances"],
+        )
     return collection.query(
         query_embeddings=[query_embedding],
         n_results=n_results,
+        where=where,
         include=["documents", "metadatas", "distances"],
     )
 

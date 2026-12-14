@@ -1,0 +1,42 @@
+{
+  "query": "祈りについて",
+  "collection": "wol-ja",
+  "results": [
+    {
+      "metadata": {
+        "source": "/srv/vectorsearch/data/wol/2026/2026001.html",
+        "filename": "2026001.html",
+        "last_modified": "2026-01-03T10:00:00",
+        "docid": "2026001",
+        "paragraph": "15",
+        "parNum": "15",
+        "title": "祈りを学ぶ",
+        "book": "ものみの塔 2026年第1号"
+      },
+      "content": "祈りは神との親しい関係を保つ助けになります。"
+    },
+    {
+      "metadata": {
+        "source": "/srv/vectorsearch/data/wol/2026/2026001.html",
+        "filename": "2026001.html",
+        "last_modified": "2026-01-03T10:00:00",
+        "docid": "2026001",
+        "paragraph": "16",
+        "parNum": "16",
+        "title": "祈りを学ぶ",
+        "book": "ものみの塔 2026年第1号"
+      },
+      "content": "定期的に祈ることは、平安な心を育てます。"
+    },
+    {
+      "metadata": {
+        "source": "/srv/vectorsearch/data/media/2026/video-001.json",
+        "filename": "video-001.json",
+        "vkey": "video-001",
+        "title": "識別子のない動画結果"
+      },
+      "content": "canonical key を持たない結果は登録しません。"
+    }
+  ],
+  "summary": null
+}

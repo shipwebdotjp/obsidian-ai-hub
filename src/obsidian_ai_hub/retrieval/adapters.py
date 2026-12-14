@@ -14,6 +14,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
+NOTEBOOK_PASSAGE_SOURCE_TYPE = "notebook_passage"
+
 
 class SourceAdapter(Protocol):
     """Contract for a retrievable source corpus."""
