@@ -153,10 +153,25 @@ class SlashInvocationRequest(BaseModel):
 
 
 class ContextRefRequest(BaseModel):
-    kind: str = Field(..., description="Reference kind ('vault_file')")
-    path: str = Field(..., min_length=1, description="Vault-relative file path")
+    kind: str = Field(
+        ..., description="Reference kind ('vault_file' or 'notebook_source')"
+    )
+    path: Optional[str] = Field(
+        default=None, min_length=1, description="Vault-relative file path (vault_file)"
+    )
     vault_id: Optional[str] = Field(
         default=None, description="Vault ID (default \"main\")"
+    )
+    notebook_source_id: Optional[str] = Field(
+        default=None, description="Notebook source membership id (notebook_source)"
+    )
+    representation_id: Optional[str] = Field(
+        default=None,
+        description="Source representation id (notebook_source; optional)",
+    )
+    passage_id: Optional[str] = Field(
+        default=None,
+        description="Source passage id (notebook_source; stored for Phase 5)",
     )
 
     model_config = {"extra": "forbid"}
@@ -173,53 +188,146 @@ def _decode_base64_payload(data: str) -> bytes:
 
 def _validate_context_refs(
     refs: List[ContextRefRequest],
+    *,
+    session_id: str,
 ) -> List[Dict[str, Any]]:
-    """Validate Vault context references for a new run.
+    """Validate context references for a new run under one shared schema.
 
-    Rejects unknown kinds, empty or duplicate paths, counts above
-    ``MAX_AGENT_CONTEXT_REFS``, and paths that fail the shared Vault
-    safety/existence check. Only normalized paths are returned; bodies are
-    read by the runtime on every turn.
+    Both kinds draw from the single ``MAX_AGENT_CONTEXT_REFS`` budget. Unknown
+    kinds are rejected here even though runtime normalization drops them, so a
+    client bug surfaces as 400 instead of silently missing context.
+
+    ``vault_file`` keeps the existing Vault safety/existence check.
+    ``notebook_source`` requires a Notebook-bound session and an active
+    membership in *that* session's Notebook; an explicit representation must
+    belong to the membership's source and be ready. ``passage_id`` is accepted
+    and stored (Phase 5 resolves passages) but does not change validation.
+
+    Only normalized refs are returned; bodies are read by the runtime on every
+    turn.
     """
+    from obsidian_ai_hub.agents import store as agent_store
+    from obsidian_ai_hub.agents.notebook_context import (
+        NOTEBOOK_SOURCE_REF_KIND,
+        normalize_notebook_source_refs,
+    )
     from obsidian_ai_hub.agents.vault_context import (
         MAX_AGENT_CONTEXT_REFS,
         VAULT_FILE_REF_KIND,
         normalize_context_refs,
     )
+    from obsidian_ai_hub.notebooks import store as notebook_store
     from obsidian_ai_hub.web import service as web_service
 
     if len(refs) > MAX_AGENT_CONTEXT_REFS:
         raise ValueError(
             f"At most {MAX_AGENT_CONTEXT_REFS} context files can be attached to one message."
         )
-    normalized = normalize_context_refs(
-        [{"kind": r.kind, "vault_id": r.vault_id, "path": r.path} for r in refs]
-    )
-    if len(refs) != len(normalized):
-        raise ValueError(
-            "Each context reference must have kind "
-            f"'{VAULT_FILE_REF_KIND}' and a non-empty, unique (vault_id, path)."
-        )
-    validated: List[Dict[str, Any]] = []
-    for ref in normalized:
-        vault_id = ref.get("vault_id") or "main"
-        try:
-            resolved = web_service.validate_vault_file_ref(
-                ref["path"], vault_id=vault_id
+    raw_refs = [ref.model_dump() for ref in refs]
+    supported_kinds = (VAULT_FILE_REF_KIND, NOTEBOOK_SOURCE_REF_KIND)
+    for raw in raw_refs:
+        if raw.get("kind") not in supported_kinds:
+            raise ValueError(
+                "Unsupported context reference kind "
+                f"{raw.get('kind')!r}; expected one of {list(supported_kinds)}."
             )
-        except KeyError:
-            raise ValueError(f"Unknown vault ID: {vault_id}") from None
+
+    active_memberships: Dict[str, Dict[str, Any]] = {}
+    if any(raw.get("kind") == NOTEBOOK_SOURCE_REF_KIND for raw in raw_refs):
+        session = agent_store.get_session(session_id)
+        if session is None:
+            raise FileNotFoundError(f"Session '{session_id}' not found.")
+        notebook_id = session.get("notebook_id")
+        if not notebook_id:
+            raise ValueError(
+                "notebook_source references are only available in Notebook sessions."
+            )
+        try:
+            active_memberships = {
+                item["notebook_source_id"]: item
+                for item in notebook_store.list_notebook_sources(notebook_id)
+            }
         except FileNotFoundError:
+            # A session bound to a vanished Notebook cannot resolve refs.
+            active_memberships = {}
+
+    validated: List[Dict[str, Any]] = []
+    seen: set[tuple[str, ...]] = set()
+    for raw in raw_refs:
+        if raw.get("kind") == VAULT_FILE_REF_KIND:
+            normalized = normalize_context_refs([raw], limit=1)
+            if len(normalized) != 1:
+                raise ValueError(
+                    f"Each {VAULT_FILE_REF_KIND} context reference must have a "
+                    "non-empty, unique (vault_id, path)."
+                )
+            ref = normalized[0]
+            vault_id = ref.get("vault_id") or "main"
+            key = (VAULT_FILE_REF_KIND, vault_id, ref["path"])
+            if key in seen:
+                raise ValueError("Duplicate context references are not allowed.")
+            seen.add(key)
+            try:
+                resolved = web_service.validate_vault_file_ref(
+                    ref["path"], vault_id=vault_id
+                )
+            except KeyError:
+                raise ValueError(f"Unknown vault ID: {vault_id}") from None
+            except FileNotFoundError:
+                raise ValueError(
+                    f"Context file not found in the Vault: [{vault_id}] {ref['path']}"
+                ) from None
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid context file path '[{vault_id}] {ref['path']}': {exc}"
+                ) from None
+            validated.append(
+                {"kind": VAULT_FILE_REF_KIND, "vault_id": vault_id, "path": resolved}
+            )
+            continue
+
+        normalized = normalize_notebook_source_refs([raw], limit=1)
+        if len(normalized) != 1:
             raise ValueError(
-                f"Context file not found in the Vault: [{vault_id}] {ref['path']}"
-            ) from None
-        except ValueError as exc:
-            raise ValueError(
-                f"Invalid context file path '[{vault_id}] {ref['path']}': {exc}"
-            ) from None
-        validated.append(
-            {"kind": VAULT_FILE_REF_KIND, "vault_id": vault_id, "path": resolved}
+                f"Each {NOTEBOOK_SOURCE_REF_KIND} context reference must have a "
+                "non-empty notebook_source_id and string optional ids."
+            )
+        ref = normalized[0]
+        key = (
+            NOTEBOOK_SOURCE_REF_KIND,
+            ref["notebook_source_id"],
+            ref.get("representation_id") or "",
+            ref.get("passage_id") or "",
         )
+        if key in seen:
+            raise ValueError("Duplicate context references are not allowed.")
+        seen.add(key)
+        membership = active_memberships.get(ref["notebook_source_id"])
+        if membership is None:
+            raise ValueError(
+                "Notebook source not found in this Notebook: "
+                f"{ref['notebook_source_id']}"
+            )
+        representation_id = ref.get("representation_id")
+        if representation_id:
+            representation = next(
+                (
+                    item
+                    for item in membership.get("representations") or []
+                    if item.get("representation_id") == representation_id
+                ),
+                None,
+            )
+            if representation is None:
+                raise ValueError(
+                    "Representation not found for this Notebook source: "
+                    f"{representation_id}"
+                )
+            if representation.get("fetch_status") != "ready":
+                raise ValueError(
+                    f"Representation is not ready: {representation_id}"
+                )
+        validated.append(ref)
     return validated
 
 
@@ -515,7 +623,11 @@ def start_agent_run(
     content = req.content.strip() if req.content else ""
     try:
         validated_images = _validate_images(req.images)
-        validated_refs = _validate_context_refs(req.context_refs)
+        validated_refs = _validate_context_refs(
+            req.context_refs, session_id=session_id
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     if not content and not validated_images and not validated_refs:
