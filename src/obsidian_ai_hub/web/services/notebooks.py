@@ -9,23 +9,32 @@ to the HTTP-facing shapes and applies the Notebook gates.
 Gates fixed here:
 
 - **Archived Notebooks** accept reads but refuse writes (adding or changing
-  sources, note links, and new chats). Removing a source or note link stays
-  allowed, matching the store's "removal is always allowed" rule.
+  sources, note links, new chats, the brief, and fetched passages). Removing a
+  source or note link and unpinning a passage stay allowed, matching the
+  store's "removal is always allowed" rule.
 - **Vault references** are validated before anything is written: a Notebook
   default Vault must exist in the Registry, and a note link must be a
   contained, existing ``.md`` file.
 - **Provider search never touches the network.** A payload loader must be
   injected with :func:`configure_vectorsearch_search`; without one the call
   refuses with :class:`VectorsearchNotConfigured` (HTTP 503).
+- **Full-text fetch is the fetcher's contract, not this module's.** The
+  enqueuer is injected with :func:`configure_notebook_fetch`; without one the
+  route refuses with :class:`FetchNotConfigured` (HTTP 503). Progress is the
+  Phase 0 :func:`notebooks.representations.build_progress` payload, and an
+  injected job reader replaces the default "job id == pending representation
+  id" resolution when the fetcher keeps its own job rows.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from obsidian_ai_hub.agents import store as agents_store
+from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.notebooks import content_store
+from obsidian_ai_hub.notebooks import representations as notebook_representations
 from obsidian_ai_hub.notebooks import service as notebook_service
 from obsidian_ai_hub.notebooks import store as notebook_store
 from obsidian_ai_hub.notebooks.providers import SourceCandidate
@@ -43,10 +52,26 @@ NOTEBOOK_STATUSES = frozenset({"active", "archive"})
 #: human-entered URL/reference source; it never fetches anything.
 MANUAL_PROVIDER_KIND = "manual"
 SOURCE_PROVIDER_KINDS = frozenset({VECTORSEARCH_PROVIDER_KIND, MANUAL_PROVIDER_KIND})
-#: Context policies available for source memberships in Phase 2.
-SOURCE_CONTEXT_POLICIES = frozenset({"manual", "retrievable"})
+#: Context policies accepted for source memberships. ``pinned`` arrived with
+#: Phase 5; the store still refuses it until a brief or pin exists.
+SOURCE_CONTEXT_POLICIES = frozenset({"manual", "retrievable", "pinned"})
+#: New registrations stay manual/retrievable: ``pinned`` is a later decision
+#: for a source that already has passages to choose from.
+SOURCE_REGISTER_POLICIES = frozenset({"manual", "retrievable"})
 
 _provider: VectorSearchProvider | None = None
+
+#: ``(notebook_id, source_id) -> {"job_id": ..., "state": ...}``. The full-text
+#: fetcher owns queueing; it injects its bridge with
+#: :func:`configure_notebook_fetch`, the same seam ``provider-search`` uses.
+FetchEnqueuer = Callable[[str, str], dict]
+#: ``(notebook_id, job_id) -> progress payload``. Without an injected reader
+#: the job id is the pending ``representation_id`` (see
+#: :func:`_default_fetch_job_reader`).
+FetchJobReader = Callable[[str, str], dict]
+
+_fetch_enqueuer: FetchEnqueuer | None = None
+_fetch_job_reader: FetchJobReader | None = None
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +82,10 @@ class NotebookArchived(ValueError):
 
 class VectorsearchNotConfigured(RuntimeError):
     """No vectorsearch payload loader is configured for this process."""
+
+
+class FetchNotConfigured(RuntimeError):
+    """No full-text fetch enqueuer is configured for this process."""
 
 
 # ---------------------------------------------------------------------------
@@ -81,6 +110,35 @@ def reset_vectorsearch_search() -> None:
     """Remove the injected provider so ``provider-search`` refuses again."""
     global _provider
     _provider = None
+
+
+# ---------------------------------------------------------------------------
+# Full-text fetch seam
+# ---------------------------------------------------------------------------
+
+
+def configure_notebook_fetch(
+    enqueuer: FetchEnqueuer,
+    job_reader: FetchJobReader | None = None,
+) -> None:
+    """Inject the full-text fetch enqueuer (and optional job reader).
+
+    The fetch module owns the queue, provider call, and worker claim; this Web
+    layer only checks the Notebook gates and forwards. Nothing here guesses the
+    fetcher's internals: production leaves this unconfigured and the fetch
+    route answers 503 until the fetcher registers itself, exactly like the
+    Phase 2 provider-search seam.
+    """
+    global _fetch_enqueuer, _fetch_job_reader
+    _fetch_enqueuer = enqueuer
+    _fetch_job_reader = job_reader
+
+
+def reset_notebook_fetch() -> None:
+    """Remove the fetch bridge so the fetch routes refuse again."""
+    global _fetch_enqueuer, _fetch_job_reader
+    _fetch_enqueuer = None
+    _fetch_job_reader = None
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +187,8 @@ def _candidate_payload(candidate: SourceCandidate) -> dict:
         "language": candidate.language,
         "excerpt": candidate.excerpt or None,
         "position_label": candidate.position_label or None,
+        # Phase 5: present only when the provider can name an indexed passage.
+        "passage_id": candidate.passage_id or None,
     }
 
 
@@ -142,6 +202,19 @@ def _require_notebook(notebook_id: str) -> dict:
     if notebook is None:
         raise FileNotFoundError(f"notebook not found: {notebook_id}")
     return notebook
+
+
+def _notebook_payload(notebook: dict) -> dict:
+    """Attach the Phase 5 brief to a Notebook row for the API.
+
+    ``brief`` is read by its own store query (see ``store.get_notebook_brief``)
+    so the Phase 1 notebook column list is unchanged; every Notebook response
+    that carries the row goes through here to keep the field consistent.
+    """
+    if "brief" in notebook:
+        return notebook
+    brief = notebook_store.get_notebook_brief(notebook["notebook_id"])
+    return {**notebook, "brief": brief}
 
 
 def _require_active_notebook(notebook_id: str) -> dict:
@@ -192,6 +265,7 @@ def list_notebooks(status: str | None = None) -> dict:
         raise ValueError(f"status must be one of {sorted(NOTEBOOK_STATUSES)}")
     items = notebook_store.list_notebooks(status)
     counts = notebook_store.list_notebook_member_counts()
+    briefs = notebook_store.list_notebook_briefs()
     for item in items:
         item.update(
             counts.get(
@@ -199,6 +273,7 @@ def list_notebooks(status: str | None = None) -> dict:
                 {"source_count": 0, "note_count": 0, "chat_count": 0},
             )
         )
+        item["brief"] = briefs.get(item["notebook_id"], "")
     return {"items": items, "total": len(items)}
 
 
@@ -215,17 +290,26 @@ def create_notebook(
         default_vault_id=vault_id,
         default_note_dir=default_note_dir,
     )
-    return {"notebook": notebook}
+    return {"notebook": _notebook_payload(notebook)}
 
 
 def get_notebook_detail(notebook_id: str) -> dict:
     detail = notebook_store.get_notebook_detail(notebook_id)
+    notebook = {**detail["notebook"], "brief": detail["brief"]}
     return {
-        "notebook": detail["notebook"],
+        "notebook": notebook,
         "sources": [_source_item(row) for row in detail["sources"]],
         "notes": [_note_item(row) for row in detail["notes"]],
         "chats": notebook_store.list_notebook_sessions(notebook_id),
+        "pinned_passages": detail["pinned_passages"],
     }
+
+
+def set_brief(notebook_id: str, brief: str) -> dict:
+    """Store the per-turn Notebook brief (``''`` clears it)."""
+    _require_active_notebook(notebook_id)
+    notebook = notebook_store.set_notebook_brief(notebook_id, brief)
+    return {"notebook": notebook}
 
 
 def update_notebook(notebook_id: str, **fields: Any) -> dict:
@@ -234,17 +318,20 @@ def update_notebook(notebook_id: str, **fields: Any) -> dict:
     if "default_vault_id" in fields:
         fields["default_vault_id"] = _validated_vault_id(fields["default_vault_id"])
     notebook = notebook_store.update_notebook(notebook_id, **fields)
-    return {"notebook": notebook}
+    return {"notebook": _notebook_payload(notebook)}
 
 
 def archive_notebook(notebook_id: str) -> dict:
     _require_notebook(notebook_id)
-    return {"notebook": notebook_store.archive_notebook(notebook_id)}
+    archived = notebook_store.archive_notebook(notebook_id)
+    return {"notebook": _notebook_payload(archived)}
 
 
 def unarchive_notebook(notebook_id: str) -> dict:
     _require_notebook(notebook_id)
-    return {"notebook": notebook_store.unarchive_notebook(notebook_id)}
+    return {
+        "notebook": _notebook_payload(notebook_store.unarchive_notebook(notebook_id))
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -352,9 +439,9 @@ def register_source(
     context_policy: str = "manual",
 ) -> dict:
     _require_active_notebook(notebook_id)
-    if context_policy not in SOURCE_CONTEXT_POLICIES:
+    if context_policy not in SOURCE_REGISTER_POLICIES:
         raise ValueError(
-            f"context_policy must be one of {sorted(SOURCE_CONTEXT_POLICIES)}"
+            f"context_policy must be one of {sorted(SOURCE_REGISTER_POLICIES)}"
         )
     provider_kind = candidate.get("provider_kind")
     if provider_kind not in SOURCE_PROVIDER_KINDS:
@@ -406,6 +493,108 @@ def provider_search(notebook_id: str, query: str, k: int = 10) -> dict:
         "items": [_candidate_payload(candidate) for candidate in candidates],
         "provider": VECTORSEARCH_PROVIDER_KIND,
     }
+
+
+# ---------------------------------------------------------------------------
+# Pinned passages
+# ---------------------------------------------------------------------------
+
+
+def _preview(text: str | None) -> str:
+    body = text or ""
+    cap = notebook_store.PINNED_PASSAGE_PREVIEW_CHARS
+    return body if len(body) <= cap else f"{body[:cap]}…"
+
+
+def _pin_item(row: dict) -> dict:
+    return {
+        "passage_id": row["passage_id"],
+        "source_id": row["source_id"],
+        "source_title": row.get("source_title"),
+        "position_label": row.get("position_label"),
+        "text": _preview(row.get("text")),
+        "added_at": row["added_at"],
+    }
+
+
+def pin_passage(notebook_id: str, passage_id: str) -> dict:
+    """Pin a passage whose Source is an active member of this Notebook."""
+    _require_active_notebook(notebook_id)
+    row = notebook_store.pin_passage(notebook_id, passage_id)
+    return {"pin": _pin_item(row)}
+
+
+def unpin_passage(notebook_id: str, passage_id: str) -> dict:
+    """Unpin a passage; a pin that was not there is reported as not removed."""
+    _require_notebook(notebook_id)
+    return notebook_store.unpin_passage(notebook_id, passage_id)
+
+
+# ---------------------------------------------------------------------------
+# Full-text fetch
+# ---------------------------------------------------------------------------
+
+
+def _active_source_ids(notebook_id: str) -> set[str]:
+    return {
+        row["source_id"]
+        for row in notebook_store.list_notebook_sources(notebook_id)
+    }
+
+
+def enqueue_fetch(notebook_id: str, source_id: str) -> dict:
+    """Queue a full-text fetch for one active Source of an active Notebook.
+
+    The fetcher owns the queue; this only applies the Notebook gates (active
+    Notebook, active membership) so a client cannot fetch a Source it never
+    added. An archived Notebook is refused with :class:`NotebookArchived`.
+    """
+    _require_active_notebook(notebook_id)
+    if not isinstance(source_id, str) or not source_id.strip():
+        raise ValueError("source_id must be a non-empty string")
+    if source_id not in _active_source_ids(notebook_id):
+        raise FileNotFoundError(f"notebook source not found: {source_id}")
+    if _fetch_enqueuer is None:
+        raise FetchNotConfigured("full-text fetch is not configured")
+    payload = _fetch_enqueuer(notebook_id, source_id) or {}
+    job_id = payload.get("job_id")
+    if not isinstance(job_id, str) or not job_id:
+        raise RuntimeError("fetch enqueuer returned no job_id")
+    return {
+        "job_id": job_id,
+        "source_id": source_id,
+        "state": payload.get("state") or notebook_representations.STATUS_PENDING,
+    }
+
+
+def _default_fetch_job_reader(notebook_id: str, job_id: str) -> dict:
+    """Resolve a job id as the pending full-text representation id.
+
+    This is the contract the fetcher can adopt without extra plumbing: the
+    enqueuer returns the ``representation_id`` it created, and progress comes
+    from :func:`notebooks.representations.build_progress`. An injected job
+    reader replaces it when the fetcher keeps its own job rows.
+    """
+    conn = get_db_connection()
+    try:
+        representation = notebook_representations.get_representation(conn, job_id)
+        if representation is None:
+            raise FileNotFoundError(f"fetch job not found: {job_id}")
+        if representation["source_id"] not in _active_source_ids(notebook_id):
+            raise FileNotFoundError(f"fetch job not found: {job_id}")
+        progress = notebook_representations.build_progress(
+            conn, representation["source_id"]
+        )
+    finally:
+        conn.close()
+    return {"job_id": job_id, **progress}
+
+
+def get_fetch_job(notebook_id: str, job_id: str) -> dict:
+    """Return the progress payload of one queued fetch."""
+    _require_notebook(notebook_id)
+    reader = _fetch_job_reader or _default_fetch_job_reader
+    return reader(notebook_id, job_id)
 
 
 # ---------------------------------------------------------------------------

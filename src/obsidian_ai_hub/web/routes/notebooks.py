@@ -1,9 +1,10 @@
-"""API routes for the Notebook workspace (docs/notebook/plan.md Phase 2).
+"""API routes for the Notebook workspace (docs/notebook/plan.md Phases 2-5).
 
 Every route requires the bearer token and addresses Notebooks, sources, notes,
 and chats only by opaque application id. Display names and URLs are never
 resolved to objects. Store ``ValueError`` maps to 400, a missing row to 404,
-an archived Notebook to 409, and an unconfigured provider search to 503.
+an archived Notebook to 409, an unconfigured provider search or full-text
+fetcher to 503.
 """
 
 from __future__ import annotations
@@ -20,6 +21,10 @@ router = APIRouter(dependencies=[Depends(require_bearer_token)])
 
 
 def _raise_http(exc: Exception) -> None:
+    if isinstance(exc, notebook_service.FetchNotConfigured):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     if isinstance(exc, notebook_service.VectorsearchNotConfigured):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -183,6 +188,65 @@ def provider_search(
 ):
     try:
         return notebook_service.provider_search(notebook_id, q, k=k)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+# ---------------------------------------------------------------------------
+# Brief, pins, and full-text fetch (Phase 5)
+# ---------------------------------------------------------------------------
+
+
+@router.put("/notebooks/{notebook_id}/brief", response_model=schemas.NotebookResponse)
+def set_notebook_brief(notebook_id: str, body: schemas.NotebookBriefRequest):
+    try:
+        return notebook_service.set_brief(notebook_id, body.brief)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.post(
+    "/notebooks/{notebook_id}/pins",
+    response_model=schemas.NotebookPinResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def pin_notebook_passage(notebook_id: str, body: schemas.NotebookPinRequest):
+    try:
+        return notebook_service.pin_passage(notebook_id, body.passage_id)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.delete(
+    "/notebooks/{notebook_id}/pins/{passage_id}",
+    response_model=schemas.NotebookPinRemoveResponse,
+)
+def unpin_notebook_passage(notebook_id: str, passage_id: str):
+    try:
+        return notebook_service.unpin_passage(notebook_id, passage_id)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.post(
+    "/notebooks/{notebook_id}/fetch",
+    response_model=schemas.NotebookFetchEnqueueResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def enqueue_notebook_fetch(notebook_id: str, body: schemas.NotebookFetchRequest):
+    try:
+        return notebook_service.enqueue_fetch(notebook_id, body.source_id)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.get(
+    "/notebooks/{notebook_id}/fetch/{job_id}",
+    response_model=schemas.NotebookFetchJobResponse,
+)
+def get_notebook_fetch_job(notebook_id: str, job_id: str):
+    try:
+        return notebook_service.get_fetch_job(notebook_id, job_id)
     except Exception as exc:
         _raise_http(exc)
 

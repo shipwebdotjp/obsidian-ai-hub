@@ -36,6 +36,9 @@ class SourceCandidate:
     language: str | None = None
     excerpt: str = ""
     position_label: str = ""
+    #: Set when the provider can name an indexed passage for this result
+    #: (Phase 5). Pinning uses it; without it the UI offers registration only.
+    passage_id: str | None = field(default=None, compare=False)
     locator: dict[str, str] = field(default_factory=dict, compare=False)
     raw_metadata: dict[str, object] = field(default_factory=dict, compare=False)
     has_source_file: bool = field(default=False, compare=False)

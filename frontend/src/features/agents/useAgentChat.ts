@@ -17,6 +17,7 @@ import type {
   AgentSession,
   SlashInvocation,
 } from "../../api/types";
+import type { NotebookAnswerSource } from "../notebooks/types";
 import {
   loadLastAppliedId,
   saveLastAppliedId,
@@ -545,6 +546,9 @@ export function useAgentChat({
         });
       } else if (type === "tool_call_end") {
         if (typeof data.iteration === "number") setStreamingIteration(data.iteration);
+        const liveSources = Array.isArray(data.sources)
+          ? (data.sources as NotebookAnswerSource[])
+          : undefined;
         setStreamingToolCalls((previous) => {
           const callKey = typeof data.call_key === "string" ? data.call_key : undefined;
           const callId = typeof data.call_id === "string" ? data.call_id : undefined;
@@ -566,6 +570,7 @@ export function useAgentChat({
                 hitl_run_id: (data.hitl_run_id as string | null) ?? null,
                 error: (data.error as string | null) ?? null,
                 iteration: typeof data.iteration === "number" ? data.iteration : 0,
+                ...(liveSources ? { sources: liveSources } : null),
               },
             ];
           }
@@ -581,6 +586,7 @@ export function useAgentChat({
                   hitl_run_id: (data.hitl_run_id as string | null) ?? null,
                   error: (data.error as string | null) ?? null,
                   iteration: typeof data.iteration === "number" ? data.iteration : toolCall.iteration,
+                  ...(liveSources ? { sources: liveSources } : null),
                 }
               : toolCall,
           );

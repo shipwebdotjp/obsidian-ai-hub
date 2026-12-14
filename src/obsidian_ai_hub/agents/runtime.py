@@ -289,6 +289,88 @@ def _extract_hitl_run_id(tool_result: Any) -> Optional[str]:
     return ids[0] if ids else None
 
 
+#: Tools whose JSON result carries structured ``sources[]`` for answer cards.
+#: The UI must never re-parse raw result strings; only these tools produce
+#: the field, extracted here at execution time.
+_SOURCE_PRODUCING_TOOLS = frozenset({"notebook_search_sources"})
+
+#: Max structured sources attached to one tool call record/event.
+_MAX_NOTEBOOK_SOURCES = 10
+
+#: Keys allowed on a structured source (stable contract with the frontend
+#: ``NotebookAnswerSource`` type; ``excerpt`` is merged from the matching
+#: item text when present).
+_SOURCE_KEYS = frozenset(
+    {
+        "notebook_source_id",
+        "source_id",
+        "representation_id",
+        "passage_id",
+        "title",
+        "position_label",
+        "normalized_url",
+        "excerpt",
+    }
+)
+
+
+def _extract_notebook_sources(
+    tool_name: str, tool_result: Any
+) -> Optional[list[dict[str, Any]]]:
+    """Extract structured ``sources[]`` from a tool result, or None.
+
+    Only :data:`_SOURCE_PRODUCING_TOOLS` are honored; everything else returns
+    None so unrelated tool output can never grow a sources field. Entries are
+    validated (dict with a non-empty ``passage_id``), reduced to
+    :data:`_SOURCE_KEYS`, merged with the matching item text as ``excerpt``,
+    and capped at :data:`_MAX_NOTEBOOK_SOURCES`.
+    """
+    if tool_name not in _SOURCE_PRODUCING_TOOLS:
+        return None
+    data = None
+    if isinstance(tool_result, dict):
+        data = tool_result
+    elif isinstance(tool_result, str):
+        try:
+            data = json.loads(tool_result)
+        except (json.JSONDecodeError, TypeError):
+            return None
+    if not isinstance(data, dict):
+        return None
+    raw_sources = data.get("sources")
+    if not isinstance(raw_sources, list) or not raw_sources:
+        return None
+    raw_items = data.get("items")
+    excerpts: dict[str, str] = {}
+    if isinstance(raw_items, list):
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            pid = item.get("passage_id")
+            text = item.get("text")
+            if isinstance(pid, str) and pid and isinstance(text, str) and text:
+                excerpts.setdefault(pid, text)
+    sources: list[dict[str, Any]] = []
+    for entry in raw_sources:
+        if not isinstance(entry, dict):
+            continue
+        passage_id = entry.get("passage_id")
+        if not isinstance(passage_id, str) or not passage_id:
+            continue
+        cleaned = {
+            key: entry[key]
+            for key in _SOURCE_KEYS
+            if key in entry and key != "excerpt"
+        }
+        excerpt = excerpts.get(passage_id)
+        if excerpt is not None:
+            cleaned["excerpt"] = excerpt[:2000]
+        sources.append(cleaned)
+        if len(sources) >= _MAX_NOTEBOOK_SOURCES:
+            break
+    return sources or None
+
+
 def delegate_subagent(
     target_agent_id: str,
     task: str,
@@ -1285,13 +1367,16 @@ async def generate_agent_stream(
             elif role == "assistant":
                 langchain_messages.append(AIMessage(content=content))
 
-        # Context block order: Vault notes, then Notebook sources, then the
-        # user's instruction (see notebook_context.compose_user_text).
+        # Context block order: Vault notes, Notebook explicit references, the
+        # pinned candidate block, then the user's instruction (see
+        # notebook_context.compose_user_text). Pinned context is per turn, so
+        # only the current message asks for it.
         current_text = notebook_context.compose_user_text(
             user_content,
             context_refs,
             notebook_id=trusted_ctx.get("notebook_id"),
             resolver=notebook_sources,
+            include_pinned=True,
         )
         langchain_messages.append(
             _build_user_message(provider, current_text, attachments)
@@ -1630,6 +1715,11 @@ async def generate_agent_stream(
                         created_hitl_run_ids.append(h_id)
 
                 first_hitl_id = hitl_ids[0] if hitl_ids else None
+                notebook_sources = (
+                    _extract_notebook_sources(tname, result_str)
+                    if status == "succeeded"
+                    else None
+                )
                 stored_result = _truncate(
                     result_str, _TOOL_RESULT_MAX_CHARS, "\n…(truncated)"
                 )
@@ -1646,6 +1736,8 @@ async def generate_agent_stream(
                         "error": error_msg,
                     }
                 )
+                if notebook_sources is not None:
+                    record["sources"] = notebook_sources
                 tool_call_records.append(record)
 
                 end_event: Dict[str, Any] = {
@@ -1658,6 +1750,8 @@ async def generate_agent_stream(
                     "error": error_msg,
                     "iteration": iterations,
                 }
+                if notebook_sources is not None:
+                    end_event["sources"] = notebook_sources
                 if call_key is not None:
                     end_event["call_key"] = call_key
                 yield _format_sse(end_event)

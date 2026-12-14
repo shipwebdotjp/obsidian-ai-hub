@@ -25,6 +25,7 @@ import {
   buildNotebookSourceIndex,
   describeContextRef,
 } from "../notebooks/notebookSourceRefs";
+import NotebookAnswerSourceCards from "../notebooks/NotebookAnswerSourceCards";
 import type { NotebookSourceItem } from "../notebooks/types";
 import { formatDateTime } from "../../utils/date";
 import type { QueuedAgentMessage } from "./agentSendQueue";
@@ -313,6 +314,12 @@ export function AgentMessageList({
                           <span className="text-[10px] text-slate-400 group-open:rotate-180 transition-transform shrink-0">▼</span>
                         </summary>
                         <div className="border-t border-slate-200 p-3 space-y-2 bg-white">
+                          {tc.sources && tc.sources.length > 0 && (
+                            <NotebookAnswerSourceCards
+                              sources={tc.sources}
+                              testId="tool-call-source-card"
+                            />
+                          )}
                           <div>
                             <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">引数</div>
                             <pre className="max-h-40 overflow-auto rounded bg-slate-50 border border-slate-200 p-2 text-[11px] font-mono whitespace-pre-wrap break-all">

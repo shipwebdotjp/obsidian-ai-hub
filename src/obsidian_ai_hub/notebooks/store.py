@@ -28,6 +28,11 @@ Design rules fixed here:
   ``representations`` under each membership.
 - **No network and no content-store I/O.** Passed paths and hashes are
   recorded as opaque, application-owned relative values.
+- **Phase 5 additions are additive.** ``notebooks.brief``,
+  ``notebook_pinned_passages``, and the read-only ``source_passages`` join are
+  new readers/writers; the Phase 1 notebook column list, membership rows, and
+  existing behavior are unchanged. ``brief`` is read by its own query so the
+  pre-Phase-5 readers keep working against the Phase 1 shape.
 """
 
 from __future__ import annotations
@@ -52,12 +57,19 @@ CONTEXT_POLICY_PINNED = "pinned"
 ALL_CONTEXT_POLICIES = frozenset(
     {CONTEXT_POLICY_MANUAL, CONTEXT_POLICY_RETRIEVABLE, CONTEXT_POLICY_PINNED}
 )
-#: Phase 1 exposes these two; ``pinned`` waits for Phase 5 passages/brief.
+#: Phase 5 enables ``pinned`` for Sources; saving it still requires a
+#: non-empty Notebook brief or at least one pinned passage (see
+#: :func:`_require_pinned_availability`).
 SOURCE_CONTEXT_POLICIES = frozenset(
-    {CONTEXT_POLICY_MANUAL, CONTEXT_POLICY_RETRIEVABLE}
+    {CONTEXT_POLICY_MANUAL, CONTEXT_POLICY_RETRIEVABLE, CONTEXT_POLICY_PINNED}
 )
 #: Notebook notes stay manual until note search/excerpt picking exists.
 NOTEBOOK_NOTE_CONTEXT_POLICIES = frozenset({CONTEXT_POLICY_MANUAL})
+
+#: Character cap for ``notebooks.brief``; ``''`` means "disabled".
+MAX_NOTEBOOK_BRIEF_CHARS = 2000
+#: Detail-screen preview cap for one pinned passage body.
+PINNED_PASSAGE_PREVIEW_CHARS = 280
 
 #: Phase 1 writes reference/excerpt snapshots only.
 STORABLE_REPRESENTATION_KINDS = frozenset({"reference", "excerpt"})
@@ -201,15 +213,52 @@ def _optional_relative_path(value: Any, field: str) -> str | None:
     return _require_relative_path(value, field)
 
 
+def _preview_text(value: Any) -> str:
+    """Cap a passage body for the detail screen (full text stays in the DB)."""
+    text = str(value or "")
+    if len(text) <= PINNED_PASSAGE_PREVIEW_CHARS:
+        return text
+    return text[:PINNED_PASSAGE_PREVIEW_CHARS] + "…"
+
+
 def _validate_context_policy(policy: str, allowed: frozenset[str]) -> str:
     if policy not in ALL_CONTEXT_POLICIES:
         raise ValueError(f"unknown context_policy: {policy!r}")
     if policy not in allowed:
         raise ValueError(
-            f"context_policy {policy!r} is not available in Phase 1 "
+            f"context_policy {policy!r} is not available for this kind "
             f"(allowed: {', '.join(sorted(allowed))})"
         )
     return policy
+
+
+def _require_pinned_availability(
+    conn: sqlite3.Connection, notebook_id: str
+) -> None:
+    """Refuse ``pinned`` until the Notebook has a brief or a pinned passage.
+
+    The plan's rule for pinned Sources is "a non-empty brief or at least one
+    pinned passage"; neither means every turn would inject nothing under a
+    policy that promises per-turn context. A pin only counts while its Source
+    is an active membership, the same join the injection uses: pins left
+    behind by a removed membership are invisible, so they cannot satisfy the
+    gate either.
+    """
+    if _get_notebook_brief(conn, notebook_id).strip():
+        return
+    row = conn.execute(
+        "SELECT 1 FROM notebook_pinned_passages AS pin "
+        "JOIN source_passages AS p ON p.passage_id = pin.passage_id "
+        "JOIN notebook_sources AS ns ON ns.notebook_id = pin.notebook_id "
+        "AND ns.source_id = p.source_id AND ns.removed_at IS NULL "
+        "WHERE pin.notebook_id = ? LIMIT 1",
+        (notebook_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(
+            "context_policy 'pinned' requires a non-empty Notebook brief or "
+            "at least one pinned passage"
+        )
 
 
 def _get_notebook(conn: sqlite3.Connection, notebook_id: str) -> dict | None:
@@ -229,6 +278,22 @@ def _require_active_notebook(conn: sqlite3.Connection, notebook_id: str) -> dict
     if notebook["status"] != NOTEBOOK_STATUS_ACTIVE:
         raise ValueError(f"notebook is archived: {notebook_id}")
     return notebook
+
+
+def _get_notebook_brief(conn: sqlite3.Connection, notebook_id: str) -> str:
+    """Read ``notebooks.brief`` normalized to ``''`` for "disabled".
+
+    The column is read separately so the Phase 1 column list stays untouched:
+    ``get_notebook`` / ``list_notebooks`` keep their existing shape, and only
+    the readers that need the Phase 5 field pay for it.
+    """
+    row = conn.execute(
+        "SELECT COALESCE(brief, '') FROM notebooks WHERE notebook_id = ?",
+        (notebook_id,),
+    ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"notebook not found: {notebook_id}")
+    return str(row[0])
 
 
 def _source_to_dict(row: Any) -> dict | None:
@@ -446,6 +511,201 @@ def unarchive_notebook(
 
 
 # ---------------------------------------------------------------------------
+# Notebook brief and pinned passages (Phase 5)
+# ---------------------------------------------------------------------------
+
+
+def get_notebook_brief(
+    notebook_id: str, *, conn: sqlite3.Connection | None = None
+) -> str:
+    """Return the Notebook brief, ``''`` when it is disabled or empty."""
+    with _connection(conn) as (active, _owned):
+        return _get_notebook_brief(active, notebook_id)
+
+
+def list_notebook_briefs(
+    *, conn: sqlite3.Connection | None = None
+) -> dict[str, str]:
+    """Return every Notebook brief keyed by ``notebook_id`` (one query)."""
+    with _connection(conn) as (active, _owned):
+        rows = active.execute(
+            "SELECT notebook_id, COALESCE(brief, '') FROM notebooks"
+        ).fetchall()
+    return {row[0]: str(row[1]) for row in rows}
+
+
+def set_notebook_brief(
+    notebook_id: str,
+    brief: str | None,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Store the per-turn Notebook brief and return the Notebook row.
+
+    The brief is a short human-written statement of what every turn needs to
+    know. It is trimmed and capped at :data:`MAX_NOTEBOOK_BRIEF_CHARS`; an
+    empty string (or ``None``) clears it. Only an active Notebook accepts a
+    write, like every other content change.
+    """
+    if brief is None:
+        text = ""
+    elif not isinstance(brief, str):
+        raise ValueError("brief must be a string")
+    else:
+        text = brief.strip()
+    if len(text) > MAX_NOTEBOOK_BRIEF_CHARS:
+        raise ValueError(
+            f"brief must be at most {MAX_NOTEBOOK_BRIEF_CHARS} characters"
+        )
+    with _connection(conn) as (active, _owned):
+        _require_active_notebook(active, notebook_id)
+        active.execute(
+            "UPDATE notebooks SET brief = ?, updated_at = ? WHERE notebook_id = ?",
+            (text, _now_iso(), notebook_id),
+        )
+        notebook = _get_notebook(active, notebook_id)
+    if notebook is None:
+        raise RuntimeError("updated notebook vanished")
+    notebook["brief"] = text
+    return notebook
+
+
+_PASSAGE_COLUMNS = (
+    "passage_id",
+    "representation_id",
+    "source_id",
+    "ordinal",
+    "position_label",
+    "text",
+)
+
+
+def _get_passage(conn: sqlite3.Connection, passage_id: str) -> dict | None:
+    return _row_to_dict(
+        conn.execute(
+            f"SELECT {', '.join(_PASSAGE_COLUMNS)} FROM source_passages "
+            "WHERE passage_id = ?",
+            (passage_id,),
+        ).fetchone(),
+        _PASSAGE_COLUMNS,
+    )
+
+
+def _list_pinned_passages(
+    conn: sqlite3.Connection, notebook_id: str, limit: int | None = None
+) -> list[dict]:
+    """List pinned passages whose Source is still an active membership.
+
+    A pin is not a copy: the row points at ``source_passages`` and joins the
+    active ``notebook_sources`` row, so removing the membership makes its pins
+    disappear without deleting history. Newest pin first, which is the order
+    the per-turn injection and the UI use.
+    """
+    sql = (
+        "SELECT p.passage_id, p.representation_id, p.source_id, p.ordinal, "
+        "p.position_label, p.text, pin.added_at, s.title AS source_title "
+        "FROM notebook_pinned_passages AS pin "
+        "JOIN source_passages AS p ON p.passage_id = pin.passage_id "
+        "JOIN notebook_sources AS ns "
+        "ON ns.notebook_id = pin.notebook_id "
+        "AND ns.source_id = p.source_id AND ns.removed_at IS NULL "
+        "JOIN sources AS s ON s.source_id = p.source_id "
+        "WHERE pin.notebook_id = ? "
+        "ORDER BY pin.added_at DESC, pin.passage_id DESC"
+    )
+    params: list[Any] = [notebook_id]
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    columns = _PASSAGE_COLUMNS + ("added_at", "source_title")
+    rows = conn.execute(sql, tuple(params)).fetchall()
+    return [_row_to_dict(row, columns) for row in rows]
+
+
+def list_pinned_passages(
+    notebook_id: str,
+    *,
+    limit: int | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict]:
+    """List the Notebook's pinned passages, newest pin first."""
+    with _connection(conn) as (active, _owned):
+        if _get_notebook(active, notebook_id) is None:
+            raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        return _list_pinned_passages(active, notebook_id, limit)
+
+
+def pin_passage(
+    notebook_id: str,
+    passage_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Pin one passage to an active Notebook and return the pin.
+
+    The passage's Source must be an active membership of *this* Notebook, so a
+    passage cannot be pulled across Notebooks by its id. Pinning twice is
+    idempotent (the first ``added_at`` is kept).
+    """
+    notebook = _require_text(notebook_id, "notebook_id")
+    passage = _require_text(passage_id, "passage_id")
+    with _connection(conn) as (active, _owned):
+        _require_active_notebook(active, notebook)
+        row = _get_passage(active, passage)
+        if row is None:
+            raise FileNotFoundError(f"passage not found: {passage}")
+        membership = active.execute(
+            "SELECT 1 FROM notebook_sources WHERE notebook_id = ? "
+            "AND source_id = ? AND removed_at IS NULL",
+            (notebook, row["source_id"]),
+        ).fetchone()
+        if membership is None:
+            raise ValueError(
+                "passage source is not an active source of this notebook"
+            )
+        active.execute(
+            "INSERT INTO notebook_pinned_passages (notebook_id, passage_id, "
+            "added_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (notebook_id, passage_id) DO NOTHING",
+            (notebook, passage, _now_iso()),
+        )
+        pinned = _list_pinned_passages(active, notebook)
+    for item in pinned:
+        if item["passage_id"] == passage:
+            return item
+    raise RuntimeError("pinned passage vanished")
+
+
+def unpin_passage(
+    notebook_id: str,
+    passage_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Unpin a passage; ``removed`` is False when it was not pinned.
+
+    Unpinning stays allowed on an archived Notebook for the same reason
+    removing a membership does: it only drops a relation.
+    """
+    notebook = _require_text(notebook_id, "notebook_id")
+    passage = _require_text(passage_id, "passage_id")
+    with _connection(conn) as (active, _owned):
+        if _get_notebook(active, notebook) is None:
+            raise FileNotFoundError(f"notebook not found: {notebook}")
+        cursor = active.execute(
+            "DELETE FROM notebook_pinned_passages "
+            "WHERE notebook_id = ? AND passage_id = ?",
+            (notebook, passage),
+        )
+        removed = cursor.rowcount > 0
+    return {
+        "notebook_id": notebook,
+        "passage_id": passage,
+        "removed": removed,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Sources and representations
 # ---------------------------------------------------------------------------
 
@@ -646,6 +906,8 @@ def add_notebook_source(
     with _connection(conn) as (active, _owned):
         _require_active_notebook(active, notebook_id)
         _require_source(active, source_id)
+        if policy == CONTEXT_POLICY_PINNED:
+            _require_pinned_availability(active, notebook_id)
         existing = _row_to_dict(
             active.execute(
                 f"SELECT {_NOTEBOOK_SOURCE_SELECT} FROM notebook_sources "
@@ -729,6 +991,8 @@ def update_notebook_source_policy(
             raise ValueError(
                 f"notebook source membership was removed: {notebook_source_id}"
             )
+        if policy == CONTEXT_POLICY_PINNED:
+            _require_pinned_availability(active, existing["notebook_id"])
         if existing["context_policy"] != policy:
             active.execute(
                 "UPDATE notebook_sources SET context_policy = ? "
@@ -972,6 +1236,7 @@ def get_notebook_detail(
 
         {
           "notebook": {...},
+          "brief": "...",
           "sources": [
             {"notebook_source_id": ..., "source_id": ..., "display_order": ...,
              "context_policy": ..., "added_at": ..., "removed_at": None,
@@ -979,14 +1244,37 @@ def get_notebook_detail(
             ...
           ],
           "notes": [{"notebook_note_id": ..., ...}, ...],
+          "pinned_passages": [
+            {"passage_id": ..., "source_id": ..., "source_title": ...,
+             "position_label": ..., "text": "<preview>", "added_at": ...},
+            ...
+          ],
         }
+
+    ``text`` is a display preview capped at
+    :data:`PINNED_PASSAGE_PREVIEW_CHARS`; the per-turn injection reads the full
+    body through :func:`list_pinned_passages`.
     """
     with _connection(conn) as (active, _owned):
         notebook = _get_notebook(active, notebook_id)
         if notebook is None:
             raise FileNotFoundError(f"notebook not found: {notebook_id}")
+        brief = _get_notebook_brief(active, notebook_id)
+        pinned = [
+            {
+                "passage_id": row["passage_id"],
+                "source_id": row["source_id"],
+                "source_title": row["source_title"],
+                "position_label": row["position_label"],
+                "text": _preview_text(row["text"]),
+                "added_at": row["added_at"],
+            }
+            for row in _list_pinned_passages(active, notebook_id)
+        ]
         return {
             "notebook": notebook,
+            "brief": brief,
             "sources": _list_notebook_source_rows(active, notebook_id),
             "notes": _list_notebook_note_rows(active, notebook_id),
+            "pinned_passages": pinned,
         }

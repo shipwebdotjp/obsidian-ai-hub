@@ -2,8 +2,8 @@ import type { AgentSession } from "../../api/types";
 
 export type NotebookStatus = "active" | "archive";
 
-/** Phase 2 exposes manual / retrievable for Notebook sources. */
-export type NotebookSourceContextPolicy = "manual" | "retrievable";
+/** Context policies for Notebook sources; ``pinned`` needs a brief or a pin. */
+export type NotebookSourceContextPolicy = "manual" | "retrievable" | "pinned";
 
 export type SourceRepresentationKind = "reference" | "excerpt" | "full_text";
 
@@ -23,6 +23,8 @@ export interface Notebook {
   default_note_dir: string | null;
   created_at: string;
   updated_at: string;
+  /** 毎ターン注入するbrief。空文字は無効。 */
+  brief?: string;
   /** 一覧 API が返す場合だけ表示する。契約上は任意。 */
   source_count?: number;
   note_count?: number;
@@ -79,6 +81,18 @@ export interface NotebookDetailResponse {
   sources: NotebookSourceItem[];
   notes: NotebookNoteItem[];
   chats: NotebookChatItem[];
+  /** 固定した段落。本文はプレビュー。 */
+  pinned_passages?: NotebookPinnedPassage[];
+}
+
+/** 固定した段落（詳細 API / pin API の表示形）。 */
+export interface NotebookPinnedPassage {
+  passage_id: string;
+  source_id: string | null;
+  source_title: string | null;
+  position_label: string | null;
+  text: string;
+  added_at: string | null;
 }
 
 /** Provider search result; canonical_key / normalized_url are optional here. */
@@ -90,6 +104,52 @@ export interface SourceCandidate {
   language?: string;
   excerpt?: string;
   position_label?: string;
+  /** 索引済みなら段落を直接固定できる（未索引は null）。 */
+  passage_id?: string | null;
+}
+
+/** 全文取得 job の受付結果。 */
+export interface NotebookFetchEnqueueResponse {
+  job_id: string;
+  source_id: string;
+  state: SourceRepresentationStatus | "none";
+}
+
+export interface NotebookFetchRepresentation {
+  representation_id: string;
+  representation_kind: SourceRepresentationKind;
+  fetch_status: SourceRepresentationStatus;
+  content_hash?: string | null;
+  content_rel_path?: string | null;
+  fetched_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  error?: { code?: string | null; message?: string | null } | null;
+}
+
+/** 全文取得 job の進捗（API は build_progress の形を返す）。 */
+export interface NotebookFetchJobResponse {
+  job_id: string;
+  source_id: string;
+  state: SourceRepresentationStatus | "none";
+  in_progress: boolean;
+  ready_representation_id?: string | null;
+  latest_representation?: NotebookFetchRepresentation | null;
+  representations: NotebookFetchRepresentation[];
+}
+
+/**
+ * 検索ツールが回答に付ける出典（`sources[]`）。
+ * サーバーが構造化して返した値をそのまま描画する。
+ */
+export interface NotebookAnswerSource {
+  /** 索引済みなら段落 ID（固定操作や照合に使う）。 */
+  passage_id?: string | null;
+  notebook_source_id?: string;
+  source_id?: string;
+  title?: string;
+  position_label?: string;
+  excerpt?: string;
 }
 
 export interface NotebookProviderSearchResponse {

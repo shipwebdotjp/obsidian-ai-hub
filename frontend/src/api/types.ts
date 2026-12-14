@@ -1,4 +1,5 @@
 import type { QuestionItem } from "../components/InConversationQuestionCard";
+import type { NotebookAnswerSource } from "../features/notebooks/types";
 
 export type Stability = "stable" | "tentative" | "explicitly_settled";
 
@@ -1347,6 +1348,11 @@ export interface AgentToolCall {
   status: "succeeded" | "failed";
   error?: string | null;
   iteration: number;
+  /**
+   * Notebook 検索ツールが出典を構造化して返した場合の `sources[]`。
+   * raw な result 文字列は UI で再解析しない。
+   */
+  sources?: NotebookAnswerSource[];
 }
 
 /** Reference to a media artifact recorded in ``generated_media``. */
@@ -1459,13 +1465,18 @@ export interface AgentLiveToolCall {
   status: "preparing" | "running" | "succeeded" | "failed";
   error?: string | null;
   iteration: number;
+  /**
+   * Notebook 検索ツールが出典を構造化して返した場合の `sources[]`。
+   * バックエンドが実行時に抽出して載せる。raw な result 文字列は再解析しない。
+   */
+  sources?: NotebookAnswerSource[];
 }
 
 export type AgentStreamEvent =
   | { type: "thinking"; iteration: number }
   | { type: "tool_call_detected"; call_key: string; tool_name: string; iteration: number }
   | { type: "tool_call_start"; call_id: string; call_key?: string; tool_name: string; args: Record<string, unknown>; iteration: number }
-  | { type: "tool_call_end"; call_id: string; call_key?: string; tool_name: string; status: "succeeded" | "failed"; result: string; hitl_run_id?: string | null; error?: string | null; iteration: number }
+  | { type: "tool_call_end"; call_id: string; call_key?: string; tool_name: string; status: "succeeded" | "failed"; result: string; hitl_run_id?: string | null; error?: string | null; iteration: number; sources?: NotebookAnswerSource[] }
   | { type: "text"; delta: string }
   | { type: "user_question"; hitl_run_id: string; question_set_id: string; questions: QuestionItem[] }
   | { type: "done"; message: AgentMessage; run: AgentRun; hitl_run_ids: string[]; tool_calls?: AgentToolCall[]; session_title?: string }
