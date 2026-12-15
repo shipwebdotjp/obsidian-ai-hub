@@ -2,6 +2,46 @@ import type { RefObject } from "react";
 import { Check, ChevronRight, Link2, Settings, TimerOff, Volume2, VolumeX } from "lucide-react";
 import type { Agent } from "../../api/types";
 
+interface AutoSpeakToggleProps {
+  enabled: boolean;
+  available: boolean;
+  onToggle: () => void;
+  /** 会話ペイン埋め込み用のアイコンのみの小型表示。 */
+  compact?: boolean;
+}
+
+/** 応答の自動読み上げトグル（通常ヘッダーと埋め込みヘッダーで共有）。 */
+export function AutoSpeakToggle({
+  enabled,
+  available,
+  onToggle,
+  compact = false,
+}: AutoSpeakToggleProps) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      disabled={!available}
+      aria-pressed={enabled}
+      aria-label="応答を自動で読み上げる"
+      title="この会話の応答を、文が揃うたびに自動で読み上げます"
+      data-testid="auto-speak-toggle"
+      className={[
+        compact
+          ? "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border"
+          : "inline-flex h-8 items-center gap-1 rounded border px-2 text-xs",
+        enabled
+          ? "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
+          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50",
+        available ? "cursor-pointer" : "cursor-not-allowed opacity-50",
+      ].join(" ")}
+    >
+      {enabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+      {!compact && <span className="hidden sm:inline">自動読み上げ</span>}
+    </button>
+  );
+}
+
 interface AgentWorkspaceHeaderProps {
   activeAgent: Agent;
   leftPaneCollapsed: boolean;
@@ -77,23 +117,11 @@ export function AgentWorkspaceHeader({
         </div>
       </div>
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onToggleAutoSpeak}
-          disabled={!autoSpeakAvailable}
-          aria-pressed={autoSpeakEnabled}
-          aria-label="応答を自動で読み上げる"
-          title="この会話の応答を、文が揃うたびに自動で読み上げます"
-          data-testid="auto-speak-toggle"
-          className={`inline-flex h-8 items-center gap-1 rounded border px-2 text-xs ${
-            autoSpeakEnabled
-              ? "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
-              : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-          } ${autoSpeakAvailable ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}
-        >
-          {autoSpeakEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-          <span className="hidden sm:inline">自動読み上げ</span>
-        </button>
+        <AutoSpeakToggle
+          enabled={autoSpeakEnabled}
+          available={autoSpeakAvailable}
+          onToggle={onToggleAutoSpeak}
+        />
         {isEphemeralSession ? (
           <button
             type="button"

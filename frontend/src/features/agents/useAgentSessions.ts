@@ -45,6 +45,11 @@ interface UseAgentSessionsOptions {
   pendingSourceRef: MutableRefObject<"deeplink" | "storage" | null>;
   storageRestoreIdRef: MutableRefObject<string | null>;
   closeMobileDrawer: () => void;
+  /**
+   * 詳細ロード成功時に最終表示セッションへ記録するか。
+   * Notebook 埋め込み会話は通常の `/agents` 復元対象にしないため false を渡す。既定は true。
+   */
+  recordLastViewed?: boolean;
 }
 
 /** 会話履歴の1ページあたりの件数（サイドバーの無限スクロール）。 */
@@ -62,6 +67,7 @@ export function useAgentSessions({
   pendingSourceRef,
   storageRestoreIdRef,
   closeMobileDrawer,
+  recordLastViewed = true,
 }: UseAgentSessionsOptions) {
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [hasMoreSessions, setHasMoreSessions] = useState(false);
@@ -344,7 +350,7 @@ export function useAgentSessions({
       // The selection is confirmed: this session is actually displayed, so
       // record it as the last-viewed session. Ephemeral (temporary) sessions
       // are never recorded for restoration.
-      if (!detail.session.is_ephemeral) {
+      if (!detail.session.is_ephemeral && recordLastViewed) {
         writeLastViewedSessionId(sessionId);
       }
       sessionAgentIdsRef.current.set(sessionId, detail.session.agent_id);

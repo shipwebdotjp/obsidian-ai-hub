@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, ArchiveRestore, PanelLeft, PanelRight, X } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  ExternalLink,
+  PanelLeft,
+  PanelRight,
+  X,
+} from "lucide-react";
+import SplitHandle from "../../components/SplitHandle";
 import { ToastStack, useToasts } from "../../components/Toast";
 import { useElementWidth } from "../../hooks/useElementWidth";
+import AgentChatWorkspace from "../agents/AgentChatWorkspace";
 import ChatsTab from "./ChatsTab";
 import NotesTab from "./NotesTab";
 import SourcesTab from "./SourcesTab";
+import { useNotebookPaneResize } from "./useNotebookPaneResize";
 import { archiveNotebook, getNotebook, unarchiveNotebook } from "./notebookApi";
 import {
   notebookStatusClassName,
@@ -49,7 +59,11 @@ function bucketForWidth(width: number | null): LayoutBucket {
 function sourcesPaneClassName(bucket: LayoutBucket, open: boolean): string {
   const visibility = open ? "flex" : "hidden";
   if (bucket === "narrow") return `${visibility} w-full`;
-  return `${visibility} w-[320px] shrink-0 border-r border-slate-200`;
+  // 中幅では固定幅、広い幅ではインライン幅（ドラッグ値）を使う。
+  if (bucket === "medium") {
+    return `${visibility} w-[320px] shrink-0 border-r border-slate-200`;
+  }
+  return `${visibility} shrink-0 border-r border-slate-200`;
 }
 
 function chatsPaneClassName(bucket: LayoutBucket, open: boolean): string {
@@ -58,13 +72,14 @@ function chatsPaneClassName(bucket: LayoutBucket, open: boolean): string {
   if (bucket === "medium") {
     return `${visibility} absolute inset-y-0 right-0 z-20 w-[360px] max-w-[85%] border-l border-slate-200 shadow-xl`;
   }
-  return `${visibility} w-[360px] shrink-0 border-l border-slate-200`;
+  return `${visibility} shrink-0 border-l border-slate-200`;
 }
 
 export interface NotebookDetailPanelProps {
   notebookId: string;
   onChanged: () => Promise<void> | void;
-  onOpenChat: (sessionId: string) => void;
+  /** 会話を `/agents` 画面で開く（ペイン埋め込み表示への切替はパネル内部で行う）。 */
+  onOpenChatInAgents: (sessionId: string) => void;
   /** 詳細ヘッダーの「← 一覧」導線。未指定なら表示しない。 */
   onBack?: () => void;
 }
@@ -76,7 +91,7 @@ function errorMessage(err: unknown, fallback: string): string {
 export default function NotebookDetailPanel({
   notebookId,
   onChanged,
-  onOpenChat,
+  onOpenChatInAgents,
   onBack,
 }: NotebookDetailPanelProps) {
   const [detail, setDetail] = useState<NotebookDetailResponse | null>(null);
@@ -85,6 +100,14 @@ export default function NotebookDetailPanel({
   const [activeTab, setActiveTab] = useState<NotebookTab>("notes");
   // 会話ペインは初回オープン時にだけマウントする（エージェント一覧の無駄な取得を避ける）。
   const [chatsVisited, setChatsVisited] = useState(false);
+  // ペイン内で開いている会話。Notebook 切替時は解除する。
+  const [activeChatSessionId, setActiveChatSessionId] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    setActiveChatSessionId(null);
+  }, [notebookId]);
   const [panePreference, setPanePreference] =
     useState<PaneOpenPreference | null>(readPaneOpenPreference);
   const { toasts, notify } = useToasts();
@@ -106,6 +129,19 @@ export default function NotebookDetailPanel({
     // 未計測時は幅区分が確定しないため、計測後に会話ペインを開いた事実だけを記録する。
     if (containerWidth !== null && chatsOpen) setChatsVisited(true);
   }, [chatsOpen, containerWidth]);
+
+  const {
+    sourcesWidth,
+    chatsWidth,
+    sourcesHandleProps,
+    chatsHandleProps,
+    sourcesDragging,
+    chatsDragging,
+  } = useNotebookPaneResize({
+    wideContainerWidth: bucket === "wide" ? containerWidth : null,
+    sourcesOpen,
+    chatsOpen,
+  });
 
   const load = useCallback(async () => {
     const requestId = ++requestRef.current;
@@ -182,6 +218,12 @@ export default function NotebookDetailPanel({
 
   const notebook = detail.notebook;
   const isArchived = notebook.status === "archive";
+  // Notebook切替直後は前Notebookの詳細が残るため、その間は埋め込み会話を描画しない。
+  const activeChat =
+    detail.notebook.notebook_id === notebookId
+      ? detail.chats.find((chat) => chat.session_id === activeChatSessionId) ??
+        null
+      : null;
 
   const tabs: { key: NotebookTab; label: string; count: number }[] = [
     { key: "sources", label: "資料", count: detail.sources.length },
@@ -348,6 +390,7 @@ export default function NotebookDetailPanel({
           id="notebook-pane-sources"
           data-testid="notebook-pane-sources"
           aria-label="資料"
+          style={bucket === "wide" ? { width: sourcesWidth } : undefined}
           className={`min-h-0 flex-col bg-slate-50 ${sourcesPaneClassName(bucket, sourcesOpen)}`}
         >
           {paneHeader("資料", detail.sources.length, toggleSources, "notebook-close-sources")}
@@ -362,6 +405,15 @@ export default function NotebookDetailPanel({
             />
           </div>
         </section>
+
+        {bucket === "wide" && sourcesOpen && (
+          <SplitHandle
+            handleProps={sourcesHandleProps}
+            isDragging={sourcesDragging}
+            visibilityClassName="flex"
+            ariaLabel="資料ペインの幅を変更"
+          />
+        )}
 
         <section
           data-testid="notebook-pane-notes"
@@ -380,22 +432,83 @@ export default function NotebookDetailPanel({
           </div>
         </section>
 
+        {bucket === "wide" && chatsOpen && (
+          <SplitHandle
+            handleProps={chatsHandleProps}
+            isDragging={chatsDragging}
+            visibilityClassName="flex"
+            ariaLabel="会話ペインの幅を変更"
+          />
+        )}
+
         <section
           id="notebook-pane-chats"
           data-testid="notebook-pane-chats"
           aria-label="会話"
+          style={bucket === "wide" ? { width: chatsWidth } : undefined}
           className={`min-h-0 flex-col bg-slate-50 ${chatsPaneClassName(bucket, chatsOpen)}`}
         >
           {paneHeader("会話", detail.chats.length, toggleChats, "notebook-close-chats")}
           <div className="min-h-0 flex-1 overflow-hidden">
-            {chatsVisited && (
-              <ChatsTab
-                notebook={notebook}
-                chats={detail.chats}
-                onChanged={load}
-                onOpenChat={onOpenChat}
-              />
-            )}
+            <div className="flex h-full min-h-0 flex-col">
+              {activeChat ? (
+                <>
+                  <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveChatSessionId(null)}
+                      data-testid="chat-back-to-list"
+                      className="shrink-0 cursor-pointer rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                    >
+                      会話一覧
+                    </button>
+                    <select
+                      value={activeChat.session_id}
+                      onChange={(event) =>
+                        setActiveChatSessionId(event.target.value)
+                      }
+                      aria-label="会話選択"
+                      data-testid="chat-session-select"
+                      className="min-w-0 flex-1 cursor-pointer rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:outline-none"
+                    >
+                      {detail.chats.map((chat) => (
+                        <option key={chat.session_id} value={chat.session_id}>
+                          {chat.title || "(無題の会話)"}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onOpenChatInAgents(activeChat.session_id)}
+                      aria-label="エージェント画面で開く"
+                      data-testid="chat-open-fullscreen"
+                      className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-hidden">
+                    <AgentChatWorkspace
+                      key={activeChat.session_id}
+                      variant="embedded"
+                      sessionId={activeChat.session_id}
+                      notebookId={notebookId}
+                      notebookSources={detail.sources}
+                      notebookSourcesError={null}
+                    />
+                  </div>
+                </>
+              ) : (
+                chatsVisited && (
+                  <ChatsTab
+                    notebook={notebook}
+                    chats={detail.chats}
+                    onChanged={load}
+                    onOpenChat={setActiveChatSessionId}
+                  />
+                )
+              )}
+            </div>
           </div>
         </section>
       </div>

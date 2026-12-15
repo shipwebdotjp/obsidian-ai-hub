@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import AgentsPage from "../AgentsPage";
+import AgentChatWorkspace from "../AgentChatWorkspace";
 import {
   LAST_VIEWED_SESSION_STORAGE_KEY,
   readLastViewedSessionId,
@@ -3118,5 +3119,71 @@ describe("AgentsPage handoff refs", () => {
         "?session_id=asess_456",
       );
     });
+  });
+});
+
+describe("AgentChatWorkspace embedded", () => {
+  it("loads the notebook session without the sidebar and sends a message to it", async () => {
+    const user = userEvent.setup();
+    const nbSession = {
+      ...sampleSession,
+      session_id: "asess_nb",
+      title: "Notebookの相談",
+    };
+    // Notebook 会話は通常の一覧APIには含まれない。
+    mockListSessions.mockResolvedValue({ sessions: [] });
+    mockGetSessionDetail.mockImplementation(async (sessionId) => {
+      if (sessionId === "asess_nb") {
+        return {
+          session: nbSession,
+          agent: sampleAgent,
+          messages: [
+            {
+              message_id: "msg_nb_1",
+              session_id: "asess_nb",
+              sequence: 1,
+              role: "user",
+              content: "Notebookの資料について教えて",
+              created_at: "2026-08-20T00:00:00Z",
+            },
+            {
+              message_id: "msg_nb_2",
+              session_id: "asess_nb",
+              sequence: 2,
+              role: "assistant",
+              content: "資料の要点は次のとおりです。",
+              created_at: "2026-08-20T00:00:01Z",
+            },
+          ],
+          runs: [],
+        };
+      }
+      return { session: sampleSession, agent: sampleAgent, messages: [], runs: [] };
+    });
+    mockRunSuccess({ sessionId: "asess_nb" });
+
+    render(
+      <MemoryRouter initialEntries={["/notebooks/nb1"]}>
+        <AgentChatWorkspace
+          variant="embedded"
+          sessionId="asess_nb"
+          notebookId="nb1"
+          notebookSources={[]}
+          notebookSourcesError={null}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("資料の要点は次のとおりです。")).toBeInTheDocument();
+    expect(screen.queryByText("会話履歴")).not.toBeInTheDocument();
+    // Notebook 会話は `/agents` の最終表示セッションとして記録しない。
+    expect(readLastViewedSessionId()).toBeNull();
+
+    const input = await screen.findByPlaceholderText(/^メッセージを入力/);
+    await user.type(input, "もう少し詳しく");
+    await user.click(screen.getByRole("button", { name: "送信" }));
+
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalled());
+    expect(mockStartRun.mock.calls[0]?.[0]).toBe("asess_nb");
   });
 });

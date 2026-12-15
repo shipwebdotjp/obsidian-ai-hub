@@ -23,7 +23,27 @@ vi.mock("./NotesTab", () => ({
   default: () => <div data-testid="notes-tab" />,
 }));
 vi.mock("./ChatsTab", () => ({
-  default: () => <div data-testid="chats-tab" />,
+  default: ({
+    onOpenChat,
+  }: {
+    onOpenChat: (sessionId: string) => void;
+  }) => (
+    <div data-testid="chats-tab">
+      <button
+        type="button"
+        data-testid="chats-tab-open"
+        onClick={() => onOpenChat("s1")}
+      >
+        open
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock("../agents/AgentChatWorkspace", () => ({
+  default: ({ sessionId }: { sessionId: string }) => (
+    <div data-testid="embedded-chat" data-session={sessionId} />
+  ),
 }));
 
 import {
@@ -49,22 +69,29 @@ const DETAIL: NotebookDetailResponse = {
   },
   sources: [],
   notes: [],
-  chats: [],
+  chats: [
+    {
+      session_id: "s1",
+      agent_id: "a1",
+      title: "構成の相談",
+      updated_at: "2026-01-03T00:00:00Z",
+    },
+  ],
 };
 
 function renderPanel() {
   const onChanged = vi.fn().mockResolvedValue(undefined);
-  const onOpenChat = vi.fn();
+  const onOpenChatInAgents = vi.fn();
   const onBack = vi.fn();
   render(
     <NotebookDetailPanel
       notebookId="nb1"
       onChanged={onChanged}
-      onOpenChat={onOpenChat}
+      onOpenChatInAgents={onOpenChatInAgents}
       onBack={onBack}
     />,
   );
-  return { onChanged, onOpenChat, onBack };
+  return { onChanged, onOpenChatInAgents, onBack };
 }
 
 beforeEach(() => {
@@ -150,6 +177,39 @@ describe("NotebookDetailPanel", () => {
       "hidden",
     );
     expect(screen.getByTestId("notebook-pane-notes")).toHaveClass("hidden");
+  });
+
+  it("opens a chat embedded in the pane and can open it in the agents screen", async () => {
+    const user = userEvent.setup();
+    const { onOpenChatInAgents } = renderPanel();
+    await screen.findByTestId("chats-tab");
+
+    await user.click(screen.getByTestId("chats-tab-open"));
+
+    const embedded = await screen.findByTestId("embedded-chat");
+    expect(embedded).toHaveAttribute("data-session", "s1");
+    expect(screen.getByTestId("chat-session-select")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("chat-open-fullscreen"));
+    expect(onOpenChatInAgents).toHaveBeenCalledWith("s1");
+  });
+
+  it("resizes the sources pane with the separator keyboard", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await screen.findByTestId("sources-tab");
+
+    const separators = screen.getAllByRole("separator");
+    expect(separators).toHaveLength(2);
+    expect(screen.getByTestId("notebook-pane-sources")).toHaveStyle({
+      width: "320px",
+    });
+
+    separators[0]?.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByTestId("notebook-pane-sources")).toHaveStyle({
+      width: "336px",
+    });
   });
 
   it("archives an active notebook", async () => {

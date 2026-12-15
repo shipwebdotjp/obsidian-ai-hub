@@ -40,6 +40,7 @@ export function useAgentsCatalog({
   onCreateFormOpened,
 }: UseAgentsCatalogOptions) {
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [isLoadingAgents, setIsLoadingAgents] = useState(true);
   const [availableTools, setAvailableTools] = useState<AgentTool[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
 
@@ -132,6 +133,8 @@ export function useAgentsCatalog({
       }
     } catch (e: unknown) {
       onActionError(getErrorMessage(e, "エージェントまたはツールの読み込みに失敗しました。"));
+    } finally {
+      setIsLoadingAgents(false);
     }
   };
 
@@ -336,6 +339,7 @@ export function useAgentsCatalog({
 
   return {
     agents,
+    isLoadingAgents,
     availableTools,
     selectedAgentId,
     setSelectedAgentId,

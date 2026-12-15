@@ -43,6 +43,9 @@ export type PaneResizeHandleProps = {
 
 const HANDLE_WIDTH = 6;
 
+/** SplitHandle（`w-1.5`）の幅。ペイン幅の予算計算で共有する。 */
+export const PANE_HANDLE_WIDTH = HANDLE_WIDTH;
+
 /** 一覧:詳細の既定比率（一覧 約33% / 詳細 約67%）。 */
 export const DEFAULT_LIST_RATIO = "33.3333%";
 

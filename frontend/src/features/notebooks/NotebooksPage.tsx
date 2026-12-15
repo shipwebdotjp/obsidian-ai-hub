@@ -53,7 +53,7 @@ export default function NotebooksPage() {
     setRefreshKey((v) => v + 1);
   };
 
-  const handleOpenChat = (sessionId: string) => {
+  const handleOpenChatInAgents = (sessionId: string) => {
     const params = new URLSearchParams({ session_id: sessionId });
     // エージェント画面の composer に Notebook の資料候補を渡す。
     if (notebookId) params.set("notebook_id", notebookId);
@@ -66,7 +66,7 @@ export default function NotebooksPage() {
         <NotebookDetailPanel
           notebookId={notebookId}
           onChanged={handleChanged}
-          onOpenChat={handleOpenChat}
+          onOpenChatInAgents={handleOpenChatInAgents}
           onBack={() => navigate(ROUTES.NOTEBOOKS)}
         />
       </div>
