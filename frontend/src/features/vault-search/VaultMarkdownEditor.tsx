@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { FilePlus2, Pencil, RefreshCw } from "lucide-react";
 import {
   createVaultFile,
@@ -20,6 +26,8 @@ export interface VaultMarkdownEditorProps {
   notify: (msg: string, kind?: "info" | "error") => void;
   /** 編集ボタンと編集モードを表示する。既定は閲覧専用。 */
   editable?: boolean;
+  /** 編集ボタンと同じ行に並べる呼び出し元の操作ボタン。 */
+  headerActions?: ReactNode;
   onMetaChange?: (meta: VaultMarkdownMeta) => void;
   onSaved?: () => void;
   /** 未保存の編集があるかを通知する。 */
@@ -60,6 +68,7 @@ export default function VaultMarkdownEditor({
   vaultId,
   notify,
   editable = false,
+  headerActions,
   onMetaChange,
   onSaved,
   onDirtyChange,
@@ -372,23 +381,31 @@ export default function VaultMarkdownEditor({
   const { frontmatter, body } = parseNoteContent(content);
   const saveBlocked =
     saving || creating || conflict !== null || missing || revision === null;
+  const canEdit =
+    editable && revision !== null && mode === "view" && !loading && !loadError;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-slate-500">本文</h3>
-        {editable && revision !== null && mode === "view" && !loading && !loadError && (
-          <button
-            type="button"
-            onClick={startEdit}
-            data-testid="vault-editor-edit"
-            className="inline-flex cursor-pointer items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            編集
-          </button>
-        )}
-      </div>
+      {(headerActions || canEdit) && (
+        <div
+          className={`mb-2 flex flex-wrap items-center gap-2 ${
+            headerActions ? "justify-between" : "justify-end"
+          }`}
+        >
+          {headerActions && <div className="min-w-0">{headerActions}</div>}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={startEdit}
+              data-testid="vault-editor-edit"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              編集
+            </button>
+          )}
+        </div>
+      )}
 
       {heldDraft !== null && mode === "view" && !loading && (
         <div
@@ -440,7 +457,12 @@ export default function VaultMarkdownEditor({
       )}
 
       {!loading && !loadError && mode === "view" && (
-        <div className="flex-1 overflow-y-auto text-sm leading-relaxed text-slate-800">
+        <div
+          role="region"
+          aria-label="Markdown本文"
+          tabIndex={0}
+          className="flex-1 overflow-y-auto text-sm leading-relaxed text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400"
+        >
           {frontmatter && (
             <pre className="mb-4 whitespace-pre-wrap break-words rounded border border-slate-200 bg-slate-50 p-3 text-xs font-mono text-slate-700">
               {frontmatter}

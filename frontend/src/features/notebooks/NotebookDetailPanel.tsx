@@ -492,6 +492,7 @@ export default function NotebookDetailPanel({
               notes={detail.notes}
               onChanged={load}
               notify={notify}
+              isNarrow={isNarrow}
             />
           </div>
         </section>

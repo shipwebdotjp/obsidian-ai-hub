@@ -17,6 +17,8 @@ export interface NotesTabProps {
   notes: NotebookNoteItem[];
   onChanged: () => Promise<void> | void;
   notify: (msg: string, kind?: "info" | "error") => void;
+  /** 狭幅時はツールバーの操作をアイコンのみにし、高さを抑える。 */
+  isNarrow?: boolean;
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -44,6 +46,7 @@ export default function NotesTab({
   notes,
   onChanged,
   notify,
+  isNarrow = false,
 }: NotesTabProps) {
   const [selected, setSelected] = useState<SelectedNote | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -227,8 +230,9 @@ export default function NotesTab({
     }
   };
 
-  const toolbarButtonClassName =
-    "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50";
+  const toolbarButtonClassName = `inline-flex shrink-0 cursor-pointer items-center justify-center rounded border border-slate-300 bg-white text-[11px] text-slate-700 hover:bg-slate-50 ${
+    isNarrow ? "h-9 w-9" : "gap-1 px-2 py-1"
+  }`;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -270,21 +274,25 @@ export default function NotesTab({
         <button
           type="button"
           onClick={() => setPickerOpen(true)}
+          aria-label={isNarrow ? "既存を関連付け" : undefined}
+          title={isNarrow ? "既存を関連付け" : undefined}
           data-testid="note-picker-open"
           className={toolbarButtonClassName}
         >
           <Link2 className="h-3.5 w-3.5" />
-          既存を関連付け
+          {!isNarrow && "既存を関連付け"}
         </button>
         <button
           type="button"
           onClick={() => setCreateOpen((open) => !open)}
           aria-expanded={createOpen}
+          aria-label={isNarrow ? "新規ノート" : undefined}
+          title={isNarrow ? "新規ノート" : undefined}
           data-testid="note-create-toggle"
           className={toolbarButtonClassName}
         >
           <FilePlus2 className="h-3.5 w-3.5" />
-          新規ノート
+          {!isNarrow && "新規ノート"}
         </button>
         {selectedNoteItem && (
           <button
@@ -293,7 +301,9 @@ export default function NotesTab({
             disabled={busyNoteId === selectedNoteItem.notebook_note_id}
             aria-label="ノートの関連付けを外す"
             data-testid="note-remove"
-            className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+            className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50 ${
+              isNarrow ? "h-9 w-9" : "h-6 w-6"
+            }`}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>

@@ -57,82 +57,74 @@ export default function VaultNoteDetailPanel({
 
   const effectiveVaultId = vaultId ?? meta?.vaultId ?? null;
 
+  const actionButtons = (
+    <>
+      <button
+        type="button"
+        onClick={handleOpenInObsidian}
+        className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+      >
+        Obsidian で開く
+      </button>
+      <button
+        type="button"
+        onClick={() => setLinkOpen(true)}
+        disabled={!relativePath || !effectiveVaultId}
+        data-testid="notebook-link-open"
+        className="cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+      >
+        Notebookへ関連付け
+      </button>
+    </>
+  );
+
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">
-      <div
-        role={compact ? "group" : undefined}
-        aria-label={
-          compact
-            ? relativePath
-              ? `${relativePath} の操作`
-              : "ノートの操作"
-            : undefined
-        }
-        className={
-          compact ? "mb-2 flex flex-wrap items-center gap-2" : "mb-4 space-y-2"
-        }
-      >
-        {!compact && (
-          <>
-            <h2 className="text-base font-semibold text-slate-900">詳細</h2>
-            <table
-              data-testid="vault-note-meta"
-              className="w-full text-xs text-slate-600"
-            >
-              <tbody>
-                {score !== undefined && (
-                  <tr>
-                    <td className="pr-3 font-medium w-20">Score</td>
-                    <td className="font-mono">{formatScore(score)}</td>
-                  </tr>
-                )}
-                {relativePath && (
-                  <tr>
-                    <td className="pr-3 font-medium">Path</td>
-                    <td>{relativePath}</td>
-                  </tr>
-                )}
-                {chunkIndex !== undefined && chunkIndex !== null && (
-                  <tr>
-                    <td className="pr-3 font-medium">Chunk</td>
-                    <td>{chunkIndex}</td>
-                  </tr>
-                )}
-                {mtime !== undefined && mtime !== null && (
-                  <tr>
-                    <td className="pr-3 font-medium">Modified</td>
-                    <td>{formatMtime(mtime)}</td>
-                  </tr>
-                )}
-                {meta?.vaultName && (
-                  <tr>
-                    <td className="pr-3 font-medium">Vault</td>
-                    <td>{meta.vaultName}</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </>
-        )}
-        <button
-          type="button"
-          onClick={handleOpenInObsidian}
-          className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
-        >
-          Obsidian で開く
-        </button>
-        <button
-          type="button"
-          onClick={() => setLinkOpen(true)}
-          disabled={!relativePath || !effectiveVaultId}
-          data-testid="notebook-link-open"
-          className={`cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50${
-            compact ? "" : " ml-2"
-          }`}
-        >
-          Notebookへ関連付け
-        </button>
-      </div>
+      {!compact && (
+        <div className="mb-4 space-y-2">
+          <h2 className="text-base font-semibold text-slate-900">詳細</h2>
+          <table
+            data-testid="vault-note-meta"
+            className="w-full text-xs text-slate-600"
+          >
+            <tbody>
+              {score !== undefined && (
+                <tr>
+                  <td className="pr-3 font-medium w-20">Score</td>
+                  <td className="font-mono">{formatScore(score)}</td>
+                </tr>
+              )}
+              {relativePath && (
+                <tr>
+                  <td className="pr-3 font-medium">Path</td>
+                  <td>{relativePath}</td>
+                </tr>
+              )}
+              {chunkIndex !== undefined && chunkIndex !== null && (
+                <tr>
+                  <td className="pr-3 font-medium">Chunk</td>
+                  <td>{chunkIndex}</td>
+                </tr>
+              )}
+              {mtime !== undefined && mtime !== null && (
+                <tr>
+                  <td className="pr-3 font-medium">Modified</td>
+                  <td>{formatMtime(mtime)}</td>
+                </tr>
+              )}
+              {meta?.vaultName && (
+                <tr>
+                  <td className="pr-3 font-medium">Vault</td>
+                  <td>{meta.vaultName}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          <div className="flex flex-wrap items-center gap-2">
+            {actionButtons}
+          </div>
+        </div>
+      )}
       <div
         className={`flex-1 flex flex-col min-h-0${compact ? "" : " mt-4"}`}
       >
@@ -141,6 +133,19 @@ export default function VaultNoteDetailPanel({
           vaultId={vaultId}
           notify={notify}
           editable={editable}
+          headerActions={
+            compact ? (
+              <div
+                role="group"
+                aria-label={
+                  relativePath ? `${relativePath} の操作` : "ノートの操作"
+                }
+                className="flex flex-wrap items-center gap-2"
+              >
+                {actionButtons}
+              </div>
+            ) : undefined
+          }
           onMetaChange={setMeta}
           onSaved={onSaved}
           onDirtyChange={onDirtyChange}
