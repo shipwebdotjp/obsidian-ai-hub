@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
   addNotebookPastedText,
+  addNotebookWebExtractSource,
   enqueueNotebookFetch,
   getNotebookFetchJob,
   pinNotebookPassage,
@@ -170,6 +171,13 @@ export default function SourcesTab({
     useState<NotebookSourceContextPolicy>("manual");
   const [uploadSaving, setUploadSaving] = useState(false);
 
+  const [webOpen, setWebOpen] = useState(false);
+  const [webUrl, setWebUrl] = useState("");
+  const [webTitle, setWebTitle] = useState("");
+  const [webPolicy, setWebPolicy] =
+    useState<NotebookSourceContextPolicy>("manual");
+  const [webSaving, setWebSaving] = useState(false);
+
   // 保存済み brief が変わったら下書きも追従する（自分の保存直後は同じ値）。
   // Notebook を切り替えたときは、brief が同じ空文字でも前の下書きを残さない。
   useEffect(() => {
@@ -188,14 +196,22 @@ export default function SourcesTab({
     setManualTitle("");
     setManualExcerpt("");
     setManualPolicy("manual");
+    setManualSaving(false);
     setPastedOpen(false);
     setPastedTitle("");
     setPastedText("");
     setPastedPolicy("manual");
+    setPastedSaving(false);
     setUploadOpen(false);
     setUploadFile(null);
     setUploadTitle("");
     setUploadPolicy("manual");
+    setUploadSaving(false);
+    setWebOpen(false);
+    setWebUrl("");
+    setWebTitle("");
+    setWebPolicy("manual");
+    setWebSaving(false);
   }, [notebookId]);
 
   const clearPollTimer = (sourceId?: string) => {
@@ -236,6 +252,15 @@ export default function SourcesTab({
     pinnedBySource.set(pin.source_id, list);
   }
 
+  const refreshAfterAdd = async (generation: number) => {
+    try {
+      await onChanged();
+    } catch (err) {
+      if (generation !== pollGeneration.current) return;
+      notify(errorMessage(err, "資料一覧の更新に失敗しました。"), "error");
+    }
+  };
+
   const handleSearch = async () => {
     const q = query.trim();
     if (!q || searching) return;
@@ -256,12 +281,14 @@ export default function SourcesTab({
   const handleRegister = async (candidate: SourceCandidate) => {
     const key = `${candidate.provider_kind}:${candidate.canonical_key}`;
     if (registeringKey) return;
+    const generation = pollGeneration.current;
     setRegisteringKey(key);
     try {
       await registerNotebookSource(notebookId, {
         candidate,
         context_policy: "manual",
       });
+      if (generation !== pollGeneration.current) return;
       setResults((prev) =>
         prev.filter(
           (item) =>
@@ -269,11 +296,12 @@ export default function SourcesTab({
         ),
       );
       notify("資料をNotebookに追加しました。", "info");
-      await onChanged();
+      await refreshAfterAdd(generation);
     } catch (err) {
+      if (generation !== pollGeneration.current) return;
       notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
     } finally {
-      setRegisteringKey(null);
+      if (generation === pollGeneration.current) setRegisteringKey(null);
     }
   };
 
@@ -285,6 +313,7 @@ export default function SourcesTab({
       notify("URLを入力してください。", "error");
       return;
     }
+    const generation = pollGeneration.current;
     setManualSaving(true);
     try {
       const candidate: SourceCandidate = {
@@ -298,16 +327,18 @@ export default function SourcesTab({
         candidate,
         context_policy: manualPolicy,
       });
+      if (generation !== pollGeneration.current) return;
       setManualUrl("");
       setManualTitle("");
       setManualExcerpt("");
       setManualOpen(false);
       notify("資料をNotebookに追加しました。", "info");
-      await onChanged();
+      await refreshAfterAdd(generation);
     } catch (err) {
+      if (generation !== pollGeneration.current) return;
       notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
     } finally {
-      setManualSaving(false);
+      if (generation === pollGeneration.current) setManualSaving(false);
     }
   };
 
@@ -325,6 +356,7 @@ export default function SourcesTab({
       );
       return;
     }
+    const generation = pollGeneration.current;
     setPastedSaving(true);
     try {
       await addNotebookPastedText(notebookId, {
@@ -332,15 +364,17 @@ export default function SourcesTab({
         text: pastedText,
         context_policy: pastedPolicy,
       });
+      if (generation !== pollGeneration.current) return;
       setPastedTitle("");
       setPastedText("");
       setPastedOpen(false);
       notify("資料をNotebookに追加しました。", "info");
-      await onChanged();
+      await refreshAfterAdd(generation);
     } catch (err) {
+      if (generation !== pollGeneration.current) return;
       notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
     } finally {
-      setPastedSaving(false);
+      if (generation === pollGeneration.current) setPastedSaving(false);
     }
   };
 
@@ -366,6 +400,7 @@ export default function SourcesTab({
       );
       return;
     }
+    const generation = pollGeneration.current;
     setUploadSaving(true);
     try {
       await uploadNotebookFile(notebookId, {
@@ -373,15 +408,17 @@ export default function SourcesTab({
         title: uploadTitle.trim() || undefined,
         context_policy: uploadPolicy,
       });
+      if (generation !== pollGeneration.current) return;
       setUploadFile(null);
       setUploadTitle("");
       setUploadOpen(false);
       notify("資料をNotebookに追加しました。", "info");
-      await onChanged();
+      await refreshAfterAdd(generation);
     } catch (err) {
+      if (generation !== pollGeneration.current) return;
       notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
     } finally {
-      setUploadSaving(false);
+      if (generation === pollGeneration.current) setUploadSaving(false);
     }
   };
 
@@ -517,6 +554,17 @@ export default function SourcesTab({
     }
   };
 
+  const seedFetchJob = (sourceId: string, jobId: string, state: string) => {
+    setFetchJobs((prev) => ({
+      ...prev,
+      [sourceId]: {
+        jobId,
+        state,
+        inProgress: state === "pending" || state === "fetching",
+      },
+    }));
+  };
+
   const handleFetch = async (item: NotebookSourceItem) => {
     const sourceId = item.source.source_id;
     if (busySourceId) return;
@@ -525,14 +573,7 @@ export default function SourcesTab({
     try {
       const job = await enqueueNotebookFetch(notebookId, sourceId);
       if (generation !== pollGeneration.current) return;
-      setFetchJobs((prev) => ({
-        ...prev,
-        [sourceId]: {
-          jobId: job.job_id,
-          state: job.state,
-          inProgress: job.state === "pending" || job.state === "fetching",
-        },
-      }));
+      seedFetchJob(sourceId, job.job_id, job.state);
       notify("全文取得を受け付けました。", "info");
       await readFetchJob(sourceId, job.job_id);
     } catch (err) {
@@ -552,6 +593,49 @@ export default function SourcesTab({
       await readFetchJob(sourceId, job.jobId);
     } finally {
       setFetchRefreshing(null);
+    }
+  };
+
+  const handleWebAdd = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (webSaving) return;
+    const url = webUrl.trim();
+    if (!url) {
+      notify("URLを入力してください。", "error");
+      return;
+    }
+    const generation = pollGeneration.current;
+    setWebSaving(true);
+    try {
+      const result = await addNotebookWebExtractSource(notebookId, {
+        url,
+        title: webTitle.trim() || undefined,
+        context_policy: webPolicy,
+      });
+      if (generation !== pollGeneration.current) return;
+      setWebUrl("");
+      setWebTitle("");
+      setWebOpen(false);
+      const sourceId = result.source.source_id;
+      const job = result.fetch_job;
+      if (job?.job_id) {
+        seedFetchJob(sourceId, job.job_id, job.state);
+      }
+      notify(
+        job
+          ? "Webページを追加し、全文取得を開始しました。"
+          : "資料をNotebookに追加しました。",
+        "info",
+      );
+      await refreshAfterAdd(generation);
+      if (generation === pollGeneration.current && job?.job_id) {
+        void readFetchJob(sourceId, job.job_id);
+      }
+    } catch (err) {
+      if (generation !== pollGeneration.current) return;
+      notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
+    } finally {
+      if (generation === pollGeneration.current) setWebSaving(false);
     }
   };
 
@@ -760,11 +844,64 @@ export default function SourcesTab({
         <div className="mt-3 border-t border-slate-100 pt-2">
           <button
             type="button"
+            onClick={() => setWebOpen((v) => !v)}
+            aria-expanded={webOpen}
+            data-testid="web-form-toggle"
+            className="cursor-pointer text-xs font-medium text-blue-700 hover:underline"
+          >
+            WebページをURLで追加（全文取得）
+          </button>
+          {webOpen && (
+            <form onSubmit={handleWebAdd} className="mt-2 space-y-2">
+              <p className="text-[10px] text-slate-500">
+                URLを登録し、Tavilyで本文を取得します。外部サービスへURLが送信されます。
+              </p>
+              <input
+                type="url"
+                value={webUrl}
+                onChange={(e) => setWebUrl(e.target.value)}
+                placeholder="https://example.com/..."
+                aria-label="WebページのURL"
+                data-testid="web-url"
+                className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
+              />
+              <input
+                type="text"
+                value={webTitle}
+                onChange={(e) => setWebTitle(e.target.value)}
+                placeholder="題名（任意）"
+                aria-label="Webページ資料の題名"
+                data-testid="web-title"
+                className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <RegisterPolicySelect
+                  value={webPolicy}
+                  onChange={setWebPolicy}
+                  ariaLabel="Webページ資料の文脈ポリシー"
+                  testId="web-policy"
+                />
+                <button
+                  type="submit"
+                  disabled={webSaving || !webUrl.trim()}
+                  data-testid="web-submit"
+                  className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {webSaving ? "追加中…" : "追加して全文取得"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        <div className="mt-2 border-t border-slate-100 pt-2">
+          <button
+            type="button"
             onClick={() => setManualOpen((v) => !v)}
             data-testid="manual-form-toggle"
             className="cursor-pointer text-xs font-medium text-blue-700 hover:underline"
           >
-            URLを手入力して追加
+            参照URLのみ追加（本文取得なし）
           </button>
           {manualOpen && (
             <form onSubmit={handleManualAdd} className="mt-2 space-y-2">

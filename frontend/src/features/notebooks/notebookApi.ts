@@ -10,6 +10,7 @@ import {
 import type {
   AddNotebookNotePayload,
   AddNotebookPastedTextPayload,
+  AddNotebookWebExtractSourcePayload,
   CreateNotebookChatPayload,
   CreateNotebookPayload,
   Notebook,
@@ -25,6 +26,7 @@ import type {
   NotebookSourceContextPolicy,
   NotebookSourceItem,
   NotebookStatus,
+  NotebookWebExtractSourceResponse,
   SourceCandidate,
   UpdateNotebookPayload,
 } from "./types";
@@ -133,6 +135,21 @@ export function uploadNotebookFile(
   return apiPostForm<unknown>(
     `${notebookPath(notebookId)}/sources/upload`,
     form,
+  );
+}
+
+/** Register a Web URL and enqueue its automatic Tavily full-text fetch. */
+export function addNotebookWebExtractSource(
+  notebookId: string,
+  payload: AddNotebookWebExtractSourcePayload,
+): Promise<NotebookWebExtractSourceResponse> {
+  return apiPost<NotebookWebExtractSourceResponse>(
+    `${notebookPath(notebookId)}/sources/web-extract`,
+    {
+      url: payload.url,
+      title: payload.title?.trim() || undefined,
+      context_policy: payload.context_policy ?? "manual",
+    },
   );
 }
 

@@ -19,6 +19,10 @@ The kinds currently registered are:
     User-uploaded TXT/MD/PDF/DOCX file. Extraction uses the shared
     :mod:`obsidian_ai_hub.documents.extraction` module; the original file and
     extracted full text are stored in the application-owned content store.
+``web_extract``
+    User-registered http(s) URL fetched through the shared Tavily Extract
+    service. Registration and the first full-text fetch job are created
+    together; the extracted content reuses the ``full_text``/Passage index.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ VECTORSEARCH_PROVIDER_KIND = "vectorsearch"
 MANUAL_PROVIDER_KIND = "manual"
 PASTED_TEXT_PROVIDER_KIND = "pasted_text"
 UPLOADED_FILE_PROVIDER_KIND = "uploaded_file"
+WEB_EXTRACT_PROVIDER_KIND = "web_extract"
 
 
 @dataclass(frozen=True)
@@ -67,6 +72,10 @@ _PROVIDERS: dict[str, ProviderCapabilities] = {
     UPLOADED_FILE_PROVIDER_KIND: ProviderCapabilities(
         provider_kind=UPLOADED_FILE_PROVIDER_KIND,
         supports_ingest=True,
+    ),
+    WEB_EXTRACT_PROVIDER_KIND: ProviderCapabilities(
+        provider_kind=WEB_EXTRACT_PROVIDER_KIND,
+        supports_fetch=True,
     ),
 }
 

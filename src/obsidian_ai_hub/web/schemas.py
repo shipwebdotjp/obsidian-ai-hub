@@ -3025,6 +3025,13 @@ class NotebookPastedTextRequest(BaseModel):
     context_policy: Literal["manual", "retrievable"] = "manual"
 
 
+class NotebookWebExtractSourceRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    url: str = Field(..., min_length=1)
+    title: Optional[str] = None
+    context_policy: Literal["manual", "retrievable"] = "manual"
+
+
 class NotebookSourcePolicyRequest(BaseModel):
     model_config = {"extra": "forbid"}
     context_policy: Literal["manual", "retrievable", "pinned"]
@@ -3130,6 +3137,13 @@ class NotebookFetchEnqueueResponse(BaseModel):
     job_id: str
     source_id: str
     state: str
+
+
+class NotebookWebExtractSourceResponse(BaseModel):
+    source: NotebookSourceSummary
+    representation: Optional[NotebookRepresentationSummary] = None
+    notebook_source: NotebookSourceMembership
+    fetch_job: Optional[NotebookFetchEnqueueResponse] = None
 
 
 class NotebookFetchError(BaseModel):

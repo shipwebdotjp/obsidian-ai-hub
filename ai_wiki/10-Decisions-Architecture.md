@@ -1225,3 +1225,13 @@ Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.7
   を一か所に固定する。Notebook の `uploaded_file` ingest はこの関数を呼ぶだけにし、将来の AI
   エージェント添付ファイルも同じ関数を再利用する。抽出はストレージ・ネットワークに触れない純粋
   処理とし、スキャン PDF は `ocr_required` で拒否する。
+- **追記（2026-12-15）Web-Extract の共通 Tavily 層と登録＋自動取得**: `manual` URL 参照とは
+  別に `web_extract` Provider を追加し、`POST /notebooks/{id}/sources/web-extract` の1操作で
+  URL 登録・membership・pending Representation・fetch job を1 transaction で作成して自動取得
+  する。既存 Agent `web_extract` ツールは `obsidian_ai_hub.web_extract` の型付き
+  `extract_web_pages` / `normalize_web_url` を共有し、Notebook Provider が LangChain ツール出力
+  を解析しない。外部送信は利用者の明示操作時のみ、URL は http(s)・非ローカル・credentials なし
+  に限定する。取得 worker は `notebooks/fetch_worker.py` で queued job を処理し、成功後に
+  `passages.index_representation` を呼ぶ。Tavily 失敗時は failed Representation を残し、旧
+  ready 版は維持して既存 `/fetch` で再取得できる。これによりエージェント添付・Notebook の双方が
+  同じ Tavily 依存・URL 規則・エラーコードを共有する。

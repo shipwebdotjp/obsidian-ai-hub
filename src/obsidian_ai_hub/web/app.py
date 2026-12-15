@@ -197,6 +197,7 @@ def create_app(
 
         from obsidian_ai_hub.web.services import notebooks as notebooks_service
         from obsidian_ai_hub.notebooks import fetch as notebook_fetch
+        from obsidian_ai_hub.notebooks import fetch_worker as notebook_fetch_worker
         from obsidian_ai_hub.notebooks import representations as notebook_reps
         from obsidian_ai_hub.database import get_db_connection
 
@@ -227,7 +228,11 @@ def create_app(
             _enqueue_notebook_fetch, _read_notebook_fetch_job
         )
 
-        async with run_worker_lifespan(), reaper_lifespan():
+        async with (
+            run_worker_lifespan(),
+            reaper_lifespan(),
+            notebook_fetch_worker.notebook_fetch_worker_lifespan(),
+        ):
             yield
 
     app = FastAPI(

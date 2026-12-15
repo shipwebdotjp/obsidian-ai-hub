@@ -40,6 +40,10 @@ def _raise_http(exc: Exception) -> None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
+    if isinstance(exc, notebook_service.WebExtractNotConfigured):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     if isinstance(exc, notebook_service.NotebookArchived):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
@@ -216,6 +220,25 @@ async def add_notebook_uploaded_file(notebook_id: str, request: Request):
         )
     except HTTPException:
         raise
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.post(
+    "/notebooks/{notebook_id}/sources/web-extract",
+    response_model=schemas.NotebookWebExtractSourceResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def add_notebook_web_extract_source(
+    notebook_id: str, body: schemas.NotebookWebExtractSourceRequest
+):
+    try:
+        return notebook_service.add_web_extract_source(
+            notebook_id,
+            body.url,
+            title=body.title,
+            context_policy=body.context_policy,
+        )
     except Exception as exc:
         _raise_http(exc)
 

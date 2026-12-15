@@ -81,9 +81,11 @@ Notebook の初期版（[Notebook 実装計画](../notebook/plan.md)）では、
   ファイル（PDF/DOCX）も同じ依存・検証・上限・metadata 契約を再利用する。スキャン PDF の OCR は
   未対応（`ocr_required` で拒否）。詳細は
   [Notebook 実装計画](../notebook/plan.md#追加拡張--source-種別とユーザー入力資料)。
-- **Web-Extract（Phase D）**: URL からサーバーが本文を取得・抽出する Provider を `manual` の
-  URL 参照とは別に追加する。SSRF・リダイレクト・サイズ・MIME・allowlist の境界を設計し、既存の
-  `full_text`・Passage・索引パイプラインを再利用する。それまでは任意 URL の自動取得は行わない。
+- **Web-Extract（Phase D）**: 実装済み（Provider `web_extract`）。URL 登録と最初の全文取得
+  job を1操作・1 transaction で作成し、既存 Agent `web_extract` ツールと共通の型付き Tavily
+  クライアント（`obsidian_ai_hub.web_extract`）を使う。取得結果は既存の `full_text`・Passage・
+  索引パイプラインを再利用し、失敗時は旧 ready 版を維持して再取得可能。詳細は
+  [Notebook 実装計画](../notebook/plan.md#追加拡張--source-種別とユーザー入力資料)。
 - **引用を Vault ノートへ挿入する補助**: 出典付きの引用を人間が確認してノートへ保存する導線。
   Agent による Vault 本文の直接編集は緩めない。
 - **明示確認付きの会話要約保存**: 会話内容を自動で Vault へ書き出さず、利用者が確認した要約だけを

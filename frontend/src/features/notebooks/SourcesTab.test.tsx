@@ -5,11 +5,14 @@ import SourcesTab from "./SourcesTab";
 import {
   PASTED_TEXT_SOURCE_PROVIDER_KIND,
   UPLOADED_FILE_SOURCE_PROVIDER_KIND,
+  WEB_EXTRACT_SOURCE_PROVIDER_KIND,
 } from "./types";
 import type { NotebookSourceItem, SourceCandidate } from "./types";
 
 vi.mock("./notebookApi", () => ({
   addNotebookPastedText: vi.fn(),
+  addNotebookWebExtractSource: vi.fn(),
+  getNotebookFetchJob: vi.fn(),
   registerNotebookSource: vi.fn(),
   removeNotebookSource: vi.fn(),
   searchNotebookProvider: vi.fn(),
@@ -19,6 +22,8 @@ vi.mock("./notebookApi", () => ({
 
 import {
   addNotebookPastedText,
+  addNotebookWebExtractSource,
+  getNotebookFetchJob,
   registerNotebookSource,
   removeNotebookSource,
   searchNotebookProvider,
@@ -27,6 +32,8 @@ import {
 } from "./notebookApi";
 
 const mockPaste = vi.mocked(addNotebookPastedText);
+const mockWeb = vi.mocked(addNotebookWebExtractSource);
+const mockGetJob = vi.mocked(getNotebookFetchJob);
 const mockRegister = vi.mocked(registerNotebookSource);
 const mockRemove = vi.mocked(removeNotebookSource);
 const mockSearch = vi.mocked(searchNotebookProvider);
@@ -99,6 +106,43 @@ beforeEach(() => {
   mockRemove.mockResolvedValue(undefined);
   mockUpdatePolicy.mockResolvedValue({});
   mockUpload.mockResolvedValue({});
+  mockGetJob.mockResolvedValue({
+    job_id: "job1",
+    source_id: "src-web",
+    state: "ready",
+    in_progress: false,
+    latest_representation: null,
+    representations: [],
+  });
+  mockWeb.mockResolvedValue({
+    source: {
+      source_id: "src-web",
+      provider_kind: WEB_EXTRACT_SOURCE_PROVIDER_KIND,
+      canonical_key: "https://example.com/page",
+      normalized_url: "https://example.com/page",
+      title: "Web資料",
+      language: null,
+    },
+    representation: {
+      representation_id: "rep-web",
+      kind: "full_text",
+      status: "pending",
+    },
+    notebook_source: {
+      notebook_source_id: "nbs-web",
+      notebook_id: "nb1",
+      source_id: "src-web",
+      display_order: 0,
+      context_policy: "retrievable",
+      added_at: "2026-01-01T00:00:00Z",
+      removed_at: null,
+    },
+    fetch_job: {
+      job_id: "job1",
+      source_id: "src-web",
+      state: "pending",
+    },
+  });
 });
 
 describe("SourcesTab", () => {
@@ -246,6 +290,29 @@ describe("SourcesTab", () => {
         title: "アップロード資料",
         context_policy: "retrievable",
       });
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("adds a Web URL with automatic full-text fetch and polls the job", async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderTab([]);
+
+    await user.click(screen.getByTestId("web-form-toggle"));
+    await user.type(screen.getByTestId("web-url"), "https://example.com/page");
+    await user.type(screen.getByTestId("web-title"), "Web資料");
+    await user.selectOptions(screen.getByTestId("web-policy"), "retrievable");
+    await user.click(screen.getByTestId("web-submit"));
+
+    await waitFor(() => {
+      expect(mockWeb).toHaveBeenCalledWith("nb1", {
+        url: "https://example.com/page",
+        title: "Web資料",
+        context_policy: "retrievable",
+      });
+    });
+    await waitFor(() => {
+      expect(mockGetJob).toHaveBeenCalledWith("nb1", "job1");
     });
     expect(onChanged).toHaveBeenCalled();
   });

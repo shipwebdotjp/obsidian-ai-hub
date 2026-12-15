@@ -74,6 +74,29 @@ export interface AddNotebookPastedTextPayload {
   context_policy?: NotebookSourceContextPolicy;
 }
 
+export interface AddNotebookWebExtractSourcePayload {
+  url: string;
+  title?: string;
+  context_policy?: NotebookSourceContextPolicy;
+}
+
+export interface NotebookSourceMembership {
+  notebook_source_id: string;
+  notebook_id: string;
+  source_id: string;
+  display_order: number;
+  context_policy: string;
+  added_at: string;
+  removed_at: string | null;
+}
+
+export interface NotebookWebExtractSourceResponse {
+  source: NotebookSourceRecord;
+  representation?: NotebookRepresentation | null;
+  notebook_source: NotebookSourceMembership;
+  fetch_job?: NotebookFetchEnqueueResponse | null;
+}
+
 export interface NotebookNoteItem {
   notebook_note_id: string;
   vault_id: string;
@@ -210,3 +233,4 @@ export const MANUAL_SOURCE_PROVIDER_KIND = "manual";
 export const VECTORSEARCH_SOURCE_PROVIDER_KIND = "vectorsearch";
 export const PASTED_TEXT_SOURCE_PROVIDER_KIND = "pasted_text";
 export const UPLOADED_FILE_SOURCE_PROVIDER_KIND = "uploaded_file";
+export const WEB_EXTRACT_SOURCE_PROVIDER_KIND = "web_extract";

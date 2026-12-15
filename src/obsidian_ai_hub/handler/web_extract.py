@@ -6,24 +6,10 @@ import logging
 
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
-from langchain_tavily import TavilyExtract
 
-from obsidian_ai_hub.utils import config
+from obsidian_ai_hub.web_extract import WebExtractError, extract_web_pages
 
 logger = logging.getLogger(__name__)
-
-
-def _get_web_extract_tool() -> TavilyExtract:
-    if not config.TAVILY_API_KEY:
-        logger.error("TAVILY_API_KEY is not set in environment variables")
-        raise RuntimeError("TAVILY_API_KEY is not set")
-
-    # TavilyExtractの初期化
-    return TavilyExtract(
-        # 必要に応じて "advanced" も設定可能（LinkedInやYouTubeなどの読み込みに強い）
-        extract_depth="basic",
-        include_images=False,
-    )
 
 
 class WebExtractInput(BaseModel):
@@ -36,8 +22,6 @@ class WebExtractInput(BaseModel):
 
 @tool(args_schema=WebExtractInput)
 def web_extract(urls: list[str]) -> str:
-    config.ensure_external_allowed("Web extraction (Tavily)")
-
     """
     Extract the main content from specific web pages.
 
@@ -46,22 +30,32 @@ def web_extract(urls: list[str]) -> str:
 
     Usually use web_search first to discover candidate pages, then use web_extract only for the most relevant URLs.
     Do not use this tool for broad web discovery.
-    
+
     Args:
         urls: A list of URL strings to extract content from. Maximum 20 URLs at once.
     """
     try:
-        tavily_extract = _get_web_extract_tool()
-
-        # langchain_tavilyのTavilyExtractは引数にurlsリストを取る
-        results = tavily_extract.invoke({"urls": urls})
-
-        # そのままJSON文字列として返す
-        return json.dumps(results, ensure_ascii=False)
-
+        result = extract_web_pages(urls)
+    except WebExtractError as exc:
+        if exc.code == "external_access_blocked":
+            raise
+        logger.warning("Web extract failed: %s", exc)
+        return json.dumps(
+            {"error": str(exc), "code": exc.code}, ensure_ascii=False
+        )
     except Exception as exc:
         logger.exception("Web extract failed")
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+    if not result.results:
+        details = "; ".join(
+            f"{item.url}: {item.error}" for item in result.failed_results if item.error
+        )
+        message = "No extracted results found"
+        if details:
+            message = f"{message}: {details}"
+        return json.dumps({"error": message}, ensure_ascii=False)
+    return json.dumps(result.raw_payload, ensure_ascii=False)
 
 
 def main(url: str | None = None) -> str:
@@ -71,7 +65,6 @@ def main(url: str | None = None) -> str:
         args = parser.parse_args()
         url = args.url
 
-    # テスト用の呼び出し (リスト形式で渡す)
     return web_extract.invoke({"urls": [url]})
 
 

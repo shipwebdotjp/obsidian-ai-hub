@@ -474,12 +474,35 @@ Source 種別を Provider capability で拡張し、ユーザー入力資料を�
   ファイル選択フォーム。失敗時に membership を作らず、抽出検証は content store 書込み前に完了
   させることを操作シナリオ契約にする。
 
-### Phase D — Web-Extract（ロードマップ）
+### Phase D — Web-Extract（実装済み）
 
-- URL を渡してサーバーが取得・本文抽出する Provider を `manual` URL 参照とは別に追加する。
-- SSRF・リダイレクト・サイズ・MIME・プロキシ/allowlist の境界を設計し、取得した本文は Phase A
-  と同じ `full_text`・Passage・索引・出典パイプラインを使う。
-- それまでは任意 URL の自動取得を行わず、手入力 URL は参照・抜粋のみとする。
+`manual` URL 参照とは別 Provider `web_extract` として追加し、Tavily Extract で本文を取得する。
+
+- **共通 Tavily 層**: `obsidian_ai_hub.web_extract` に型付きクライアント
+  `extract_web_pages`（`results` / `failed_results` / `error code`）と URL 正規化
+  `normalize_web_url` を置く。既存の Agent `web_extract` ツールはこの関数の薄い JSON
+  wrapper にし、依存（`langchain_tavily`）、`TAVILY_API_KEY`、外部アクセス許可、URL 検証を
+  共有する。設定は `extract_depth="basic"`、`include_images=False`。
+- **URL 登録＋自動取得**: `POST /api/v1/notebooks/{notebook_id}/sources/web-extract`
+  （JSON: `url`, 任意 `title`, `context_policy`）を追加する。Source 登録、membership、
+  pending `full_text`、queued fetch job を1つの SQLite transaction で作成し、202 と
+  `fetch_job.job_id` を返す。同じ URL に ready な全文があれば再取得せず再利用する。
+  `TAVILY_API_KEY` 未設定・外部アクセス禁止は登録前に 503、Source は作らない。
+- **URL 境界**: `http` / `https` のみ。credentials、制御文字、空白、localhost、private/
+  loopback/link-local IP、traversal path、過大な URL を拒否する。canonical key は正規化 URL。
+- **取得**: `web_extract` Provider の loader が保存済み canonical URL だけを Tavily に渡し、
+  返却された結果 URL が Source URL と一致することを確認する。Tavily の失敗・URL 不一致・
+  空本文・サイズ/エンコード不正は既存の fetch job 状態機械で `failed` にし、以前の ready 版を
+  維持する。再取得は既存 `POST /fetch` を使う。
+- **Worker と索引**: `notebooks/fetch_worker.py` の常駐 worker を Web lifespan に接続し、
+  queued job の claim、`run_fetch`、stale recovery、成功後の `passages.index_representation`
+  を実行する。テストでは worker を起動せず `process_queued_fetch_jobs()` と fake loader で
+  検証する。
+- **UI**: 資料タブに「WebページをURLで追加（全文取得）」フォームを追加し、`追加して全文取得`
+  の1操作で 202 を受けて既存の進捗ポーリングを開始する。既存の `manual` URL 登録は
+  「参照URLのみ追加（本文取得なし）」として残す。
+- **プライバシー**: URL 登録時ではなく利用者の明示操作で Tavily へ URL を送信する。取得結果は
+  Vault ではなく content store に保存し、LLM へは従来の明示参照・Notebook 限定検索でのみ渡す。
 
 ## 検証計画
 

@@ -49,9 +49,11 @@ from obsidian_ai_hub.notebooks import content_store, ids, representations
 from obsidian_ai_hub.notebooks.providers import SourceCandidate
 from obsidian_ai_hub.notebooks.providers.registry import (
     VECTORSEARCH_PROVIDER_KIND,
+    WEB_EXTRACT_PROVIDER_KIND,
     provider_supports_fetch,
 )
 from obsidian_ai_hub.notebooks.vectorsearch_source import normalize_canonical_key
+from obsidian_ai_hub.web_extract import normalize_web_url
 
 #: Hard upper bound for a stored full-text body (5 MiB).
 MAX_FETCH_BYTES = 5 * 1024 * 1024
@@ -321,6 +323,38 @@ def enqueue_fetch(
     return job
 
 
+def list_queued_fetch_jobs(
+    *, limit: int = 10, conn: sqlite3.Connection | None = None
+) -> list[dict]:
+    """Return queued fetch jobs with their Source provider kind (oldest first)."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    owned = conn is None
+    active = conn if conn is not None else get_db_connection()
+    try:
+        rows = active.execute(
+            "SELECT j.job_id, j.source_id, s.provider_kind "
+            "FROM notebook_fetch_jobs AS j "
+            "JOIN sources AS s ON s.source_id = j.source_id "
+            "WHERE j.status = ? "
+            "ORDER BY j.created_at, j.job_id LIMIT ?",
+            (JOB_STATUS_QUEUED, limit),
+        ).fetchall()
+    finally:
+        if owned:
+            active.close()
+    return [
+        {
+            "job_id": row["job_id"] if isinstance(row, sqlite3.Row) else row[0],
+            "source_id": row["source_id"] if isinstance(row, sqlite3.Row) else row[1],
+            "provider_kind": (
+                row["provider_kind"] if isinstance(row, sqlite3.Row) else row[2]
+            ),
+        }
+        for row in rows
+    ]
+
+
 def recover_stale_fetches(
     *,
     older_than_seconds: float = 300.0,
@@ -533,10 +567,33 @@ def _build_source_candidate(
                     "canonical_key_mismatch",
                     "source metadata docid does not match canonical key",
                 )
+    elif provider_kind == WEB_EXTRACT_PROVIDER_KIND:
+        try:
+            normalized_key = normalize_web_url(canonical_key)
+        except ValueError as exc:
+            raise FetchValidationError(
+                "invalid_canonical_key", str(exc)
+            ) from exc
+        if normalized_key != canonical_key:
+            raise FetchValidationError(
+                "canonical_key_mismatch",
+                "stored web_extract canonical key is not normalized",
+            )
 
     normalized_url = _validate_url(
         source.get("normalized_url"), allowed_url_prefixes
     )
+    if provider_kind == WEB_EXTRACT_PROVIDER_KIND:
+        try:
+            normalized_web_url = normalize_web_url(normalized_url)
+        except ValueError as exc:
+            raise FetchValidationError("url_not_allowed", str(exc)) from exc
+        if normalized_web_url != canonical_key:
+            raise FetchValidationError(
+                "canonical_key_mismatch",
+                "source normalized URL does not match canonical key",
+            )
+        normalized_url = normalized_web_url
     return SourceCandidate(
         provider_kind=provider_kind,
         canonical_key=canonical_key,
@@ -557,6 +614,13 @@ def _normalize_expected_key(provider_kind: str, key: Any) -> str:
     if provider_kind == VECTORSEARCH_PROVIDER_KIND:
         try:
             return normalize_canonical_key(key)
+        except ValueError as exc:
+            raise FetchValidationError(
+                "canonical_key_mismatch", "fetched canonical key is invalid"
+            ) from exc
+    if provider_kind == WEB_EXTRACT_PROVIDER_KIND:
+        try:
+            return normalize_web_url(key)
         except ValueError as exc:
             raise FetchValidationError(
                 "canonical_key_mismatch", "fetched canonical key is invalid"

@@ -94,6 +94,10 @@ class FetchNotConfigured(RuntimeError):
     """No full-text fetch enqueuer is configured for this process."""
 
 
+class WebExtractNotConfigured(RuntimeError):
+    """Tavily Web Extract is not configured or externally blocked."""
+
+
 # ---------------------------------------------------------------------------
 # Provider seam
 # ---------------------------------------------------------------------------
@@ -529,6 +533,49 @@ def ingest_uploaded_file(
         "source": result["source"],
         "representation": _representation_summary(result["representation"]),
         "notebook_source": result["notebook_source"],
+    }
+
+
+def add_web_extract_source(
+    notebook_id: str,
+    url: str,
+    *,
+    title: str | None = None,
+    context_policy: str = "manual",
+) -> dict:
+    """Register a Web URL and enqueue its first full-text extraction job."""
+    from obsidian_ai_hub.web_extract import WebExtractError, ensure_web_extract_configured
+
+    _require_active_notebook(notebook_id)
+    if context_policy not in SOURCE_REGISTER_POLICIES:
+        raise ValueError(
+            f"context_policy must be one of {sorted(SOURCE_REGISTER_POLICIES)}"
+        )
+    try:
+        ensure_web_extract_configured()
+    except WebExtractError as exc:
+        if exc.code in ("provider_not_configured", "external_access_blocked"):
+            raise WebExtractNotConfigured(exc.message) from exc
+        raise
+    result = notebook_service.register_web_extract_source(
+        notebook_id,
+        url,
+        title=title,
+        context_policy=context_policy,
+    )
+    job = result.get("fetch_job")
+    fetch_job_payload = None
+    if job is not None:
+        fetch_job_payload = {
+            "job_id": job["job_id"],
+            "source_id": result["source"]["source_id"],
+            "state": notebook_representations.STATUS_PENDING,
+        }
+    return {
+        "source": result["source"],
+        "representation": _representation_summary(result.get("representation")),
+        "notebook_source": result["notebook_source"],
+        "fetch_job": fetch_job_payload,
     }
 
 

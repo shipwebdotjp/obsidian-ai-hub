@@ -24,6 +24,97 @@ from .vectorsearch_source import (
 _CONTEXT_POLICIES = frozenset({"manual", "retrievable"})
 
 
+def register_web_extract_source(
+    notebook_id: str,
+    url: str,
+    *,
+    title: str | None = None,
+    context_policy: str = "manual",
+) -> dict:
+    """Register a ``web_extract`` Source and its first full-text fetch job.
+
+    The Source, Notebook membership, pending full-text Representation, and
+    queued fetch job are created in one transaction so a user action cannot
+    leave a registered URL without its automatic fetch job. If the same URL
+    already has a ready full-text Representation, that content is reused and
+    no new job is queued.
+    """
+    from obsidian_ai_hub.database import get_db_connection
+    from obsidian_ai_hub.web_extract import normalize_web_url
+
+    from . import fetch as notebook_fetch
+    from . import representations
+
+    from .providers.registry import WEB_EXTRACT_PROVIDER_KIND
+
+    if not isinstance(notebook_id, str) or not notebook_id.strip():
+        raise ValueError("notebook_id must be a non-empty string")
+    notebook_id = notebook_id.strip()
+    if context_policy not in _CONTEXT_POLICIES:
+        raise ValueError(
+            f"context_policy must be one of {sorted(_CONTEXT_POLICIES)}"
+        )
+    if title is not None and not isinstance(title, str):
+        raise ValueError("title must be a string")
+    display_title = (title or "").strip()
+    if len(display_title) > 500:
+        raise ValueError("title is too long (limit 500 characters)")
+    canonical_url = normalize_web_url(url)
+
+    store = import_module(".store", __package__)
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        source = store.add_source(
+            WEB_EXTRACT_PROVIDER_KIND,
+            canonical_url,
+            normalized_url=canonical_url,
+            title=display_title or None,
+            language=None,
+            metadata={"origin": WEB_EXTRACT_PROVIDER_KIND},
+            conn=conn,
+        )
+        membership = store.add_notebook_source(
+            notebook_id,
+            source["source_id"],
+            context_policy=context_policy,
+            conn=conn,
+        )
+        rows = representations.list_representations(conn, source["source_id"])
+        active = next(
+            (
+                row
+                for row in rows
+                if row["fetch_status"] in representations.ACTIVE_FETCH_STATUSES
+            ),
+            None,
+        )
+        ready = representations.ready_representation(
+            conn, source["source_id"], kind="full_text"
+        )
+        job = None
+        if active is not None or ready is None:
+            job = notebook_fetch.enqueue_fetch(
+                source["source_id"], actor="human", conn=conn
+            )
+            rows = representations.list_representations(conn, source["source_id"])
+            representation = rows[0] if rows else None
+        else:
+            representation = ready
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {
+        "source": source,
+        "notebook_source": membership,
+        "representation": representation,
+        "fetch_job": job,
+    }
+
+
 def register_vectorsearch_result(
     notebook_id: str,
     candidate: SourceCandidate,
