@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { FileText, RefreshCw, Search, X } from "lucide-react";
 import { listVaultFiles } from "../../api/client";
 import type { VaultFileListItem } from "../../api/types";
@@ -83,7 +84,7 @@ export default function VaultNotePicker({
     [files, query],
   );
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
       role="dialog"
@@ -193,6 +194,7 @@ export default function VaultNotePicker({
           </ul>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

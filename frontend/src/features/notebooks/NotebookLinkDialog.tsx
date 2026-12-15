@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { vaultFileName } from "../../utils/vault";
 import { addNotebookNote, listNotebooks } from "./notebookApi";
@@ -84,7 +85,7 @@ export default function NotebookLinkDialog({
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm"
       role="dialog"
@@ -182,6 +183,7 @@ export default function NotebookLinkDialog({
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body,
   );
 }

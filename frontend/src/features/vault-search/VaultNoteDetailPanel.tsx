@@ -13,6 +13,8 @@ export interface VaultNoteDetailPanelProps {
   mtime?: number | null;
   /** 編集ボタンと編集モードを表示する。既定は閲覧専用。 */
   editable?: boolean;
+  /** 「詳細」見出しとメタ情報テーブルを省き、本文へ領域を割り当てる。 */
+  compact?: boolean;
   /** 保存成功後に一覧などを更新するためのコールバック。 */
   onSaved?: () => void;
   /** 未保存の編集があるかを通知する。 */
@@ -32,6 +34,7 @@ export default function VaultNoteDetailPanel({
   chunkIndex,
   mtime,
   editable = false,
+  compact = false,
   onSaved,
   onDirtyChange,
 }: VaultNoteDetailPanelProps) {
@@ -56,42 +59,61 @@ export default function VaultNoteDetailPanel({
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">
-      <div className="mb-4 space-y-2">
-        <h2 className="text-base font-semibold text-slate-900">詳細</h2>
-        <table className="w-full text-xs text-slate-600">
-          <tbody>
-            {score !== undefined && (
-              <tr>
-                <td className="pr-3 font-medium w-20">Score</td>
-                <td className="font-mono">{formatScore(score)}</td>
-              </tr>
-            )}
-            {relativePath && (
-              <tr>
-                <td className="pr-3 font-medium">Path</td>
-                <td>{relativePath}</td>
-              </tr>
-            )}
-            {chunkIndex !== undefined && chunkIndex !== null && (
-              <tr>
-                <td className="pr-3 font-medium">Chunk</td>
-                <td>{chunkIndex}</td>
-              </tr>
-            )}
-            {mtime !== undefined && mtime !== null && (
-              <tr>
-                <td className="pr-3 font-medium">Modified</td>
-                <td>{formatMtime(mtime)}</td>
-              </tr>
-            )}
-            {meta?.vaultName && (
-              <tr>
-                <td className="pr-3 font-medium">Vault</td>
-                <td>{meta.vaultName}</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+      <div
+        role={compact ? "group" : undefined}
+        aria-label={
+          compact
+            ? relativePath
+              ? `${relativePath} の操作`
+              : "ノートの操作"
+            : undefined
+        }
+        className={
+          compact ? "mb-2 flex flex-wrap items-center gap-2" : "mb-4 space-y-2"
+        }
+      >
+        {!compact && (
+          <>
+            <h2 className="text-base font-semibold text-slate-900">詳細</h2>
+            <table
+              data-testid="vault-note-meta"
+              className="w-full text-xs text-slate-600"
+            >
+              <tbody>
+                {score !== undefined && (
+                  <tr>
+                    <td className="pr-3 font-medium w-20">Score</td>
+                    <td className="font-mono">{formatScore(score)}</td>
+                  </tr>
+                )}
+                {relativePath && (
+                  <tr>
+                    <td className="pr-3 font-medium">Path</td>
+                    <td>{relativePath}</td>
+                  </tr>
+                )}
+                {chunkIndex !== undefined && chunkIndex !== null && (
+                  <tr>
+                    <td className="pr-3 font-medium">Chunk</td>
+                    <td>{chunkIndex}</td>
+                  </tr>
+                )}
+                {mtime !== undefined && mtime !== null && (
+                  <tr>
+                    <td className="pr-3 font-medium">Modified</td>
+                    <td>{formatMtime(mtime)}</td>
+                  </tr>
+                )}
+                {meta?.vaultName && (
+                  <tr>
+                    <td className="pr-3 font-medium">Vault</td>
+                    <td>{meta.vaultName}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </>
+        )}
         <button
           type="button"
           onClick={handleOpenInObsidian}
@@ -104,12 +126,16 @@ export default function VaultNoteDetailPanel({
           onClick={() => setLinkOpen(true)}
           disabled={!relativePath || !effectiveVaultId}
           data-testid="notebook-link-open"
-          className="ml-2 cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className={`cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50${
+            compact ? "" : " ml-2"
+          }`}
         >
           Notebookへ関連付け
         </button>
       </div>
-      <div className="flex-1 flex flex-col min-h-0 mt-4">
+      <div
+        className={`flex-1 flex flex-col min-h-0${compact ? "" : " mt-4"}`}
+      >
         <VaultMarkdownEditor
           relativePath={relativePath}
           vaultId={vaultId}

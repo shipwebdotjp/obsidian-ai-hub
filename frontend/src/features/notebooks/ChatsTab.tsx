@@ -84,7 +84,7 @@ export default function ChatsTab({
   };
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="h-full space-y-4 overflow-y-auto p-4">
       <section className="rounded-lg border border-slate-200 bg-white p-3">
         <h3 className="mb-2 text-xs font-bold text-slate-700">新しい会話を開始</h3>
         {isArchived && (

@@ -3009,7 +3009,7 @@ class NotebookSourceCandidate(BaseModel):
 class NotebookSourceRegisterRequest(BaseModel):
     model_config = {"extra": "forbid"}
     candidate: NotebookSourceCandidate
-    context_policy: Literal["manual", "retrievable"] = "manual"
+    context_policy: Literal["manual", "retrievable"] = "retrievable"
 
 
 class NotebookSourceRegisterResponse(BaseModel):
@@ -3022,14 +3022,14 @@ class NotebookPastedTextRequest(BaseModel):
     model_config = {"extra": "forbid"}
     title: Optional[str] = None
     text: str
-    context_policy: Literal["manual", "retrievable"] = "manual"
+    context_policy: Literal["manual", "retrievable"] = "retrievable"
 
 
 class NotebookWebExtractSourceRequest(BaseModel):
     model_config = {"extra": "forbid"}
     url: str = Field(..., min_length=1)
     title: Optional[str] = None
-    context_policy: Literal["manual", "retrievable"] = "manual"
+    context_policy: Literal["manual", "retrievable"] = "retrievable"
 
 
 class NotebookSourcePolicyRequest(BaseModel):

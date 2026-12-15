@@ -187,7 +187,7 @@ describe("SourcesTab", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it("registers a provider search result as a manual source", async () => {
+  it("registers a provider search result with the retrievable default", async () => {
     const user = userEvent.setup();
     const candidate: SourceCandidate = {
       provider_kind: "vectorsearch",
@@ -213,13 +213,13 @@ describe("SourcesTab", () => {
     await waitFor(() => {
       expect(mockRegister).toHaveBeenCalledWith("nb1", {
         candidate,
-        context_policy: "manual",
+        context_policy: "retrievable",
       });
     });
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it("adds a URL manually using a manual provider candidate", async () => {
+  it("adds a URL manually using the retrievable default", async () => {
     const user = userEvent.setup();
     const { onChanged } = renderTab([]);
 
@@ -235,7 +235,7 @@ describe("SourcesTab", () => {
       expect(mockRegister).toHaveBeenCalledWith(
         "nb1",
         expect.objectContaining({
-          context_policy: "manual",
+          context_policy: "retrievable",
           candidate: expect.objectContaining({
             provider_kind: "manual",
             canonical_key: "https://example.com/manual",

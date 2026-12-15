@@ -7,6 +7,7 @@ import {
   apiPut,
   withQuery,
 } from "../../api/client";
+import { DEFAULT_SOURCE_CONTEXT_POLICY } from "./types";
 import type {
   AddNotebookNotePayload,
   AddNotebookPastedTextPayload,
@@ -131,7 +132,10 @@ export function uploadNotebookFile(
   const form = new FormData();
   form.append("file", payload.file);
   if (payload.title?.trim()) form.append("title", payload.title.trim());
-  form.append("context_policy", payload.context_policy ?? "manual");
+  form.append(
+    "context_policy",
+    payload.context_policy ?? DEFAULT_SOURCE_CONTEXT_POLICY,
+  );
   return apiPostForm<unknown>(
     `${notebookPath(notebookId)}/sources/upload`,
     form,
@@ -148,7 +152,7 @@ export function addNotebookWebExtractSource(
     {
       url: payload.url,
       title: payload.title?.trim() || undefined,
-      context_policy: payload.context_policy ?? "manual",
+      context_policy: payload.context_policy ?? DEFAULT_SOURCE_CONTEXT_POLICY,
     },
   );
 }

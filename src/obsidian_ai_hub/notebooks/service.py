@@ -29,7 +29,7 @@ def register_web_extract_source(
     url: str,
     *,
     title: str | None = None,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     """Register a ``web_extract`` Source and its first full-text fetch job.
 
@@ -119,7 +119,7 @@ def register_vectorsearch_result(
     notebook_id: str,
     candidate: SourceCandidate,
     *,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     """Register one vectorsearch result as an excerpt source in a Notebook.
 

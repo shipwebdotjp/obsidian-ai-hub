@@ -208,7 +208,7 @@ def test_register_source_and_change_policy(client, api_token):
         "kind": "excerpt",
         "status": "ready",
     }
-    assert registered["notebook_source"]["context_policy"] == "manual"
+    assert registered["notebook_source"]["context_policy"] == "retrievable"
     membership_id = registered["notebook_source"]["notebook_source_id"]
 
     detail = client.get(f"/api/v1/notebooks/{notebook_id}", headers=_auth(api_token))

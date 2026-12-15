@@ -202,7 +202,7 @@ async def add_notebook_uploaded_file(notebook_id: str, request: Request):
             if raw_policy is not None and not isinstance(raw_policy, str):
                 raise ValueError("context_policy must be text")
             title = raw_title if isinstance(raw_title, str) else None
-            context_policy = raw_policy or "manual"
+            context_policy = raw_policy or "retrievable"
             filename = upload.filename or ""
             media_type = upload.content_type
             # The ASGI upload-body middleware bounds the raw request; this cap

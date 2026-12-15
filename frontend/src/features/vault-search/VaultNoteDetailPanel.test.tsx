@@ -57,6 +57,28 @@ describe("VaultNoteDetailPanel", () => {
     openSpy.mockRestore();
   });
 
+  it("omits the metadata table in compact mode but keeps the note actions", async () => {
+    mockGetVaultFile.mockResolvedValue({
+      content: "body",
+      relative_path: "notes/a.md",
+      vault_name: "MyVault",
+      revision: "rev-1",
+    });
+
+    render(
+      <VaultNoteDetailPanel
+        relativePath="notes/a.md"
+        vaultId="main"
+        notify={vi.fn()}
+        compact
+      />,
+    );
+
+    await screen.findByText("body");
+    expect(screen.queryByTestId("vault-note-meta")).toBeNull();
+    expect(screen.getByTestId("notebook-link-open")).toBeInTheDocument();
+  });
+
   it("shows an error when the note cannot be fetched", async () => {
     mockGetVaultFile.mockRejectedValue(new Error("boom"));
 

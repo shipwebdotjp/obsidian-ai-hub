@@ -5,6 +5,10 @@ export type NotebookStatus = "active" | "archive";
 /** Context policies for Notebook sources; ``pinned`` needs a brief or a pin. */
 export type NotebookSourceContextPolicy = "manual" | "retrievable" | "pinned";
 
+/** 資料を追加するときの既定の文脈ポリシー（API側の既定値と揃える）。 */
+export const DEFAULT_SOURCE_CONTEXT_POLICY: NotebookSourceContextPolicy =
+  "retrievable";
+
 export type SourceRepresentationKind = "reference" | "excerpt" | "full_text";
 
 export type SourceRepresentationStatus =

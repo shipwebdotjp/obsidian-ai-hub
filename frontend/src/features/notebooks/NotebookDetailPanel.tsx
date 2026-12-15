@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, ArchiveRestore } from "lucide-react";
+import { ToastStack, useToasts } from "../../components/Toast";
 import ChatsTab from "./ChatsTab";
 import NotesTab from "./NotesTab";
 import SourcesTab from "./SourcesTab";
@@ -31,10 +32,7 @@ export default function NotebookDetailPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NotebookTab>("sources");
-  const [notice, setNotice] = useState<{
-    text: string;
-    kind: "info" | "error";
-  } | null>(null);
+  const { toasts, notify } = useToasts();
   const [archiveBusy, setArchiveBusy] = useState(false);
   const requestRef = useRef(0);
 
@@ -58,14 +56,9 @@ export default function NotebookDetailPanel({
     void load();
   }, [load]);
 
-  const notify = (msg: string, kind?: "info" | "error") => {
-    setNotice({ text: msg, kind: kind ?? "info" });
-  };
-
   const handleArchiveToggle = async () => {
     if (!detail || archiveBusy) return;
     setArchiveBusy(true);
-    setNotice(null);
     try {
       if (detail.notebook.status === "archive") {
         await unarchiveNotebook(notebookId);
@@ -169,18 +162,6 @@ export default function NotebookDetailPanel({
             {isArchived ? "有効に戻す" : "アーカイブ"}
           </button>
         </div>
-
-        {notice && (
-          <div
-            className={`mt-2 rounded border p-2 text-[11px] ${
-              notice.kind === "error"
-                ? "border-rose-200 bg-rose-50 text-rose-700"
-                : "border-emerald-200 bg-emerald-50 text-emerald-700"
-            }`}
-          >
-            {notice.text}
-          </div>
-        )}
       </header>
 
       <div className="flex shrink-0 overflow-x-auto whitespace-nowrap border-b border-slate-200 bg-white">
@@ -202,7 +183,7 @@ export default function NotebookDetailPanel({
         ))}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-hidden">
         {activeTab === "sources" && (
           <SourcesTab
             notebookId={notebookId}
@@ -230,6 +211,8 @@ export default function NotebookDetailPanel({
           />
         )}
       </div>
+
+      <ToastStack toasts={toasts} />
     </div>
   );
 }

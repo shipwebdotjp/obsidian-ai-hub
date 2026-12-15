@@ -21,6 +21,7 @@ import {
   sourceStatusBadge,
 } from "./notebookStatus";
 import {
+  DEFAULT_SOURCE_CONTEXT_POLICY,
   MANUAL_SOURCE_PROVIDER_KIND,
   type NotebookPinnedPassage,
   type NotebookSourceContextPolicy,
@@ -48,8 +49,8 @@ const REGISTER_POLICY_OPTIONS: {
   value: NotebookSourceContextPolicy;
   label: string;
 }[] = [
-  { value: "manual", label: "manual" },
   { value: "retrievable", label: "retrievable" },
+  { value: "manual", label: "manual" },
 ];
 
 
@@ -150,14 +151,14 @@ export default function SourcesTab({
   const [manualTitle, setManualTitle] = useState("");
   const [manualExcerpt, setManualExcerpt] = useState("");
   const [manualPolicy, setManualPolicy] =
-    useState<NotebookSourceContextPolicy>("manual");
+    useState<NotebookSourceContextPolicy>(DEFAULT_SOURCE_CONTEXT_POLICY);
   const [manualSaving, setManualSaving] = useState(false);
 
   const [pastedOpen, setPastedOpen] = useState(false);
   const [pastedTitle, setPastedTitle] = useState("");
   const [pastedText, setPastedText] = useState("");
   const [pastedPolicy, setPastedPolicy] =
-    useState<NotebookSourceContextPolicy>("manual");
+    useState<NotebookSourceContextPolicy>(DEFAULT_SOURCE_CONTEXT_POLICY);
   const [pastedSaving, setPastedSaving] = useState(false);
   const pastedByteLength = useMemo(
     () => new TextEncoder().encode(pastedText).length,
@@ -168,14 +169,14 @@ export default function SourcesTab({
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadPolicy, setUploadPolicy] =
-    useState<NotebookSourceContextPolicy>("manual");
+    useState<NotebookSourceContextPolicy>(DEFAULT_SOURCE_CONTEXT_POLICY);
   const [uploadSaving, setUploadSaving] = useState(false);
 
   const [webOpen, setWebOpen] = useState(false);
   const [webUrl, setWebUrl] = useState("");
   const [webTitle, setWebTitle] = useState("");
   const [webPolicy, setWebPolicy] =
-    useState<NotebookSourceContextPolicy>("manual");
+    useState<NotebookSourceContextPolicy>(DEFAULT_SOURCE_CONTEXT_POLICY);
   const [webSaving, setWebSaving] = useState(false);
 
   // 保存済み brief が変わったら下書きも追従する（自分の保存直後は同じ値）。
@@ -195,22 +196,22 @@ export default function SourcesTab({
     setManualUrl("");
     setManualTitle("");
     setManualExcerpt("");
-    setManualPolicy("manual");
+    setManualPolicy(DEFAULT_SOURCE_CONTEXT_POLICY);
     setManualSaving(false);
     setPastedOpen(false);
     setPastedTitle("");
     setPastedText("");
-    setPastedPolicy("manual");
+    setPastedPolicy(DEFAULT_SOURCE_CONTEXT_POLICY);
     setPastedSaving(false);
     setUploadOpen(false);
     setUploadFile(null);
     setUploadTitle("");
-    setUploadPolicy("manual");
+    setUploadPolicy(DEFAULT_SOURCE_CONTEXT_POLICY);
     setUploadSaving(false);
     setWebOpen(false);
     setWebUrl("");
     setWebTitle("");
-    setWebPolicy("manual");
+    setWebPolicy(DEFAULT_SOURCE_CONTEXT_POLICY);
     setWebSaving(false);
   }, [notebookId]);
 
@@ -286,7 +287,7 @@ export default function SourcesTab({
     try {
       await registerNotebookSource(notebookId, {
         candidate,
-        context_policy: "manual",
+        context_policy: DEFAULT_SOURCE_CONTEXT_POLICY,
       });
       if (generation !== pollGeneration.current) return;
       setResults((prev) =>
@@ -640,7 +641,7 @@ export default function SourcesTab({
   };
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="h-full space-y-4 overflow-y-auto p-4">
       <section className="rounded-lg border border-slate-200 bg-white p-3">
         <h3 className="mb-1 text-xs font-bold text-slate-700">Notebookのbrief</h3>
         <p className="mb-2 text-[11px] text-slate-500">

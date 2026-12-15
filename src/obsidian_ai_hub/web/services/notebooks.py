@@ -451,7 +451,7 @@ def _register_vectorsearch_source(
 def register_source(
     notebook_id: str,
     candidate: dict,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     _require_active_notebook(notebook_id)
     if context_policy not in SOURCE_REGISTER_POLICIES:
@@ -485,7 +485,7 @@ def ingest_pasted_text(
     text: str,
     *,
     title: str | None = None,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     """Ingest user-pasted text as a ready full-text Source in this Notebook."""
     _require_active_notebook(notebook_id)
@@ -513,7 +513,7 @@ def ingest_uploaded_file(
     *,
     media_type: str | None = None,
     title: str | None = None,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     """Extract and ingest a user-uploaded TXT/MD/PDF/DOCX file."""
     _require_active_notebook(notebook_id)
@@ -541,7 +541,7 @@ def add_web_extract_source(
     url: str,
     *,
     title: str | None = None,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     """Register a Web URL and enqueue its first full-text extraction job."""
     from obsidian_ai_hub.web_extract import WebExtractError, ensure_web_extract_configured

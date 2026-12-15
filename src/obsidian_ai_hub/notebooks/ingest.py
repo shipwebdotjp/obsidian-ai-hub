@@ -153,7 +153,7 @@ def ingest_pasted_text(
     text: str,
     *,
     title: str | None = None,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     """Store pasted text as a ready full-text Source in *notebook_id*.
 
@@ -209,7 +209,7 @@ def ingest_uploaded_file(
     *,
     media_type: str | None = None,
     title: str | None = None,
-    context_policy: str = "manual",
+    context_policy: str = "retrievable",
 ) -> dict:
     """Extract and store a user-uploaded TXT/MD/PDF/DOCX file.
 

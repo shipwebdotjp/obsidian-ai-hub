@@ -200,7 +200,7 @@ def test_register_vectorsearch_result_orchestrates_store_and_content(fake_store,
     _, notebook_id, linked_source_id, link_kwargs = fake_store.calls[2]
     assert notebook_id == "nb_1"
     assert linked_source_id == "src_1"
-    assert link_kwargs["context_policy"] == "manual"
+    assert link_kwargs["context_policy"] == "retrievable"
 
 
 def test_registering_the_same_source_in_two_notebooks_keeps_one_source(fake_store):
@@ -211,7 +211,7 @@ def test_registering_the_same_source_in_two_notebooks_keeps_one_source(fake_stor
     link_calls = [c for c in fake_store.calls if c[0] == "add_notebook_source"]
     assert [c[2] for c in source_calls] == ["2026001", "2026001"]
     assert [c[1] for c in link_calls] == ["nb_1", "nb_2"]
-    assert {c[3]["context_policy"] for c in link_calls} == {"manual"}
+    assert {c[3]["context_policy"] for c in link_calls} == {"retrievable"}
 
 
 def test_context_policy_accepts_retrievable(fake_store):
