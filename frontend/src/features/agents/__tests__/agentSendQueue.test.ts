@@ -7,9 +7,11 @@ import {
   enqueueAgentMessage,
   markQueuedAgentMessageError,
   readAgentSendQueue,
+  readMemoryAgentSendQueue,
   removeAgentSendQueue,
   removeQueuedAgentMessage,
   writeAgentSendQueue,
+  writeMemoryAgentSendQueue,
   type QueuedAgentMessage,
 } from "../agentSendQueue";
 
@@ -101,6 +103,14 @@ describe("agent send queue storage", () => {
     });
     expect(writeAgentSendQueue("asess_1", [big])).toBe("too-large");
     expect(readAgentSendQueue("asess_1").map((i) => i.content)).toEqual(["keep me"]);
+  });
+
+  it("keeps oversized memory queues until the session queue is removed", () => {
+    const memory = queued("in-memory", { memory_only: true });
+    writeMemoryAgentSendQueue("asess_mem", [memory]);
+    expect(readMemoryAgentSendQueue("asess_mem")?.[0].content).toBe("in-memory");
+    removeAgentSendQueue("asess_mem");
+    expect(readMemoryAgentSendQueue("asess_mem")).toBeNull();
   });
 
   it("removes the key when writing an empty queue", () => {

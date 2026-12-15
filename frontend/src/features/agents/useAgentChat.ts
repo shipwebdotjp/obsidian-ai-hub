@@ -8,10 +8,10 @@ import {
 } from "../../api/client";
 import type {
   Agent,
+  AgentAttachmentPayload,
   AgentContextRef,
   AgentLiveToolCall,
   AgentMessage,
-  AgentMessageAttachment,
   AgentRun,
   AgentRunStatus,
   AgentSession,
@@ -30,31 +30,39 @@ import type {
 import { AGENT_IMAGE_DRAFT_DEBOUNCE_MS, useAgentImageDraft } from "./useAgentImageDraft";
 import { useAgentContextRefDraft } from "./useAgentContextRefDraft";
 import {
+  clearMemoryAgentSendQueue,
   clearQueuedAgentMessageError,
   createQueuedMessage,
   enqueueAgentMessage,
   markQueuedAgentMessageError,
   readAgentSendQueue,
+  readMemoryAgentSendQueue,
+  removeAgentSendQueue,
   removeQueuedAgentMessage,
   writeAgentSendQueue,
+  writeMemoryAgentSendQueue,
   type AgentSendQueueWriteResult,
   type QueuedAgentMessage,
 } from "./agentSendQueue";
 import {
+  MAX_AGENT_ATTACHMENTS,
+  MAX_AGENT_ATTACHMENT_TOTAL_BYTES,
   MAX_AGENT_CONTEXT_REFS,
-  MAX_AGENT_IMAGES,
   MAX_AGENT_IMAGE_BYTES,
+  classifyAgentAttachmentFile,
   combineTranscriptWithDraft,
   contextRefKey,
   matchesLiveToolCall,
   normalizeContextRef,
   normalizeNotebookSourceContextRef,
+  resolveAgentAttachmentMimeType,
   toAgentContextRef,
   type PendingAttachment,
   type PendingContextRef,
   type PendingNotebookSourceContextRef,
   type PendingVaultFileContextRef,
 } from "./agentViewUtils";
+import { documentUploadMaxBytes } from "../../utils/documentFiles";
 
 const NON_TERMINAL_RUN_STATUSES = new Set<AgentRunStatus>([
   "queued",
@@ -66,7 +74,7 @@ const NON_TERMINAL_RUN_STATUSES = new Set<AgentRunStatus>([
 interface AgentSendSnapshot {
   content: string;
   rawText: string;
-  attachments: AgentMessageAttachment[];
+  attachments: AgentAttachmentPayload[];
   attachmentDrafts: PendingAttachment[];
   contextRefs: AgentContextRef[];
   contextRefDrafts: PendingContextRef[];
@@ -187,6 +195,7 @@ export function useAgentChat({
   const [vaultPickerOpen, setVaultPickerOpen] = useState(false);
   const [notebookPickerOpen, setNotebookPickerOpen] = useState(false);
   const [attachmentReadsPending, setAttachmentReadsPending] = useState(0);
+  const attachmentReadsPendingRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
   const [queuedMessages, setQueuedMessages] = useState<QueuedAgentMessage[]>([]);
 
@@ -260,7 +269,6 @@ export function useAgentChat({
     pendingAttachments,
     setPendingAttachments,
     inputText,
-    () => onChatError("下書きが大きすぎて保存できません（画像を減らしてください）。"),
     AGENT_IMAGE_DRAFT_DEBOUNCE_MS,
     persistDrafts,
   );
@@ -349,25 +357,46 @@ export function useAgentChat({
       sessionId: string,
       updater: (items: QueuedAgentMessage[]) => QueuedAgentMessage[],
     ): AgentSendQueueWriteResult => {
+      const inMemoryOversized = readMemoryAgentSendQueue(sessionId);
       const current =
         queueRef.current.sessionId === sessionId
           ? queueRef.current.items
-          : readAgentSendQueue(sessionId);
+          : inMemoryOversized ?? readAgentSendQueue(sessionId);
       const next = updater(current);
-      const result = writeAgentSendQueue(sessionId, next);
+      const cleanNext = next.map(({ memory_only: _memoryOnly, ...item }) => item);
+      const result = writeAgentSendQueue(sessionId, cleanNext);
+      if (result === "too-large") {
+        // Keep oversized (e.g. 20MB document) queued items in memory for this
+        // tab; drop any stale persisted snapshot and never block sending.
+        const memoryItems = next.map((item) => ({ ...item, memory_only: true }));
+        clearMemoryAgentSendQueue(sessionId);
+        removeAgentSendQueue(sessionId);
+        writeMemoryAgentSendQueue(sessionId, memoryItems);
+        queueRef.current = { sessionId, items: memoryItems };
+        if (selectedSessionIdRef.current === sessionId) {
+          setQueuedMessages(memoryItems);
+        }
+        return "ok";
+      }
       if (result !== "ok") {
+        if (inMemoryOversized) {
+          const memoryItems = next.map((item) => ({ ...item, memory_only: true }));
+          writeMemoryAgentSendQueue(sessionId, memoryItems);
+          queueRef.current = { sessionId, items: memoryItems };
+          if (selectedSessionIdRef.current === sessionId) {
+            setQueuedMessages(memoryItems);
+          }
+          return "ok";
+        }
         // Do not commit unpersisted state: a reload would restore the old queue
         // and the UI would diverge from storage.
-        onChatErrorRef.current(
-          result === "too-large"
-            ? "待機メッセージが大きすぎて保存できません（画像を減らしてください）。"
-            : "待機メッセージの保存に失敗しました。",
-        );
+        onChatErrorRef.current("待機メッセージの保存に失敗しました。");
         return result;
       }
-      queueRef.current = { sessionId, items: next };
+      clearMemoryAgentSendQueue(sessionId);
+      queueRef.current = { sessionId, items: cleanNext };
       if (selectedSessionIdRef.current === sessionId) {
-        setQueuedMessages(next);
+        setQueuedMessages(cleanNext);
       }
       return result;
     },
@@ -392,7 +421,9 @@ export function useAgentChat({
       setQueuedMessages([]);
       return;
     }
-    const items = readAgentSendQueue(selectedSessionId);
+    const items =
+      readMemoryAgentSendQueue(selectedSessionId) ??
+      readAgentSendQueue(selectedSessionId);
     queueRef.current = { sessionId: selectedSessionId, items };
     setQueuedMessages(items);
   }, [selectedSessionId, clearQueueRetry]);
@@ -810,7 +841,8 @@ export function useAgentChat({
         sessionId,
         {
           content: snapshot.content,
-          images: snapshot.attachments.length > 0 ? snapshot.attachments : undefined,
+          attachments:
+            snapshot.attachments.length > 0 ? snapshot.attachments : undefined,
           slash_invocation: snapshot.slashInvocation,
           context_refs: snapshot.contextRefs.length > 0 ? snapshot.contextRefs : undefined,
         },
@@ -1010,7 +1042,7 @@ export function useAgentChat({
     const snapshot: AgentSendSnapshot = {
       content: inputText.trim(),
       rawText: inputText,
-      attachments: pendingAttachments.map<AgentMessageAttachment>((att) => ({
+      attachments: pendingAttachments.map<AgentAttachmentPayload>((att) => ({
         name: att.name,
         mime_type: att.mime_type,
         data: att.data,
@@ -1045,7 +1077,7 @@ export function useAgentChat({
     const snapshot: AgentSendSnapshot = {
       content: combined,
       rawText: combined,
-      attachments: attachments.map<AgentMessageAttachment>((att) => ({
+      attachments: attachments.map<AgentAttachmentPayload>((att) => ({
         name: att.name,
         mime_type: att.mime_type,
         data: att.data,
@@ -1107,7 +1139,7 @@ export function useAgentChat({
     }
   }, [onChatError]);
 
-  // Image attachment helpers
+  // File attachment helpers (images + shared document formats)
   const readFileAsDataUrl = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -1125,58 +1157,85 @@ export function useAgentChat({
 
   const handleFilesSelected = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
+    if (attachmentReadsPendingRef.current > 0) {
+      onChatError("添付ファイルを読み込み中です。完了後に再度追加してください。");
+      return;
+    }
     const incoming = Array.from(files);
     const accepted: File[] = [];
+    let totalBytes = pendingAttachments.reduce((sum, att) => sum + att.size, 0);
     for (const file of incoming) {
-      if (!file.type || !file.type.startsWith("image/")) {
-        onChatError(`画像ファイル以外は添付できません: ${file.name || "ファイル"}`);
-        continue;
-      }
-      if (file.size > MAX_AGENT_IMAGE_BYTES) {
+      const displayName = file.name || "ファイル";
+      const kind = classifyAgentAttachmentFile(file);
+      if (kind === null) {
         onChatError(
-          `${file.name || "ファイル"} はサイズ上限(${Math.floor(MAX_AGENT_IMAGE_BYTES / (1024 * 1024))}MB)を超えています。`
+          `画像・TXT・Markdown・PDF・DOCX ファイルのみ添付できます: ${displayName}`
         );
         continue;
       }
+      const maxBytes =
+        kind === "image" ? MAX_AGENT_IMAGE_BYTES : documentUploadMaxBytes(file.name);
+      if (file.size > maxBytes) {
+        onChatError(
+          `${displayName} はサイズ上限(${Math.floor(maxBytes / (1024 * 1024))}MB)を超えています。`
+        );
+        continue;
+      }
+      if (totalBytes + file.size > MAX_AGENT_ATTACHMENT_TOTAL_BYTES) {
+        onChatError(
+          `添付ファイルの合計サイズ上限(${Math.floor(MAX_AGENT_ATTACHMENT_TOTAL_BYTES / (1024 * 1024))}MB)を超えています: ${displayName}`
+        );
+        continue;
+      }
+      totalBytes += file.size;
       accepted.push(file);
     }
     if (accepted.length === 0) return;
-    const remainingSlots = MAX_AGENT_IMAGES - pendingAttachments.length;
+    const remainingSlots = MAX_AGENT_ATTACHMENTS - pendingAttachments.length;
     if (remainingSlots <= 0) {
-      onChatError(`画像は最大${MAX_AGENT_IMAGES}枚まで添付できます。`);
+      onChatError(`添付ファイルは最大${MAX_AGENT_ATTACHMENTS}件まで添付できます。`);
       return;
     }
     const limited = accepted.slice(0, remainingSlots);
     if (accepted.length > limited.length) {
       onChatError(
-        `画像は最大${MAX_AGENT_IMAGES}枚まで添付できます。超過分は無視されます。`
+        `添付ファイルは最大${MAX_AGENT_ATTACHMENTS}件まで添付できます。超過分は無視されます。`
       );
     }
-    setAttachmentReadsPending((count) => count + 1);
+    attachmentReadsPendingRef.current += 1;
+    setAttachmentReadsPending(attachmentReadsPendingRef.current);
     void Promise.all(
       limited.map(async (file) => {
         try {
+          const isImage = classifyAgentAttachmentFile(file) === "image";
           const dataUrl = await readFileAsDataUrl(file);
           const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : "";
           return {
-            previewUrl: dataUrl,
-            name: file.name || "image.png",
-            mime_type: file.type,
+            previewUrl: isImage ? dataUrl : "",
+            name: file.name || (isImage ? "image.png" : "ファイル"),
+            mime_type: resolveAgentAttachmentMimeType(file),
             data: base64,
             size: file.size,
           } satisfies PendingAttachment;
         } catch {
-          onChatError(`画像の読み込みに失敗しました: ${file.name || "ファイル"}`);
+          onChatError(`ファイルの読み込みに失敗しました: ${file.name || "ファイル"}`);
           return null;
         }
       })
-    ).then((results) => {
-      const valid = results.filter((r): r is PendingAttachment => r !== null);
-      if (valid.length > 0) {
-        setPendingAttachments((current) => [...current, ...valid]);
-      }
-      setAttachmentReadsPending((count) => Math.max(0, count - 1));
-    });
+    )
+      .then((results) => {
+        const valid = results.filter((r): r is PendingAttachment => r !== null);
+        if (valid.length > 0) {
+          setPendingAttachments((current) => [...current, ...valid]);
+        }
+      })
+      .finally(() => {
+        attachmentReadsPendingRef.current = Math.max(
+          0,
+          attachmentReadsPendingRef.current - 1,
+        );
+        setAttachmentReadsPending(attachmentReadsPendingRef.current);
+      });
   };
 
   const handleRemoveAttachment = (index: number) => {

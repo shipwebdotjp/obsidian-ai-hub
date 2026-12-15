@@ -1574,6 +1574,15 @@ def purge_ephemeral_sessions(
         return _purge()
 
 
+def _attachments_title_source(attachments_list: list[dict[str, Any]]) -> str:
+    has_document = any(
+        str(item.get("kind") or "") == "document"
+        or not str(item.get("mime_type") or "").strip().lower().startswith("image/")
+        for item in attachments_list
+    )
+    return "ファイルを送りました" if has_document else "画像を送りました"
+
+
 def list_messages(session_id: str, conn: Optional[sqlite3.Connection] = None) -> list[dict[str, Any]]:
     with auto_connection(conn) as (active_conn, _):
         cursor = active_conn.execute(
@@ -1693,7 +1702,7 @@ def start_user_run(
                 if clean_content:
                     title_source = clean_content
                 elif attachments_list:
-                    title_source = "画像を送りました"
+                    title_source = _attachments_title_source(attachments_list)
                 else:
                     title_source = "ファイルを参照しました"
                 title_summary = title_source[:30].replace("\n", " ")
@@ -2161,7 +2170,7 @@ def start_queued_run(
                 if clean_content:
                     title_source = clean_content
                 elif attachments_list:
-                    title_source = "画像を送りました"
+                    title_source = _attachments_title_source(attachments_list)
                 else:
                     title_source = "ファイルを参照しました"
                 title_summary = title_source[:30].replace("\n", " ")

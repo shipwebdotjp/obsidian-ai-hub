@@ -51,6 +51,19 @@ describe("agent image draft storage", () => {
     expect(restored).toEqual([item()]);
   });
 
+  it("restores document drafts without constructing an image preview URL", () => {
+    const doc: ImageDraftItem = {
+      previewUrl: "",
+      name: "doc.pdf",
+      mime_type: "application/pdf",
+      data: "JVBERg==",
+      size: 4,
+    };
+    expect(writeAgentImageDraft("asess_doc", "", [doc])).toBe("ok");
+    const restored = readAgentImageDraft("asess_doc");
+    expect(restored).toEqual([doc]);
+  });
+
   it("returns [] for missing, corrupt, or invalid drafts", () => {
     expect(readAgentImageDraft("missing")).toEqual([]);
     window.localStorage.setItem("agent-draft:bad", "{not-json");
@@ -111,7 +124,7 @@ describe("useAgentImageDraft", () => {
     return renderHook(
       ({ sid }: { sid: string | null }) => {
         const [attachments, setAttachments] = useState<ImageDraftItem[]>([]);
-        const api = useAgentImageDraft(sid, attachments, setAttachments, "text", vi.fn());
+        const api = useAgentImageDraft(sid, attachments, setAttachments, "text");
         return { attachments, setAttachments, api };
       },
       { initialProps: { sid: sessionId } },

@@ -792,7 +792,7 @@ describe("AgentsPage", () => {
       type: "image/png",
     });
     const fileInput = screen.getByTestId(
-      "agent-image-input"
+      "agent-attachment-input"
     ) as HTMLInputElement;
 
     await user.upload(fileInput, file);
@@ -808,7 +808,7 @@ describe("AgentsPage", () => {
         "asess_456",
         expect.objectContaining({
           content: "この画像を見て",
-          images: [{ name: "pixel.png", mime_type: "image/png", data: "QUJD" }],
+          attachments: [{ name: "pixel.png", mime_type: "image/png", data: "QUJD" }],
         }),
         expect.any(String)
       );
@@ -836,7 +836,7 @@ describe("AgentsPage", () => {
       type: "image/png",
     });
     const fileInput = screen.getByTestId(
-      "agent-image-input"
+      "agent-attachment-input"
     ) as HTMLInputElement;
     await user.upload(fileInput, file);
 
@@ -850,14 +850,14 @@ describe("AgentsPage", () => {
         "asess_456",
         expect.objectContaining({
           content: "",
-          images: [{ name: "pixel.png", mime_type: "image/png", data: "QUJD" }],
+          attachments: [{ name: "pixel.png", mime_type: "image/png", data: "QUJD" }],
         }),
         expect.any(String)
       );
     });
   });
 
-  it("rejects non-image file selections and shows an error", async () => {
+  it("rejects unsupported file selections and shows an error", async () => {
     render(
       <MemoryRouter>
         <AgentsPage />
@@ -868,14 +868,14 @@ describe("AgentsPage", () => {
       await screen.findByText("こんにちは！何かお手伝いできますか？")
     ).toBeInTheDocument();
 
-    const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "doc.pdf", {
-      type: "application/pdf",
+    const file = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "archive.zip", {
+      type: "application/zip",
     });
     const fileInput = screen.getByTestId(
-      "agent-image-input"
+      "agent-attachment-input"
     ) as HTMLInputElement;
     // userEvent.upload respects the input's `accept` filter and would drop the
-    // PDF silently. Use fireEvent.change directly so we exercise the manual
+    // file silently. Use fireEvent.change directly so we exercise the manual
     // file validation guard.
     Object.defineProperty(fileInput, "files", {
       configurable: true,
@@ -883,11 +883,63 @@ describe("AgentsPage", () => {
     });
     fireEvent.change(fileInput);
 
+    expect(await screen.findByText(/archive\.zip/)).toBeInTheDocument();
+  });
+
+  it("attaches PDF and DOCX documents and passes them to startAgentRun", async () => {
+    const user = userEvent.setup();
+    mockRunSuccess();
+
+    render(
+      <MemoryRouter>
+        <AgentsPage />
+      </MemoryRouter>
+    );
+
     expect(
-      await screen.findByText(
-        /画像ファイル以外は添付できません: doc\.pdf/
-      )
+      await screen.findByText("こんにちは！何かお手伝いできますか？")
     ).toBeInTheDocument();
+
+    const pdf = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "doc.pdf", {
+      type: "application/pdf",
+    });
+    const docx = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "notes.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    const fileInput = screen.getByTestId(
+      "agent-attachment-input"
+    ) as HTMLInputElement;
+    expect(fileInput.accept).toContain(".pdf");
+    expect(fileInput.accept).toContain(".docx");
+
+    await user.upload(fileInput, [pdf, docx]);
+    const preview = await screen.findByLabelText("送信前の添付ファイル");
+    expect(within(preview).getByText("doc.pdf")).toBeInTheDocument();
+    expect(within(preview).getByText("notes.docx")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "送信" }));
+
+    await waitFor(() => {
+      expect(mockStartRun).toHaveBeenCalledWith(
+        "asess_456",
+        expect.objectContaining({
+          attachments: [
+            {
+              name: "doc.pdf",
+              mime_type: "application/pdf",
+              data: "JVBERg==",
+            },
+            {
+              name: "notes.docx",
+              mime_type:
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              data: "UEsDBA==",
+            },
+          ],
+        }),
+        expect.any(String)
+      );
+    });
   });
 
   it("attaches a dropped file, shows preview, and passes attachments to startAgentRun", async () => {
@@ -931,14 +983,14 @@ describe("AgentsPage", () => {
         "asess_456",
         expect.objectContaining({
           content: "drop して確認",
-          images: [{ name: "dropped.png", mime_type: "image/png", data: "UkZT" }],
+          attachments: [{ name: "dropped.png", mime_type: "image/png", data: "UkZT" }],
         }),
         expect.any(String)
       );
     });
   });
 
-  it("rejects a non-image file dropped on the form", async () => {
+  it("rejects an unsupported file dropped on the form", async () => {
     render(
       <MemoryRouter>
         <AgentsPage />
@@ -948,8 +1000,8 @@ describe("AgentsPage", () => {
       await screen.findByText("こんにちは！何かお手伝いできますか？")
     ).toBeInTheDocument();
 
-    const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "doc.pdf", {
-      type: "application/pdf",
+    const file = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "archive.zip", {
+      type: "application/zip",
     });
     const form = screen.getByPlaceholderText(/^メッセージを入力/).closest("form");
     expect(form).not.toBeNull();
@@ -959,11 +1011,7 @@ describe("AgentsPage", () => {
       dataTransfer: { files: [file], types: ["Files"] },
     });
 
-    expect(
-      await screen.findByText(
-        /画像ファイル以外は添付できません: doc\.pdf/
-      )
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/archive\.zip/)).toBeInTheDocument();
   });
 
   it("attaches an image pasted from the clipboard into the textarea", async () => {
@@ -1011,7 +1059,7 @@ describe("AgentsPage", () => {
         "asess_456",
         expect.objectContaining({
           content: "これは？",
-          images: [{ name: "image.png", mime_type: "image/png", data: "UEFT" }],
+          attachments: [{ name: "image.png", mime_type: "image/png", data: "UEFT" }],
         }),
         expect.any(String)
       );
@@ -1143,7 +1191,7 @@ describe("AgentsPage", () => {
     // No preview rendered for non-image pastes.
     expect(screen.queryByTestId("agent-drop-overlay")).not.toBeInTheDocument();
     expect(
-      screen.queryByText(/画像ファイル以外/)
+      screen.queryByText(/添付できます/)
     ).not.toBeInTheDocument();
     // send button stays disabled because nothing was attached.
     expect(screen.getByRole("button", { name: "送信" })).toBeDisabled();
@@ -1423,7 +1471,7 @@ describe("AgentsPage", () => {
     const file = new File([new Uint8Array([0x41, 0x42, 0x43])], "a-image.png", {
       type: "image/png",
     });
-    const fileInput = screen.getByTestId("agent-image-input") as HTMLInputElement;
+    const fileInput = screen.getByTestId("agent-attachment-input") as HTMLInputElement;
     await user.upload(fileInput, file);
     expect(await screen.findByAltText("a-image.png")).toBeInTheDocument();
 
@@ -1533,7 +1581,7 @@ describe("AgentsPage", () => {
     ]);
     // The draft preview row (not the optimistic message) shows the image again.
     expect(
-      within(screen.getByLabelText("送信前の添付画像")).getByAltText("seed.png"),
+      within(screen.getByLabelText("送信前の添付ファイル")).getByAltText("seed.png"),
     ).toBeInTheDocument();
   });
 
@@ -1638,7 +1686,7 @@ describe("AgentsPage", () => {
 
     await user.click(screen.getByRole("button", { name: "追加メニュー" }));
     expect(screen.getByRole("button", { name: "テンプレート" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "画像アップロード" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "ファイルを添付" })).toBeInTheDocument();
   });
 
   it("opens the template selector from the plus menu", async () => {

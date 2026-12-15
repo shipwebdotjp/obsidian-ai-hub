@@ -17,37 +17,58 @@ DEFAULT_PORT = 8765
 
 #: Allowance for multipart boundaries/headers around the Notebook upload cap.
 _MULTIPART_OVERHEAD_BYTES = 64 * 1024
+#: Allowance for JSON metadata/message text around the Agent attachment base64 payload.
+_AGENT_RUN_JSON_OVERHEAD_BYTES = 2 * 1024 * 1024
 
 
 class _UploadBodyTooLarge(Exception):
     pass
 
 
-class _NotebookUploadBodyLimitMiddleware:
-    """Bound the raw HTTP body of Notebook uploads before multipart parsing.
+def _request_body_limit(scope) -> tuple[int, str] | None:
+    if scope.get("type") != "http" or scope.get("method") != "POST":
+        return None
+    path = str(scope.get("path") or "")
+    if path.endswith("/sources/upload"):
+        from obsidian_ai_hub.documents import extraction as document_extraction
 
-    Starlette parses and spools a multipart upload before the route runs and
+        return (
+            document_extraction.MAX_FILE_BYTES + _MULTIPART_OVERHEAD_BYTES,
+            "file_too_large: request body exceeds the upload limit",
+        )
+    if "/agent-sessions/" in path and path.endswith("/runs"):
+        from obsidian_ai_hub.agents.attachments import (
+            MAX_AGENT_ATTACHMENT_TOTAL_BYTES,
+        )
+
+        encoded = ((MAX_AGENT_ATTACHMENT_TOTAL_BYTES + 2) // 3) * 4
+        return (
+            encoded + _AGENT_RUN_JSON_OVERHEAD_BYTES,
+            "file_too_large: request body exceeds the attachment limit",
+        )
+    return None
+
+
+class _UploadBodyLimitMiddleware:
+    """Bound raw HTTP bodies before multipart/JSON parsing.
+
+    Starlette parses and spools uploads before the route runs and
     ``max_part_size`` does not bound file parts, so an authenticated client
     could otherwise stream an unbounded body (especially with chunked
     encoding and no Content-Length). This ASGI middleware enforces the cap on
-    declared Content-Length and on every received body chunk.
+    declared Content-Length and on every received body chunk for Notebook
+    uploads and Agent run attachment payloads.
     """
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if (
-            scope.get("type") != "http"
-            or scope.get("method") != "POST"
-            or not str(scope.get("path") or "").endswith("/sources/upload")
-        ):
+        limit_info = _request_body_limit(scope)
+        if limit_info is None:
             await self.app(scope, receive, send)
             return
-
-        from obsidian_ai_hub.documents import extraction as document_extraction
-
-        limit = document_extraction.MAX_FILE_BYTES + _MULTIPART_OVERHEAD_BYTES
+        limit, detail = limit_info
         headers = {
             key.decode("latin-1").lower(): value.decode("latin-1")
             for key, value in scope.get("headers") or []
@@ -58,11 +79,7 @@ class _NotebookUploadBodyLimitMiddleware:
                 if int(declared) > limit:
                     await JSONResponse(
                         status_code=413,
-                        content={
-                            "detail": (
-                                "file_too_large: request body exceeds the upload limit"
-                            )
-                        },
+                        content={"detail": detail},
                     )(scope, receive, send)
                     return
             except ValueError:
@@ -84,9 +101,7 @@ class _NotebookUploadBodyLimitMiddleware:
         except _UploadBodyTooLarge:
             await JSONResponse(
                 status_code=413,
-                content={
-                    "detail": "file_too_large: request body exceeds the upload limit"
-                },
+                content={"detail": detail},
             )(scope, receive, send)
 
 # Populated at startup by main.py --serve. Default port/host are loopback.
@@ -240,7 +255,7 @@ def create_app(
     )
     # add_middleware prepends, so register the upload limiter first and CORS
     # second: CORS becomes the outer middleware and adds headers to 413s too.
-    app.add_middleware(_NotebookUploadBodyLimitMiddleware)
+    app.add_middleware(_UploadBodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=os.getenv(

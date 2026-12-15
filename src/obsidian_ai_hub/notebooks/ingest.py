@@ -13,8 +13,8 @@ half-added Notebook source; a retry reuses the content-addressed files and
 representation.
 
 Document text extraction for uploaded files lives outside this package in
-:mod:`obsidian_ai_hub.documents.extraction`, so future Agent conversation
-attachments can use the same dependency set and validation without importing
+:mod:`obsidian_ai_hub.documents.extraction`, so Agent conversation attachments
+can use the same dependency set and validation without importing
 the Notebook domain.
 """
 

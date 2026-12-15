@@ -77,8 +77,9 @@ Notebook の初期版（[Notebook 実装計画](../notebook/plan.md)）では、
   `full_text` として明示参照・Notebook 限定検索に使う）。
 - **ファイルアップロード（Phase C）**: 実装済み（Provider `uploaded_file`。TXT/MD/PDF/DOCX を
   対応）。テキスト抽出は Notebook 非依存の共通モジュール
-  `obsidian_ai_hub.documents.extraction.extract_document` にあり、将来の AI エージェント添付
-  ファイル（PDF/DOCX）も同じ依存・検証・上限・metadata 契約を再利用する。スキャン PDF の OCR は
+  `obsidian_ai_hub.documents.extraction.extract_document` にあり、AI エージェント会話の添付
+  ファイル（TXT/MD/PDF/DOCX）も同じ依存・検証・上限・metadata 契約を再利用する（画像は従来どおり
+  マルチモーダル添付）。スキャン PDF の OCR は
   未対応（`ocr_required` で拒否）。詳細は
   [Notebook 実装計画](../notebook/plan.md#追加拡張--source-種別とユーザー入力資料)。
 - **Web-Extract（Phase D）**: 実装済み（Provider `web_extract`）。URL 登録と最初の全文取得

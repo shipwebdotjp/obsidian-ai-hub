@@ -136,8 +136,8 @@ describe("submitVoiceTranscript", () => {
     const [sessionId, payload, idempotencyKey] = mockStartRun.mock.calls[0];
     expect(sessionId).toBe("asess_1");
     expect(payload.content).toBe("補足: 明日も\n今日の予定を教えて");
-    expect(payload.images).toHaveLength(1);
-    expect(payload.images?.[0].name).toBe("shot.png");
+    expect(payload.attachments).toHaveLength(1);
+    expect(payload.attachments?.[0].name).toBe("shot.png");
     expect(payload.context_refs).toEqual([
       { kind: "vault_file", vault_id: "main", path: "note-a.md" },
     ]);

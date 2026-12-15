@@ -864,3 +864,24 @@ AgentsPage と CodingPage の左ペイン構造は共通のレイアウトを採
 - 日次 cleanup の正本は既存 `--cleanup-execution-logs`。対象は `session_id` で識別し、`source='chat'`、タイトル `新しい会話`、JST 当日より前の作成日時、message/run が 0 件のすべてを DELETE 直前に再検証する。
 - DB 操作は transaction 内で行い、条件を満たさなくなった行は削除しない。生成メディアが異常に紐付く場合も、行削除 commit 後にのみファイルを unlink する。失敗時は削除対象を変更せず例外を実行ログへ残す。
 
+
+## エージェント会話の文書添付（PDF/DOCX等・共通抽出の再利用）
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-12-15 |
+| カテゴリ | AI エージェント・Web UI・文書抽出 |
+| 決定内容 | AgentsPage の添付を画像に加えて TXT/MD/PDF/DOCX に広げる。文書は Notebook と共通の `documentFiles` 上限・受け入れ形式と `documents.extraction.extract_document` で API 受信境界で検証・抽出し、抽出テキストとメタ情報のみを `attachments_json` に保存して全プロバイダ（local を含む）のプロンプトへ注入する。画像は従来どおり inline base64 の multimodal image block とする。 |
+
+### 設計
+
+- `POST /api/v1/agent-sessions/{id}/runs` は `attachments` を受け付け、旧クライアントの `images` も互換 alias として合算する。1メッセージ合計5件・合計40MB、画像は8MBまで、文書は共通抽出の上限（TXT/MD 2MB、PDF/DOCX 20MB、抽出本文5MB、PDF 500ページ、DOCX zip guard）をそのまま適用する。リクエスト本文も base64 換算 + メタデータ余裕分で ASGI middleware が事前に413で止める。
+- 文書の抽出テキストはプロンプト保護のため1件10万文字で末尾を省略し、1メッセージ合計20万文字を超える場合は `text_too_large` 422 とする。添付は `{kind: "document", name, mime_type, format, size, text}` に正規化する。`text` はサーバー内のメッセージ保存・runtime 専用とし、セッション詳細 API の応答からは除外する。抽出エラー（`ocr_required` / `encrypted_pdf` / `unsupported_type` / `invalid_file` 等）はコード付き 422 とし、メッセージも Run も作成しない。
+- `_build_user_message` は現在ターンと履歴の両方で文書テキストを `[添付ファイル: name]` 付きで text に連結する。履歴側の文書テキストは新しいターンを優先して合計10万文字に制限する。画像がある場合は非 `local` プロバイダのみ content block 化し、`local` では画像だけを警告付きで落として文書テキストを残す。
+- フロントエンドは `frontend/src/utils/documentFiles.ts` に受け入れ拡張子・accept 属性・サイズ上限・拡張子からの MIME 補完を束ね、Notebook の資料アップロード（`SourcesTab`）とエージェント添付（`useAgentChat`）で共有する。下書き・送信キューの `attachments` JSON 形状は従来を維持し、文書はファイル名チップで表示する。localStorage 容量を超える添付は下書き保存をスキップし、送信待ちキューは現行タブのメモリ内で継続する。
+
+### トレードオフ
+
+- 元の PDF/DOCX バイト列は会話履歴に保存せず、抽出テキストのみ保存する。元ファイルの再ダウンロードはできないが、DB 肥大化を避け、後続ターンごとの再抽出も不要になる。
+- 送信は既存 Run 契約を維持するため base64 JSON であり、multipart より約33%ペイロードが増える。抽出は Run 受信時に同期実行する。
+- スキャン（画像のみ）PDF の OCR は未対応で、`ocr_required` として拒否する。

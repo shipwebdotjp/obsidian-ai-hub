@@ -68,7 +68,7 @@ import type {
   AgentSession,
   AgentMessageSearchResult,
   AgentMessage,
-  AgentMessageAttachment,
+  AgentAttachmentPayload,
   AgentContextRef,
   AgentRun,
   AgentSessionDetailResponse,
@@ -1579,7 +1579,7 @@ export function startAgentRun(
   sessionId: string,
   payload: {
     content: string;
-    images?: AgentMessageAttachment[];
+    attachments?: AgentAttachmentPayload[];
     slash_invocation?: SlashInvocation | null;
     context_refs?: AgentContextRef[];
   },
@@ -1591,8 +1591,8 @@ export function startAgentRun(
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
   const body: Record<string, unknown> = { content: payload.content };
-  if (payload.images && payload.images.length > 0) {
-    body.images = payload.images.map((att) => ({
+  if (payload.attachments && payload.attachments.length > 0) {
+    body.attachments = payload.attachments.map((att) => ({
       name: att.name,
       mime_type: att.mime_type,
       data: att.data,

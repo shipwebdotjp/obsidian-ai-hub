@@ -1,4 +1,4 @@
-import type { AgentContextRef, AgentMessageAttachment, SlashInvocation } from "../../api/types";
+import type { AgentAttachmentPayload, AgentContextRef, SlashInvocation } from "../../api/types";
 import { isValidContextRef, toAgentContextRef } from "./agentViewUtils";
 import {
   clearQueuedItemError,
@@ -18,10 +18,12 @@ import {
 export type QueuedAgentMessageStatus = QueuedMessageStatus;
 
 export interface QueuedAgentMessage extends QueuedMessageBase {
-  attachments: AgentMessageAttachment[];
+  attachments: AgentAttachmentPayload[];
   context_refs: AgentContextRef[];
   /** The message came from a voice transcription (used for auto read-aloud). */
   voice_origin: boolean;
+  /** True while kept only in memory because the payload exceeds localStorage. */
+  memory_only?: boolean;
 }
 
 export function buildAgentSendQueueKey(sessionId: string): string {
@@ -30,9 +32,30 @@ export function buildAgentSendQueueKey(sessionId: string): string {
 
 export const AGENT_SEND_QUEUE_SIZE_LIMIT = 4_000_000;
 
-function isValidAttachment(value: unknown): value is AgentMessageAttachment {
+// Oversized queues (e.g. large document attachments) live for the current tab only.
+const memoryQueues = new Map<string, QueuedAgentMessage[]>();
+
+export function readMemoryAgentSendQueue(
+  sessionId: string,
+): QueuedAgentMessage[] | null {
+  const items = memoryQueues.get(sessionId);
+  return items ? items.map((item) => ({ ...item })) : null;
+}
+
+export function writeMemoryAgentSendQueue(
+  sessionId: string,
+  items: QueuedAgentMessage[],
+): void {
+  memoryQueues.set(sessionId, items.map((item) => ({ ...item })));
+}
+
+export function clearMemoryAgentSendQueue(sessionId: string): void {
+  memoryQueues.delete(sessionId);
+}
+
+function isValidAttachment(value: unknown): value is AgentAttachmentPayload {
   if (!value || typeof value !== "object") return false;
-  const att = value as AgentMessageAttachment;
+  const att = value as Partial<AgentAttachmentPayload>;
   return (
     typeof att.name === "string" &&
     typeof att.mime_type === "string" &&
@@ -83,12 +106,13 @@ export function writeAgentSendQueue(
 
 /** 指定セッションの送信待ちキューを削除する（例外を投げない）。 */
 export function removeAgentSendQueue(sessionId: string): void {
+  clearMemoryAgentSendQueue(sessionId);
   removeSendQueue(buildAgentSendQueueKey(sessionId));
 }
 
 export interface CreateQueuedMessageInput {
   content: string;
-  attachments?: AgentMessageAttachment[];
+  attachments?: AgentAttachmentPayload[];
   slash_invocation?: SlashInvocation | null;
   context_refs?: AgentContextRef[];
   voice_origin?: boolean;

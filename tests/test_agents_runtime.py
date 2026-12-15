@@ -641,6 +641,105 @@ async def test_agent_stream_sends_image_blocks_for_current_and_history_messages(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["openai", "local"])
+async def test_agent_stream_injects_document_attachments_current_and_history(provider):
+    agent = store.create_agent(
+        name=f"Document Agent {provider}",
+        system_prompt="Read documents",
+        provider=provider,
+        model="",
+    )
+    session = store.create_session(agent["agent_id"])
+    prior_attachments = [
+        {
+            "kind": "document",
+            "name": "prior.pdf",
+            "mime_type": "application/pdf",
+            "format": "pdf",
+            "size": 20,
+            "text": "prior handbook body",
+        }
+    ]
+    _prior_msg, prior_run = store.start_user_run(
+        session["session_id"], "前のPDF", attachments=prior_attachments
+    )
+    store.complete_run(prior_run["run_id"], assistant_content="前の回答")
+
+    captured_messages: list = []
+    mock_llm = MagicMock()
+
+    async def astream(messages):
+        captured_messages.extend(messages)
+        yield AIMessageChunk(content="確認しました")
+
+    mock_llm.astream.side_effect = astream
+    mock_llm.bind_tools.return_value = mock_llm
+
+    current_attachments = [
+        {
+            "kind": "document",
+            "name": "current.docx",
+            "mime_type": (
+                "application/vnd.openxmlformats-officedocument"
+                ".wordprocessingml.document"
+            ),
+            "format": "docx",
+            "size": 24,
+            "text": "current handbook body",
+        },
+        {"name": "image.png", "mime_type": "image/png", "data": "Zm9v"},
+    ]
+    history = store.list_messages(session["session_id"])
+    _user_msg, run = store.start_user_run(
+        session["session_id"], "今の資料", attachments=current_attachments
+    )
+
+    with patch(
+        "obsidian_ai_hub.agents.runtime.create_langchain_llm", return_value=mock_llm
+    ):
+        events = [
+            event
+            async for event in runtime.generate_agent_stream(
+                agent=agent,
+                session=session,
+                run=run,
+                history_messages=history,
+                user_content="今の資料",
+                attachments=current_attachments,
+            )
+        ]
+
+    assert _payloads(events)[-1]["type"] == "done"
+    user_messages = [
+        message
+        for message in captured_messages
+        if message.__class__.__name__ == "HumanMessage"
+    ]
+    assert len(user_messages) == 2
+
+    def _text_of(message) -> str:
+        if isinstance(message.content, str):
+            return message.content
+        return "\n".join(
+            str(block.get("text") or "")
+            for block in message.content
+            if isinstance(block, dict)
+        )
+
+    assert "prior.pdf" in _text_of(user_messages[0])
+    assert "prior handbook body" in _text_of(user_messages[0])
+    assert "current.docx" in _text_of(user_messages[1])
+    assert "current handbook body" in _text_of(user_messages[1])
+    if provider == "openai":
+        assert any(
+            isinstance(block, dict) and block.get("type") == "image_url"
+            for block in user_messages[1].content
+        )
+    else:
+        assert isinstance(user_messages[1].content, str)
+
+
+@pytest.mark.anyio
 async def test_agent_stream_drops_attachments_for_local_provider():
     """The 'local' provider has no vision support; attachments should be
     omitted from the HumanMessage and a warning logged, matching the existing

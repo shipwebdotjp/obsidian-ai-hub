@@ -98,7 +98,7 @@ def create_stt_stream(req: CreateSttStreamRequest) -> dict[str, object]:
             detail="stt provider is not configured",
         ) from exc
     try:
-        agent_service.get_session_detail(req.session_id)
+        agent_service.get_session(req.session_id)
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="session not found"
@@ -208,7 +208,7 @@ async def transcribe_audio(
     audio: UploadFile = File(..., description="Recorded audio (mp4/webm/mpeg/wav)"),
 ) -> dict[str, str]:
     try:
-        agent_service.get_session_detail(session_id)
+        agent_service.get_session(session_id)
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="session not found"

@@ -3,12 +3,14 @@ import type { AgentLiveToolCall, AgentRun, SlashCandidate } from "../../api/type
 import {
   buildRunsByMessageId,
   buildRunsByUserMessageId,
+  classifyAgentAttachmentFile,
   combineTranscriptWithDraft,
   filterSlashCandidates,
   getLiveStatusClass,
   getLiveStatusLabel,
   LIVE_RESULT_MAX_CHARS,
   matchesLiveToolCall,
+  resolveAgentAttachmentMimeType,
   toClientTemplateCandidates,
   truncateLiveResult,
 } from "./agentViewUtils";
@@ -70,6 +72,39 @@ describe("matchesLiveToolCall", () => {
     expect(matchesLiveToolCall(tc, "id1")).toBe(true);
     expect(matchesLiveToolCall(tc, "other", "other")).toBe(false);
     expect(matchesLiveToolCall(tc)).toBe(false);
+  });
+});
+
+describe("agent attachment file classification", () => {
+  it("classifies images and documents with MIME and extension fallback", () => {
+    expect(
+      classifyAgentAttachmentFile({ name: "photo.png", type: "IMAGE/PNG" }),
+    ).toBe("image");
+    expect(classifyAgentAttachmentFile({ name: "shot.JPG", type: "" })).toBe(
+      "image",
+    );
+    expect(classifyAgentAttachmentFile({ name: "paper.PDF", type: "" })).toBe(
+      "document",
+    );
+    expect(classifyAgentAttachmentFile({ name: "notes.md", type: "" })).toBe(
+      "document",
+    );
+    expect(classifyAgentAttachmentFile({ name: "a.zip", type: "application/zip" })).toBeNull();
+  });
+
+  it("resolves outgoing MIME types including empty/uppercase image types", () => {
+    expect(resolveAgentAttachmentMimeType({ name: "photo.png", type: "" })).toBe(
+      "image/png",
+    );
+    expect(
+      resolveAgentAttachmentMimeType({ name: "photo.JPG", type: "IMAGE/JPEG" }),
+    ).toBe("image/jpeg");
+    expect(
+      resolveAgentAttachmentMimeType({ name: "report.pdf", type: "" }),
+    ).toBe("application/pdf");
+    expect(
+      resolveAgentAttachmentMimeType({ name: "notes.md", type: "" }),
+    ).toBe("text/markdown");
   });
 });
 

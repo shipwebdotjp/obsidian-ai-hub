@@ -103,14 +103,33 @@ def create_session(agent_id: str, title: Optional[str] = None, ephemeral: bool =
     return store.create_session(agent_id, title=title, ephemeral=ephemeral)
 
 
-def get_session_detail(session_id: str) -> Dict[str, Any]:
-    from obsidian_ai_hub.agents.ask_user import extract_session_ask_user_history
+def _public_message(message: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip server-only extracted document bodies from a message response."""
+    attachments = message.get("attachments")
+    if not isinstance(attachments, list):
+        return message
+    public_attachments = [
+        {key: value for key, value in item.items() if key != "text"}
+        for item in attachments
+        if isinstance(item, dict)
+    ]
+    return {**message, "attachments": public_attachments}
 
+
+def get_session(session_id: str) -> Dict[str, Any]:
+    """Return a session row without hydrating messages/runs."""
     session = store.get_session(session_id)
     if not session:
         raise FileNotFoundError(f"Session '{session_id}' not found.")
+    return session
+
+
+def get_session_detail(session_id: str) -> Dict[str, Any]:
+    from obsidian_ai_hub.agents.ask_user import extract_session_ask_user_history
+
+    session = get_session(session_id)
     agent = get_agent(session["agent_id"])
-    messages = store.list_messages(session_id)
+    messages = [_public_message(message) for message in store.list_messages(session_id)]
     runs = store.list_runs(session_id)
     active_run = store.get_active_run_for_session(session_id)
     ask_user_answer_history = extract_session_ask_user_history(runs)
@@ -175,7 +194,7 @@ def get_slash_candidates(session_id: str) -> Dict[str, Any]:
 def start_run(
     session_id: str,
     content: str,
-    images: Optional[List[Dict[str, Any]]] = None,
+    attachments: Optional[List[Dict[str, Any]]] = None,
     idempotency_key: Optional[str] = None,
     slash_invocation: Optional[Dict[str, Any]] = None,
     context_refs: Optional[List[Dict[str, Any]]] = None,
@@ -188,8 +207,8 @@ def start_run(
     if not session:
         raise FileNotFoundError(f"Session '{session_id}' not found.")
     normalized: List[Dict[str, Any]] = []
-    if images:
-        for item in images:
+    if attachments:
+        for item in attachments:
             if isinstance(item, dict):
                 normalized.append(item)
     normalized_refs: List[Dict[str, Any]] = []

@@ -21,6 +21,12 @@ from langchain_core.messages import (
 )
 
 from obsidian_ai_hub.agents import notebook_context, registry, store
+from obsidian_ai_hub.agents.attachments import (
+    MAX_AGENT_HISTORY_DOCUMENT_TEXT_CHARS,
+    document_attachment_text,
+    is_image_attachment,
+    truncate_document_text,
+)
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.utils import execution_logger
 from obsidian_ai_hub.utils.llm_client import (
@@ -852,43 +858,72 @@ def _build_user_message(
     provider: str,
     text: str,
     attachments: Optional[Sequence[Dict[str, Any]]] = None,
+    *,
+    document_char_budget: Optional[int] = None,
 ) -> HumanMessage:
-    """Build a ``HumanMessage`` for a user turn, including multimodal blocks.
+    """Build a ``HumanMessage`` for a user turn, including attachments.
 
-    For non-``local`` providers with attachments, the message becomes a list
-    of content blocks (text + image data URLs) so OpenAI/Gemini/Ollama see the
-    images.  For ``local`` (llama-cpp) the provider has no vision support and
-    attachments are dropped with a warning, matching
-    ``llm_client._prepare_messages`` behaviour.
+    Extracted document attachments are appended to the text content for every
+    provider (including text-only ``local``). Images become multimodal
+    ``image_url`` blocks for non-``local`` providers; ``local`` drops images
+    with a warning, matching ``llm_client._prepare_messages`` behaviour.
+    ``document_char_budget`` caps historical document text re-injected across
+    prior turns while keeping the most recent turns first.
     """
     safe_text = text or ""
     if not attachments:
         return HumanMessage(content=safe_text)
 
-    if provider == "local":
+    remaining_doc_chars = document_char_budget
+    document_texts: list[str] = []
+    image_blocks: list[Dict[str, Any]] = []
+    dropped_images = 0
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        if is_image_attachment(item):
+            if provider == "local":
+                # Do not copy/build base64 data URLs that this provider drops.
+                dropped_images += 1
+                continue
+            mime_type = str(item.get("mime_type") or "").strip()
+            data = str(item.get("data") or "").strip()
+            image_blocks.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime_type};base64,{data}"},
+                }
+            )
+            continue
+        document_text = document_attachment_text(item)
+        if document_text:
+            if remaining_doc_chars is None:
+                document_texts.append(document_text)
+            elif remaining_doc_chars > 0:
+                clipped = truncate_document_text(document_text, remaining_doc_chars)
+                document_texts.append(clipped)
+                remaining_doc_chars -= len(clipped)
+            else:
+                name = str(item.get("name") or "").strip() or "添付ファイル"
+                document_texts.append(f"[添付ファイル: {name}]\n（内容は省略されました）")
+            continue
+        # Skip malformed attachments instead of feeding the LLM a bogus block.
+        logger.warning("Skipping attachment with missing content or type.")
+
+    if dropped_images:
         logger.warning(
             "Provider 'local' does not support multimodal input; dropping %d "
-            "attachment(s) from this user turn.",
-            len(attachments),
+            "image attachment(s) from this user turn.",
+            dropped_images,
         )
-        return HumanMessage(content=safe_text)
 
-    blocks: list[Dict[str, Any]] = [{"type": "text", "text": safe_text}]
-    for att in attachments:
-        mime_type = (att.get("mime_type") or "").strip()
-        data = (att.get("data") or "").strip()
-        if not mime_type or not data:
-            # Skip malformed attachments instead of feeding the LLM a
-            # bogus ``application/octet-stream`` block.
-            logger.warning("Skipping attachment with missing mime_type or data.")
-            continue
-        blocks.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:{mime_type};base64,{data}"},
-            }
-        )
-    return HumanMessage(content=blocks)
+    text_parts = [safe_text, *document_texts] if safe_text else document_texts
+    composed_text = "\n\n".join(text_parts)
+    if not image_blocks:
+        return HumanMessage(content=composed_text)
+    return HumanMessage(
+        content=[{"type": "text", "text": composed_text}, *image_blocks]
+    )
 
 
 async def _stream_llm_turn(
@@ -1334,6 +1369,31 @@ async def generate_agent_stream(
             else history_messages
         )
 
+        # Allocate a bounded document-text budget to prior history turns,
+        # preferring the most recent turns so old attachments cannot crowd out
+        # current context or blow provider limits.
+        history_document_budgets: Dict[int, int] = {}
+        remaining_history_doc_chars = MAX_AGENT_HISTORY_DOCUMENT_TEXT_CHARS
+        for history_index in range(len(recent_history) - 1, -1, -1):
+            history_message = recent_history[history_index]
+            if history_message.get("role") != "user":
+                continue
+            if history_message.get("message_id") == run.get("user_message_id"):
+                continue
+            history_attachments = history_message.get("attachments")
+            if not isinstance(history_attachments, list):
+                continue
+            doc_chars = sum(
+                len(document_attachment_text(attachment) or "")
+                for attachment in history_attachments
+                if isinstance(attachment, dict)
+            )
+            if doc_chars <= 0:
+                continue
+            allowance = min(doc_chars, max(0, remaining_history_doc_chars))
+            history_document_budgets[history_index] = allowance
+            remaining_history_doc_chars -= allowance
+
         # One Notebook read per turn: history and the current message share
         # memberships/content, while a new turn builds a new resolver and
         # therefore re-reads the live state.
@@ -1341,7 +1401,7 @@ async def generate_agent_stream(
             trusted_ctx.get("notebook_id")
         )
 
-        for m in recent_history:
+        for history_index, m in enumerate(recent_history):
             role = m.get("role")
             content = m.get("content", "")
             # Skip current user message if passed separately
@@ -1362,6 +1422,7 @@ async def generate_agent_stream(
                         provider,
                         history_text,
                         m.get("attachments") if isinstance(m.get("attachments"), list) else None,
+                        document_char_budget=history_document_budgets.get(history_index),
                     )
                 )
             elif role == "assistant":

@@ -256,18 +256,103 @@ def test_start_run_with_images_persists_attachments(client, auth_headers):
     assert detail["messages"][0]["attachments"][0]["name"] == "pixel.png"
 
 
-def test_start_run_rejects_non_image_mime(client, auth_headers):
+def test_start_run_rejects_unsupported_attachment_type(client, auth_headers):
     session_id = _make_run_session(client, auth_headers, "Bad Mime Run Agent")
     res = client.post(
         f"/api/v1/agent-sessions/{session_id}/runs",
         json={
             "content": "ファイルを送ります",
-            "images": [{"name": "doc.pdf", "mime_type": "application/pdf", "data": "AAAA"}],
+            "attachments": [
+                {"name": "archive.zip", "mime_type": "application/zip", "data": "AAAA"}
+            ],
         },
         headers=auth_headers,
     )
-    assert res.status_code == 400
-    assert "image/*" in res.json()["detail"]
+    assert res.status_code == 422
+    assert "unsupported_type" in res.json()["detail"]
+
+
+def test_start_run_with_document_attachments_uses_shared_extraction(client, auth_headers):
+    import base64
+    import io
+    from pathlib import Path
+
+    from docx import Document
+
+    from obsidian_ai_hub.agents import store
+
+    session_id = _make_run_session(client, auth_headers, "Document Run Agent")
+    pdf_bytes = (
+        Path(__file__).parent / "fixtures" / "documents" / "sample.pdf"
+    ).read_bytes()
+    document = Document()
+    document.add_paragraph("docx alpha paragraph")
+    buf = io.BytesIO()
+    document.save(buf)
+    mime_docx = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    res = client.post(
+        f"/api/v1/agent-sessions/{session_id}/runs",
+        json={
+            "content": "",
+            "attachments": [
+                {
+                    "name": "sample.pdf",
+                    "mime_type": "application/pdf",
+                    "data": base64.b64encode(pdf_bytes).decode("ascii"),
+                },
+                {
+                    "name": "notes.docx",
+                    "mime_type": mime_docx,
+                    "data": base64.b64encode(buf.getvalue()).decode("ascii"),
+                },
+            ],
+        },
+        headers=auth_headers,
+    )
+    assert res.status_code == 202
+
+    detail = client.get(
+        f"/api/v1/agent-sessions/{session_id}", headers=auth_headers
+    ).json()
+    public_attachments = detail["messages"][0]["attachments"]
+    assert [att["name"] for att in public_attachments] == ["sample.pdf", "notes.docx"]
+    assert all("text" not in att for att in public_attachments)
+
+    stored_message = store.get_message(detail["runs"][0]["user_message_id"])
+    stored_by_name = {
+        att["name"]: att for att in stored_message["attachments"]
+    }
+    assert "Sample PDF source text" in stored_by_name["sample.pdf"]["text"]
+    assert stored_by_name["sample.pdf"]["kind"] == "document"
+    assert "docx alpha paragraph" in stored_by_name["notes.docx"]["text"]
+
+
+def test_start_run_rejects_scanned_pdf_with_extraction_error(client, auth_headers):
+    import base64
+    from pathlib import Path
+
+    session_id = _make_run_session(client, auth_headers, "Scanned PDF Run Agent")
+    blank_pdf = (
+        Path(__file__).parent / "fixtures" / "documents" / "blank.pdf"
+    ).read_bytes()
+    res = client.post(
+        f"/api/v1/agent-sessions/{session_id}/runs",
+        json={
+            "content": "このPDFを要約して",
+            "attachments": [
+                {
+                    "name": "scan.pdf",
+                    "mime_type": "application/pdf",
+                    "data": base64.b64encode(blank_pdf).decode("ascii"),
+                }
+            ],
+        },
+        headers=auth_headers,
+    )
+    assert res.status_code == 422
+    assert "ocr_required" in res.json()["detail"]
 
 
 def test_start_run_rejects_too_many_images(client, auth_headers):

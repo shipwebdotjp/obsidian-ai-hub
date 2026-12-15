@@ -29,6 +29,7 @@ import NotebookAnswerSourceCards from "../notebooks/NotebookAnswerSourceCards";
 import type { NotebookSourceItem } from "../notebooks/types";
 import { formatDateTime } from "../../utils/date";
 import type { QueuedAgentMessage } from "./agentSendQueue";
+import { AgentAttachmentList } from "./AgentAttachmentList";
 import { useMessageSpeech } from "./useMessageSpeech";
 import {
   buildRunsByMessageId,
@@ -395,16 +396,7 @@ export function AgentMessageList({
                         return null;
                       })()}
                       {m.attachments && m.attachments.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {m.attachments.map((att, attIndex) => (
-                            <img
-                              key={`${att.name}-${attIndex}`}
-                              src={`data:${att.mime_type};base64,${att.data}`}
-                              alt={att.name}
-                              className="max-h-40 max-w-[12rem] rounded border border-slate-700 object-cover"
-                            />
-                          ))}
-                        </div>
+                        <AgentAttachmentList attachments={m.attachments} tone="dark" />
                       )}
                       <ContextRefChips
                         refs={m.context_refs ?? []}
@@ -618,6 +610,14 @@ export function AgentMessageList({
       {/* Queued messages waiting for the current turn to finish */}
       {queuedMessages.length > 0 && (
         <div className="space-y-2" data-testid="agent-queued-messages">
+          {queuedMessages.some((item) => item.memory_only) && (
+            <div
+              className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800"
+              data-testid="agent-queued-memory-notice"
+            >
+              容量の大きい添付ファイルを含む送信待ちメッセージは、このページを閉じるまで保持されます（再読み込みで失われます）。
+            </div>
+          )}
           {queuedMessages.map((item) => (
             <div key={item.queue_id} className="flex justify-end">
               <div className="max-w-xl rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-2.5 text-xs text-slate-700 shadow-sm">
@@ -640,15 +640,8 @@ export function AgentMessageList({
                   </button>
                 </div>
                 {item.attachments.length > 0 && (
-                  <div className="mb-1 flex flex-wrap gap-1.5">
-                    {item.attachments.map((att, attIndex) => (
-                      <img
-                        key={`${att.name}-${attIndex}`}
-                        src={`data:${att.mime_type};base64,${att.data}`}
-                        alt={att.name}
-                        className="max-h-40 max-w-[12rem] rounded border border-slate-200 object-cover"
-                      />
-                    ))}
+                  <div className="mb-1">
+                    <AgentAttachmentList attachments={item.attachments} tone="light" />
                   </div>
                 )}
                 <ContextRefChips

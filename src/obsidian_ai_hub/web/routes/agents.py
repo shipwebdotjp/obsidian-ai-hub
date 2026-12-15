@@ -10,6 +10,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from obsidian_ai_hub.agents.attachments import normalize_attachments
+from obsidian_ai_hub.documents import DocumentExtractionError
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
 from obsidian_ai_hub.web.services import agents as agent_service
 
@@ -128,19 +130,10 @@ class UpdateSessionRequest(BaseModel):
     pinned: Optional[bool] = Field(default=None, description="Pin state for the session")
 
 
-# Limits for inline image attachments to keep requests bounded and avoid
-# surprising provider payloads. ``data`` is the base64 payload body WITHOUT
-# the ``data:<mime>;base64,`` prefix; the route restores the data URL when
-# passing the attachment to the runtime, which then embeds it as a multimodal
-# LangChain HumanMessage block.
-MAX_AGENT_IMAGE_COUNT = 5
-MAX_AGENT_IMAGE_BYTES = 8 * 1024 * 1024  # raw bytes per image (~10.6MB encoded)
-
-
-class ImageAttachmentRequest(BaseModel):
+class AgentAttachmentRequest(BaseModel):
     name: str = Field(..., min_length=1, description="Original file name")
-    mime_type: str = Field(..., description="MIME type (must start with 'image/')")
-    data: str = Field(..., description="Base64-encoded image bytes (no prefix)")
+    mime_type: str = Field(..., description="MIME type (images or supported documents)")
+    data: str = Field(..., description="Base64-encoded file bytes (no prefix)")
 
     model_config = {"extra": "forbid"}
 
@@ -175,15 +168,6 @@ class ContextRefRequest(BaseModel):
     )
 
     model_config = {"extra": "forbid"}
-
-
-def _decode_base64_payload(data: str) -> bytes:
-    import base64
-
-    try:
-        return base64.b64decode(data, validate=True)
-    except (ValueError, TypeError) as exc:
-        raise ValueError("Attachment data is not valid base64.") from exc
 
 
 def _validate_context_refs(
@@ -331,30 +315,10 @@ def _validate_context_refs(
     return validated
 
 
-def _validate_images(images: List[ImageAttachmentRequest]) -> List[Dict[str, Any]]:
-    if len(images) > MAX_AGENT_IMAGE_COUNT:
-        raise ValueError(
-            f"At most {MAX_AGENT_IMAGE_COUNT} images can be attached to one message."
-        )
-    validated: List[Dict[str, Any]] = []
-    for idx, image in enumerate(images):
-        if not image.mime_type.lower().startswith("image/"):
-            raise ValueError(
-                f"Attachment #{idx + 1} ({image.name}) must have an 'image/*' MIME type."
-            )
-        raw = _decode_base64_payload(image.data)
-        if len(raw) > MAX_AGENT_IMAGE_BYTES:
-            raise ValueError(
-                f"Attachment #{idx + 1} ({image.name}) exceeds the {MAX_AGENT_IMAGE_BYTES // (1024 * 1024)}MB limit."
-            )
-        validated.append(
-            {
-                "name": image.name,
-                "mime_type": image.mime_type,
-                "data": image.data,
-            }
-        )
-    return validated
+def _validate_attachments(
+    attachments: List[AgentAttachmentRequest],
+) -> List[Dict[str, Any]]:
+    return normalize_attachments([attachment.model_dump() for attachment in attachments])
 
 
 # --- Static Catalog Routes ---
@@ -601,9 +565,13 @@ def delete_prompt_template(template_id: str) -> Dict[str, Any]:
 
 class StartAgentRunRequest(BaseModel):
     content: str = Field(..., description="User message text")
-    images: List[ImageAttachmentRequest] = Field(
+    attachments: List[AgentAttachmentRequest] = Field(
         default_factory=list,
-        description="Optional list of inline image attachments (base64 payloads).",
+        description="Optional list of inline image/document attachments (base64 payloads).",
+    )
+    images: List[AgentAttachmentRequest] = Field(
+        default_factory=list,
+        description="Deprecated alias for attachments (kept for older clients).",
     )
     slash_invocation: Optional[SlashInvocationRequest] = Field(
         default=None, description="Optional slash invocation"
@@ -622,15 +590,22 @@ def start_agent_run(
 ) -> Dict[str, Any]:
     content = req.content.strip() if req.content else ""
     try:
-        validated_images = _validate_images(req.images)
+        validated_attachments = _validate_attachments(
+            [*req.attachments, *req.images]
+        )
         validated_refs = _validate_context_refs(
             req.context_refs, session_id=session_id
         )
+    except DocumentExtractionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{e.code}: {e.message}",
+        ) from e
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    if not content and not validated_images and not validated_refs:
+    if not content and not validated_attachments and not validated_refs:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Message content must not be empty.",
@@ -644,7 +619,7 @@ def start_agent_run(
                 detail="Kind must be 'skill'.",
             )
         try:
-            session = agent_service.get_session_detail(session_id)["session"]
+            session = agent_service.get_session(session_id)
             agent = agent_service.get_agent(session["agent_id"])
             if "skills" not in agent.get("tool_ids", []):
                 raise HTTPException(
@@ -665,7 +640,7 @@ def start_agent_run(
         run = agent_service.start_run(
             session_id,
             content,
-            images=validated_images or None,
+            attachments=validated_attachments or None,
             idempotency_key=idempotency_key,
             slash_invocation=slash_inv,
             context_refs=validated_refs or None,

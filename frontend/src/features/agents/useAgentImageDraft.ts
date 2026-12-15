@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
 /**
- * AgentsPage の添付画像下書き保存・復元。
+ * AgentsPage の添付ファイル（画像・文書）下書き保存・復元。
  *
  * テキスト下書き（`useSessionPromptDraft`、sessionStorage）とは保存方式・キーを
  * 分離し、元実装と同一の localStorage キー・JSON形状・サイズ制限を復元する。
- * APIキー・認証情報・ツール出力は扱わず、画像のメタ情報とbase64本文のみ保存する。
+ * APIキー・認証情報・ツール出力は扱わず、添付のメタ情報とbase64本文のみ保存する。
  */
 export interface ImageDraftItem {
   previewUrl: string;
@@ -51,15 +51,24 @@ function getLocalStorage(): Storage | null {
 function isValidStoredAttachment(
   att: unknown,
 ): att is { name: string; mime_type: string; data: string; size: number } {
+  if (!att || typeof att !== "object") return false;
+  const item = att as Partial<StoredImageAttachment>;
   return Boolean(
-    att && (att as StoredImageAttachment).mime_type && (att as StoredImageAttachment).data,
+    typeof item.name === "string" &&
+      typeof item.mime_type === "string" &&
+      item.mime_type &&
+      typeof item.data === "string" &&
+      item.data &&
+      typeof item.size === "number",
   );
 }
 
 function toPreviewItem(att: StoredImageAttachment): ImageDraftItem {
   return {
     ...att,
-    previewUrl: `data:${att.mime_type};base64,${att.data}`,
+    previewUrl: att.mime_type.toLowerCase().startsWith("image/")
+      ? `data:${att.mime_type};base64,${att.data}`
+      : "",
   };
 }
 
@@ -101,6 +110,18 @@ export function writeAgentImageDraft(
     if (attachments.length === 0) {
       storage.removeItem(key);
       return "ok";
+    }
+    // Avoid serializing tens of MB of base64 only to reject it afterward.
+    const estimatedChars =
+      attachments.reduce((sum, att) => sum + att.data.length, 0) +
+      text.length;
+    if (estimatedChars > AGENT_IMAGE_DRAFT_SIZE_LIMIT) {
+      try {
+        storage.removeItem(key);
+      } catch {
+        // ignore
+      }
+      return "too-large";
     }
     const serialized = JSON.stringify({
       text,
@@ -154,7 +175,6 @@ export function useAgentImageDraft(
   attachments: ImageDraftItem[],
   setAttachments: Dispatch<SetStateAction<ImageDraftItem[]>>,
   text: string,
-  onTooLarge: () => void,
   debounceMs: number = AGENT_IMAGE_DRAFT_DEBOUNCE_MS,
   persistEnabled: boolean = true,
 ): AgentImageDraft {
@@ -171,11 +191,9 @@ export function useAgentImageDraft(
   });
 
   const textRef = useRef(text);
-  const onTooLargeRef = useRef(onTooLarge);
   const setAttachmentsRef = useRef(setAttachments);
   useEffect(() => {
     textRef.current = text;
-    onTooLargeRef.current = onTooLarge;
     setAttachmentsRef.current = setAttachments;
     latestAttachmentsRef.current = attachments;
   });
@@ -188,10 +206,9 @@ export function useAgentImageDraft(
   }, []);
 
   const persistPending = useCallback((pending: { sessionId: string; text: string; attachments: ImageDraftItem[] }) => {
-    const result = writeAgentImageDraft(pending.sessionId, pending.text, pending.attachments);
-    if (result === "too-large") {
-      onTooLargeRef.current();
-    }
+    // Oversized attachments exceed localStorage quota; skip persistence while
+    // keeping them in memory instead of surfacing an error on every edit.
+    writeAgentImageDraft(pending.sessionId, pending.text, pending.attachments);
   }, []);
 
   const saveImageDraftFor = useCallback(
@@ -201,11 +218,7 @@ export function useAgentImageDraft(
         clearTimer();
         pendingRef.current = null;
       }
-      const result = writeAgentImageDraft(sid, draftText, atts);
-      if (result === "too-large") {
-        onTooLargeRef.current();
-      }
-      return result;
+      return writeAgentImageDraft(sid, draftText, atts);
     },
     [clearTimer],
   );
@@ -234,8 +247,8 @@ export function useAgentImageDraft(
     [clearTimer],
   );
 
-  // セッション切替時: 切替元の保留保存を flush してから切替先の画像を復元する。
-  // 下書きがなければ空にする（Aの画像がBに表示されない）。
+  // セッション切替時: 切替元の保留保存を flush してから切替先の添付を復元する。
+  // 下書きがなければ空にする（Aの添付がBに表示されない）。
   // 永続化無効時は復元せず空にする。flush は旧セッションのキーへの書き込みの
   // ため無条件で行う（無効セッションに保留保存は存在しない）。
   useEffect(() => {

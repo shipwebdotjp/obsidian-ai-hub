@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import {
   FileText,
   FolderSearch,
-  Image as ImageIcon,
   Loader2,
   Mic,
+  Paperclip,
   Plus,
   Quote,
   SendHorizontal,
@@ -33,11 +33,18 @@ import type { NotebookSourceItem } from "../notebooks/types";
 import { AgentVaultFilePicker } from "./AgentVaultFilePicker";
 import type { AgentVoiceInputControls, VoiceInputStatus } from "./useAgentVoiceInput";
 import {
+  AGENT_ATTACHMENT_ACCEPT,
+  MAX_AGENT_ATTACHMENTS,
   MAX_AGENT_CONTEXT_REFS,
-  MAX_AGENT_IMAGES,
+  MAX_AGENT_IMAGE_BYTES,
+  isImageAttachment,
   type PendingAttachment,
   type PendingContextRef,
 } from "./agentViewUtils";
+import {
+  DOCUMENT_UPLOAD_MAX_BYTES,
+  DOCUMENT_UPLOAD_TEXT_MAX_BYTES,
+} from "../../utils/documentFiles";
 
 interface AgentChatInputProps {
   inputText: string;
@@ -349,7 +356,7 @@ export function AgentChatInput({
           data-testid="agent-drop-overlay"
         >
           <span className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white">
-            ここに画像をドロップ
+            ここにファイルをドロップ
           </span>
         </div>
       )}
@@ -406,27 +413,51 @@ export function AgentChatInput({
           参照は最大{MAX_AGENT_CONTEXT_REFS}件までです。
         </p>
       )}
-      {pendingAttachments.length > 0 && (        <div className="flex flex-wrap gap-2 border border-slate-200 rounded-lg p-2 bg-slate-50/50" aria-label="送信前の添付画像">
-          {pendingAttachments.map((att, index) => (
-            <div
-              key={`${att.name}-${index}`}
-              className="relative h-16 w-16 rounded border border-slate-300 overflow-hidden bg-white"
-            >
-              <img
-                src={att.previewUrl}
-                alt={att.name}
-                className="h-full w-full object-cover"
-              />
-              <button
-                type="button"
-                onClick={() => onRemoveAttachment(index)}
-                className="absolute top-0 right-0 inline-flex h-4 w-4 items-center justify-center rounded-bl bg-slate-900/80 text-[10px] text-white hover:bg-slate-900 cursor-pointer"
-                aria-label={`${att.name} を取り除く`}
+      {pendingAttachments.length > 0 && (
+        <div
+          className="flex flex-wrap gap-2 border border-slate-200 rounded-lg p-2 bg-slate-50/50"
+          aria-label="送信前の添付ファイル"
+        >
+          {pendingAttachments.map((att, index) =>
+            isImageAttachment(att) ? (
+              <div
+                key={`${att.name}-${index}`}
+                className="relative h-16 w-16 rounded border border-slate-300 overflow-hidden bg-white"
               >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
+                <img
+                  src={att.previewUrl}
+                  alt={att.name}
+                  className="h-full w-full object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachment(index)}
+                  className="absolute top-0 right-0 inline-flex h-4 w-4 items-center justify-center rounded-bl bg-slate-900/80 text-[10px] text-white hover:bg-slate-900 cursor-pointer"
+                  aria-label={`${att.name} を取り除く`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <div
+                key={`${att.name}-${index}`}
+                className="relative flex max-w-[14rem] items-center gap-1.5 rounded border border-slate-300 bg-white py-1 pl-2 pr-6 text-xs text-slate-700"
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                <span className="truncate" title={att.name}>
+                  {att.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachment(index)}
+                  className="absolute right-0 top-0 inline-flex h-4 w-4 items-center justify-center rounded-bl bg-slate-900/80 text-[10px] text-white hover:bg-slate-900 cursor-pointer"
+                  aria-label={`${att.name} を取り除く`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )
+          )}
         </div>
       )}
       {/* Skill Chip directly above textarea */}
@@ -636,16 +667,17 @@ export function AgentChatInput({
                     !activeAgent ||
                     !selectedSessionId ||
                     attachmentReadsPending > 0 ||
-                    pendingAttachments.length >= MAX_AGENT_IMAGES
+                    pendingAttachments.length >= MAX_AGENT_ATTACHMENTS
                   }
                   onClick={() => {
                     imageInputRef.current?.click();
                     onClosePlusMenu();
                   }}
+                  title={`画像（最大${Math.floor(MAX_AGENT_IMAGE_BYTES / (1024 * 1024))}MB）・TXT/Markdown（最大${Math.floor(DOCUMENT_UPLOAD_TEXT_MAX_BYTES / (1024 * 1024))}MB）・PDF/DOCX（最大${Math.floor(DOCUMENT_UPLOAD_MAX_BYTES / (1024 * 1024))}MB）`}
                   className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  <ImageIcon className="h-3.5 w-3.5 text-slate-500" />
-                  {attachmentReadsPending > 0 ? "読込中…" : "画像アップロード"}
+                  <Paperclip className="h-3.5 w-3.5 text-slate-500" />
+                  {attachmentReadsPending > 0 ? "読込中…" : "ファイルを添付"}
                 </button>
               </div>
             )}
@@ -675,9 +707,9 @@ export function AgentChatInput({
             <input
               ref={imageInputRef}
               type="file"
-              accept="image/*"
+              accept={AGENT_ATTACHMENT_ACCEPT}
               multiple
-              data-testid="agent-image-input"
+              data-testid="agent-attachment-input"
               className="hidden"
               onChange={(e) => {
                 void onFilesSelected(e.target.files);

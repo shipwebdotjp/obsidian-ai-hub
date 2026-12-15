@@ -1305,6 +1305,18 @@ export interface AgentMessageSearchResult {
 export interface AgentMessageAttachment {
   name: string;
   mime_type: string;
+  /** Images and outgoing payloads carry base64 bytes; extracted documents omit it. */
+  data?: string;
+  /** Server-side marker for extracted document attachments. */
+  kind?: "image" | "document";
+  format?: string;
+  size?: number;
+}
+
+/** Outgoing attachment payload (always carries base64 bytes). */
+export interface AgentAttachmentPayload {
+  name: string;
+  mime_type: string;
   data: string;
 }
 

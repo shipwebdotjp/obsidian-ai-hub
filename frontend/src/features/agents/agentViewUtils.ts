@@ -1,16 +1,91 @@
 import type {
   AgentContextRef,
   AgentLiveToolCall,
+  AgentMessageAttachment,
   AgentRun,
   AgentPromptTemplate,
   SlashCandidate,
 } from "../../api/types";
+import {
+  DOCUMENT_UPLOAD_ACCEPT,
+  isSupportedDocumentFileName,
+  resolveDocumentMimeType,
+} from "../../utils/documentFiles";
 
 // keep in sync with backend agents/vault_context.py MAX_AGENT_CONTEXT_REFS
 export const MAX_AGENT_CONTEXT_REFS = 5;
 
-export const MAX_AGENT_IMAGES = 5;
+// keep in sync with backend agents/attachments.py attachment limits
+export const MAX_AGENT_ATTACHMENTS = 5;
 export const MAX_AGENT_IMAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_AGENT_ATTACHMENT_TOTAL_BYTES = 40 * 1024 * 1024;
+export const AGENT_ATTACHMENT_ACCEPT = `image/*,${DOCUMENT_UPLOAD_ACCEPT}`;
+
+const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+  ".avif": "image/avif",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+};
+
+export type AgentAttachmentFileKind = "image" | "document";
+
+function imageMimeFromFileName(name: string): string | null {
+  const lowerName = name.toLowerCase();
+  const extension = Object.keys(IMAGE_MIME_BY_EXTENSION).find((ext) =>
+    lowerName.endsWith(ext),
+  );
+  return extension ? IMAGE_MIME_BY_EXTENSION[extension] : null;
+}
+
+/** Classify selected/dropped files with MIME first and extension fallback. */
+export function classifyAgentAttachmentFile(file: {
+  name: string;
+  type: string;
+}): AgentAttachmentFileKind | null {
+  const declared = (file.type || "").trim().toLowerCase();
+  if (declared.startsWith("image/")) return "image";
+  if (isSupportedDocumentFileName(file.name || "")) return "document";
+  if (imageMimeFromFileName(file.name || "")) return "image";
+  return null;
+}
+
+/** Canonical MIME for an outgoing attachment (handles empty/uppercase File.type). */
+export function resolveAgentAttachmentMimeType(file: {
+  name: string;
+  type: string;
+}): string {
+  const kind = classifyAgentAttachmentFile(file);
+  const declared = (file.type || "").trim().toLowerCase();
+  if (kind === "image") {
+    if (declared.startsWith("image/")) return declared;
+    return imageMimeFromFileName(file.name || "") ?? "application/octet-stream";
+  }
+  if (kind === "document") {
+    return resolveDocumentMimeType(file.name || "", declared);
+  }
+  return declared;
+}
+
+export type AttachmentLike = Pick<
+  AgentMessageAttachment,
+  "mime_type" | "data"
+>;
+
+/** Images are sent to multimodal LLMs; documents only need their extracted text. */
+export function isImageAttachment(attachment: AttachmentLike): boolean {
+  return (
+    attachment.mime_type.toLowerCase().startsWith("image/") &&
+    typeof attachment.data === "string" &&
+    attachment.data.length > 0
+  );
+}
 
 export const AGENT_DELEGATE_TOOL_ID = "agent_delegate";
 

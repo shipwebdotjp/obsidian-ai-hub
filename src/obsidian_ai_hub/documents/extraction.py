@@ -3,10 +3,9 @@
 This module is the common extraction contract for user-supplied files. It is
 pure with respect to application storage and the network: callers pass bytes
 plus the original filename/media type and receive normalized text and
-JSON-friendly metadata. Notebook uploaded-file ingest uses it today, and
-future Agent conversation attachments can call the same function (and inherit
-the same dependency set, allowlist, and limits) without going through the
-Notebook domain.
+JSON-friendly metadata. Notebook uploaded-file ingest and Agent conversation
+attachments both use it (and share the same dependency set, allowlist, and
+limits) without going through the Notebook domain.
 
 Supported formats:
 
@@ -382,7 +381,7 @@ def extract_document(
     """Extract normalized text from a supported document byte payload.
 
     The function is storage-free and network-free so Notebook uploads and
-    future Agent attachments can share it directly. ``DocumentExtractionError``
+    Agent attachments can share it directly. ``DocumentExtractionError``
     carries a stable machine-readable ``code``; the original bytes are never
     modified and no filesystem path is read or written here.
     """

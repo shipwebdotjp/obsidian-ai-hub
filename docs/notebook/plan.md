@@ -460,7 +460,7 @@ Source 種別を Provider capability で拡張し、ユーザー入力資料を�
   （`python-docx`）。`.doc`・`.docm` とその他形式は `unsupported_type` で拒否する。
 - テキスト抽出は Notebook 非依存の共通モジュール
   `obsidian_ai_hub.documents.extraction.extract_document(data, filename=..., media_type=...)`
-  に置く。将来の AI エージェント添付ファイルも同じ関数・依存・allowlist・上限を再利用する。
+  に置く。AI エージェント添付ファイルも同じ関数・依存・allowlist・上限を再利用する。
 - 入力検証: MIME・拡張子・magic bytes、サイズ上限（ファイル 20 MiB、テキスト 2 MiB、抽出本文
   5 MiB）、PDF ページ数上限、DOCX の ZIP エントリ数・展開後サイズ、UTF-8 検証。ファイル名は
   表示メタデータのみに使い、content store のパスや identity に使わない。

@@ -21,6 +21,12 @@ import {
   sourceStatusBadge,
 } from "./notebookStatus";
 import {
+  DOCUMENT_UPLOAD_ACCEPT,
+  DOCUMENT_UPLOAD_MAX_BYTES,
+  DOCUMENT_UPLOAD_TEXT_MAX_BYTES,
+  documentUploadMaxBytes,
+} from "../../utils/documentFiles";
+import {
   DEFAULT_SOURCE_CONTEXT_POLICY,
   MANUAL_SOURCE_PROVIDER_KIND,
   type NotebookPinnedPassage,
@@ -33,10 +39,6 @@ import {
 export const NOTEBOOK_BRIEF_MAX_CHARS = 2000;
 /** 貼り付けテキストの上限（API 側の MAX_PASTED_TEXT_BYTES と揃える）。 */
 export const NOTEBOOK_PASTED_TEXT_MAX_BYTES = 1024 * 1024;
-/** アップロードファイルの上限（API 側の MAX_FILE_BYTES と揃える）。 */
-export const NOTEBOOK_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
-/** テキスト系ファイルの上限（API 側の MAX_PLAIN_TEXT_BYTES と揃える）。 */
-export const NOTEBOOK_UPLOAD_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 
 const POLICY_OPTIONS: { value: NotebookSourceContextPolicy; label: string }[] = [
   { value: "manual", label: "manual" },
@@ -386,14 +388,7 @@ export default function SourcesTab({
       notify("アップロードするファイルを選択してください。", "error");
       return;
     }
-    const lowerName = uploadFile.name.toLowerCase();
-    const isPlainUpload =
-      lowerName.endsWith(".txt") ||
-      lowerName.endsWith(".md") ||
-      lowerName.endsWith(".markdown");
-    const maxBytes = isPlainUpload
-      ? NOTEBOOK_UPLOAD_TEXT_MAX_BYTES
-      : NOTEBOOK_UPLOAD_MAX_BYTES;
+    const maxBytes = documentUploadMaxBytes(uploadFile.name);
     if (uploadFile.size > maxBytes) {
       notify(
         `ファイルが大きすぎます（上限 ${maxBytes / (1024 * 1024)}MB）。`,
@@ -1027,12 +1022,12 @@ export default function SourcesTab({
           {uploadOpen && (
             <form onSubmit={handleUploadAdd} className="mt-2 space-y-2">
               <p className="text-[10px] text-slate-500">
-                TXT / Markdown（最大 2MB）、PDF / DOCX（最大 20MB）。スキャン PDF の
+                TXT / Markdown（最大 {Math.floor(DOCUMENT_UPLOAD_TEXT_MAX_BYTES / (1024 * 1024))}MB）、PDF / DOCX（最大 {Math.floor(DOCUMENT_UPLOAD_MAX_BYTES / (1024 * 1024))}MB）。スキャン PDF の
                 OCR は未対応です。
               </p>
               <input
                 type="file"
-                accept=".txt,.md,.markdown,.pdf,.docx"
+                accept={DOCUMENT_UPLOAD_ACCEPT}
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
                 aria-label="アップロードするファイル"
                 data-testid="upload-file-input"
