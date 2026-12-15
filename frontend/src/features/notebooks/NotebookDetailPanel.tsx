@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
+  ChevronDown,
   ExternalLink,
   PanelLeft,
   PanelRight,
@@ -105,8 +106,10 @@ export default function NotebookDetailPanel({
     null,
   );
 
+  const [metaOpen, setMetaOpen] = useState(false);
   useEffect(() => {
     setActiveChatSessionId(null);
+    setMetaOpen(false);
   }, [notebookId]);
   const [panePreference, setPanePreference] =
     useState<PaneOpenPreference | null>(readPaneOpenPreference);
@@ -117,6 +120,10 @@ export default function NotebookDetailPanel({
     useElementWidth<HTMLDivElement>();
   const bucket = bucketForWidth(containerWidth);
   const isNarrow = bucket === "narrow";
+
+  useEffect(() => {
+    if (!isNarrow) setMetaOpen(false);
+  }, [isNarrow]);
   // 狭幅ではタブ選択、広い幅では保存済みペイン開閉（未保存なら区分別の既定）に従う。
   const sourcesOpen = isNarrow
     ? activeTab === "sources"
@@ -251,6 +258,22 @@ export default function NotebookDetailPanel({
         : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
     }`;
 
+  const metaContent = (
+    <>
+      {notebook.description && (
+        <p className="mt-1 text-xs text-slate-600">{notebook.description}</p>
+      )}
+      <p className="mt-1 text-[10px] text-slate-400">
+        既定Vault: {notebook.default_vault_id ?? "未設定"}
+        {notebook.default_note_dir
+          ? ` / ${notebook.default_note_dir}`
+          : ""}
+      </p>
+    </>
+  );
+
+  const archiveLabel = isArchived ? "有効に戻す" : "アーカイブ";
+
   const paneHeader = (
     label: string,
     count: number,
@@ -280,46 +303,58 @@ export default function NotebookDetailPanel({
       ref={containerRef}
       className="flex h-full min-h-0 flex-col bg-slate-50"
     >
-      <header className="shrink-0 border-b border-slate-200 bg-white p-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 items-start gap-2">
+      <header
+        className={`shrink-0 border-b border-slate-200 bg-white ${
+          isNarrow ? "px-3 py-2" : "p-4"
+        }`}
+      >
+        <div
+          className={`flex justify-between gap-2 ${
+            isNarrow ? "items-center" : "flex-wrap items-start"
+          }`}
+        >
+          <div
+            className={`flex min-w-0 gap-2 ${
+              isNarrow ? "flex-1 items-center" : "items-start"
+            }`}
+          >
             {onBack && (
               <button
                 type="button"
                 onClick={onBack}
                 data-testid="notebook-back"
-                className="mt-0.5 shrink-0 cursor-pointer rounded px-2 py-1 text-sm text-slate-600 hover:bg-slate-100"
+                className={`shrink-0 cursor-pointer rounded px-2 py-1 text-sm text-slate-600 hover:bg-slate-100 ${
+                  isNarrow ? "" : "mt-0.5"
+                }`}
               >
                 ← 一覧
               </button>
             )}
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-base font-bold text-slate-900">
+            <div className="min-w-0 flex-1">
+              <div
+                className={`flex items-center gap-2 ${
+                  isNarrow ? "min-w-0" : "flex-wrap"
+                }`}
+              >
+                <h2 className="min-w-0 truncate text-base font-bold text-slate-900">
                   {notebook.name}
                 </h2>
                 <span
                   data-testid="notebook-status"
                   data-status={notebook.status}
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${notebookStatusClassName(
+                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${notebookStatusClassName(
                     notebook.status,
                   )}`}
                 >
                   {notebookStatusLabel(notebook.status)}
                 </span>
               </div>
-              {notebook.description && (
-                <p className="mt-1 text-xs text-slate-600">{notebook.description}</p>
-              )}
-              <p className="mt-1 text-[10px] text-slate-400">
-                既定Vault: {notebook.default_vault_id ?? "未設定"}
-                {notebook.default_note_dir
-                  ? ` / ${notebook.default_note_dir}`
-                  : ""}
-              </p>
+              {!isNarrow && metaContent}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div
+            className="flex shrink-0 items-center gap-2"
+          >
             {!isNarrow && (
               <>
                 <button
@@ -346,22 +381,51 @@ export default function NotebookDetailPanel({
                 </button>
               </>
             )}
+            {isNarrow && (
+              <button
+                type="button"
+                onClick={() => setMetaOpen((open) => !open)}
+                aria-expanded={metaOpen}
+                aria-controls={metaOpen ? "notebook-meta" : undefined}
+                aria-label="Notebookの詳細情報"
+                data-testid="notebook-meta-toggle"
+                className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+              >
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    metaOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleArchiveToggle()}
               disabled={archiveBusy}
+              aria-label={isNarrow ? archiveLabel : undefined}
+              title={isNarrow ? archiveLabel : undefined}
               data-testid="notebook-archive-toggle"
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 ${
+                isNarrow ? "h-9 w-9" : "gap-1 px-2 py-1"
+              }`}
             >
               {isArchived ? (
                 <ArchiveRestore className="h-3.5 w-3.5" />
               ) : (
                 <Archive className="h-3.5 w-3.5" />
               )}
-              {isArchived ? "有効に戻す" : "アーカイブ"}
+              {!isNarrow && archiveLabel}
             </button>
           </div>
         </div>
+        {isNarrow && metaOpen && (
+          <div
+            id="notebook-meta"
+            className="mt-2 border-t border-slate-100 pt-2"
+          >
+            {metaContent}
+          </div>
+        )}
       </header>
 
       {isNarrow && (

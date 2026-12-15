@@ -154,6 +154,33 @@ describe("NotebookDetailPanel", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it("collapses notebook metadata at narrow width until toggled", async () => {
+    widthState.width = 500;
+    const user = userEvent.setup();
+    renderPanel();
+    await screen.findByTestId("notes-tab");
+
+    expect(screen.queryByText("秋の講演")).not.toBeInTheDocument();
+    const toggle = screen.getByTestId("notebook-meta-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("秋の講演")).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("秋の講演")).not.toBeInTheDocument();
+  });
+
+  it("shows notebook metadata directly at wide width", async () => {
+    renderPanel();
+    await screen.findByTestId("sources-tab");
+
+    expect(screen.getByText("秋の講演")).toBeInTheDocument();
+    expect(screen.queryByTestId("notebook-meta-toggle")).not.toBeInTheDocument();
+  });
+
   it("uses segmented tabs and defaults to notes at narrow width", async () => {
     widthState.width = 500;
     const user = userEvent.setup();
