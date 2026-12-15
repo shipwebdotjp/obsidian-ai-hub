@@ -40,6 +40,7 @@ Vault のパスは `.env` には置きません。`config/config.yml` の `vault
 - `HEALTHCARE_SQLITE_PATH` / `HEALTHCARE_EXPORT_DIR`: ヘルスケア DB / エクスポート先。
 - `VAULT_INDEX_SQLITE_PATH` / `VAULT_INDEX_CHROMA_PATH`: Vault インデックスの保存先の設定値。実体は `sqlite_path` の親ディレクトリを基準に、Vault ごとの `<基準>/<vault_id>/` へ置かれます。
 - `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` / `EMBEDDING_BATCH_SIZE` / `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_SERVER_DEVICE` / `EMBEDDING_SERVER_BATCH_SIZE` / `EMBEDDING_LOCAL_FILES_ONLY` / `EMBEDDING_IDLE_UNLOAD_SECONDS` / `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX`: 埋め込みモデル（`config.yml` の `embedding` を上書き）。
+- `OBSIDIAN_AI_HUB_CONTENT_STORE_ROOT`: Notebook の資料本文キャッシュの保存先（`config.yml` の `content_store.root` を上書き。既定は `~/.config/obsidian-ai-hub/content-store`）。Vault とは別のアプリ管理領域です。
 - `IMAGE_GENERATION_OUTPUT_DIR`: 生成画像の保存先（`config.yml` の `image_generation.output_dir` を上書き。既定は Vault 外）。
 - `IMAGE_GENERATION_BASE_URL`: 画像生成の接続先（`config.yml` の `image_generation.base_url` を上書き。未設定は OpenAI API）。
 
@@ -196,6 +197,7 @@ STT_API_KEY=...
 | `review_draft` | 週次レビュー下書きでの Coach Goal / Focus 上限数（`max_goals`: 既定 5、`max_focuses_per_goal`: 既定 3、最新順） |
 | `coding` | コーディングのオーケストレーターと OpenCode ACP 設定（[コーディング設定](coding.md)） |
 | `image_generation` | 画像生成の接続先・保存先・モデル・既定サイズ/品質（[画像生成](../features/image-generation.md)） |
+| `content_store` | Notebook の外部資料本文キャッシュの保存先（`root`。未設定時は `~/.config/obsidian-ai-hub/content-store`） |
 | `tts` | メッセージの読み上げ（[読み上げ](#読み上げ任意)） |
 | `stt` | 音声入力（[音声入力](#音声入力任意)） |
 | `system_maintenance` | システムメンテナンス診断のモデル・収集期間・stale 実行の猶予（[システムメンテナンス診断](../features/system-maintenance.md)） |

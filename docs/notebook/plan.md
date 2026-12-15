@@ -418,9 +418,10 @@ Passage と Notebook `brief` だけが毎ターンの候補になる。
 2. `docs/ai-agent/roadmap.md` の Notebook と重なる将来候補を整理し、Vault context ref の既存 ADR と
    相互リンクする。
 3. 隔離 opcheck で実 Provider を使う場合は `__opcheck_` 接頭辞の Notebook／ノートを使い、作成した DB 行、
-   Vaultファイル、Source cache を依存関係ごと削除して不在を確認する。
+   Vaultファイル、Source cache を依存関係ごと削除して不在を確認する。具体的な手順は
+   `docs/notebook/operations.md` に置く。
 4. 利用者の実例で、講演準備を一冊完結させた後に、任意 URL/PDF、引用を Vault ノートへ挿入する補助、
-   明示確認付きの会話要約保存を個別に検討する。
+   明示確認付きの会話要約保存を個別に検討する。候補は `docs/ai-agent/roadmap.md` に整理する。
 
 ## 検証計画
 

@@ -125,12 +125,17 @@ LaunchAgent の標準出力・標準エラーは次のファイルに集まり�
 | ヘルスケア | `~/.config/obsidian-ai-hub/healthcare.sqlite3` |
 | ジョブの最終実行時刻 | `jobs/last_run.json` |
 | Vault 検索インデックス | `vault_index.sqlite_path` の親ディレクトリを基準に、`<基準>/<vault_id>/` |
+| Notebook の資料本文キャッシュ | `content_store.root`（環境変数 `OBSIDIAN_AI_HUB_CONTENT_STORE_ROOT`）。既定は `~/.config/obsidian-ai-hub/content-store` |
 | 読み上げ音声のキャッシュ | `~/.config/obsidian-ai-hub/tts-cache` |
 | 生成画像 | `image_generation.output_dir`（既定 `~/.config/obsidian-ai-hub/media`） |
 | Web の起動状態 | `~/.config/obsidian-ai-hub/web_status.json` |
 
 Vault のバックアップは `uv run -m obsidian_ai_hub backup run` で実行します。対象と rsync の設定は
 [予定・目標・バックアップ](daily/schedule-target-backup.md#バックアップ) を参照してください。
+
+Notebook の資料本文キャッシュは、Notebook のアーカイブや資料・ノートの関連解除では削除されません。
+初期版にはキャッシュをまとめて削除する UI はありません（[Notebook](features/notebooks.md)）。
+`content_store.root` を Vault と混同しないよう、バックアップ対象を決めるときはこの場所を確認してください。
 
 ## 保持期間
 

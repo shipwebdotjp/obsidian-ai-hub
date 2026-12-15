@@ -103,6 +103,9 @@ uv run -m obsidian_ai_hub --workflow-run wrev_xxx --workflow-execute --workflow-
   `plugins/` は読み取りのみ。
 - CLI の `--workflow-run --execute` はこのプロセスで対象 Run だけを claim して実行する。
 - `.opcheck/` は gitignore 済み。やり直す場合はディレクトリごと削除してよい。
+- Notebook の検証（実 Provider を使う場合を含む）では、Notebook 名・Vault のファイル名に
+  `__opcheck_` 接頭辞を付け、DB 行・Vault ファイル・content store のキャッシュを依存関係ごと
+  削除して不在を確認する。具体的な手順は [docs/notebook/operations.md](notebook/operations.md) を参照。
 
 ## ブラウザ E2E の扱い
 
