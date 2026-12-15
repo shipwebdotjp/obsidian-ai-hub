@@ -62,6 +62,17 @@ function renderPage() {
   );
 }
 
+function renderDetailPage() {
+  render(
+    <MemoryRouter initialEntries={[`${ROUTES.NOTEBOOKS}/nb1`]}>
+      <Routes>
+        <Route path={ROUTES.NOTEBOOKS} element={<NotebooksPage />} />
+        <Route path={ROUTES.NOTEBOOK_DETAIL} element={<NotebooksPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockListNotebooks.mockResolvedValue({ items: NOTEBOOKS, total: 1 });
@@ -78,6 +89,16 @@ describe("NotebooksPage", () => {
 
     await user.click(row);
     expect(await screen.findByTestId("detail-route-stub")).toBeInTheDocument();
+  });
+
+  it("shows only the detail when a notebook is selected", async () => {
+    renderDetailPage();
+
+    expect(await screen.findByTestId("notebook-detail-stub")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Notebookステータスフィルター"),
+    ).not.toBeInTheDocument();
+    expect(mockListNotebooks).not.toHaveBeenCalled();
   });
 
   it("reloads with the selected status filter", async () => {

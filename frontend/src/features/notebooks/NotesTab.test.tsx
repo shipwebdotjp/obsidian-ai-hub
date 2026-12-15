@@ -14,8 +14,18 @@ vi.mock("../../api/client", () => ({
 }));
 
 vi.mock("../vault-search/VaultNoteDetailPanel", () => ({
-  default: ({ editable }: { editable?: boolean }) => (
-    <div data-testid="note-preview" data-editable={editable ? "true" : "false"} />
+  default: ({
+    editable,
+    relativePath,
+  }: {
+    editable?: boolean;
+    relativePath?: string;
+  }) => (
+    <div
+      data-testid="note-preview"
+      data-editable={editable ? "true" : "false"}
+      data-path={relativePath ?? ""}
+    />
   ),
 }));
 
@@ -91,11 +101,14 @@ beforeEach(() => {
 });
 
 describe("NotesTab", () => {
-  it("lists linked notes and unlinks a note without deleting the vault file", async () => {
+  it("selects the first linked note and unlinks it without deleting the vault file", async () => {
     const user = userEvent.setup();
     const { onChanged } = renderTab();
 
-    expect(screen.getAllByTestId("note-row")).toHaveLength(1);
+    expect(await screen.findByTestId("note-preview")).toHaveAttribute(
+      "data-path",
+      "notes/a.md",
+    );
     await user.click(screen.getByTestId("note-remove"));
 
     await waitFor(() => {
@@ -104,10 +117,36 @@ describe("NotesTab", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("switches the editor target with the note selector", async () => {
+    const user = userEvent.setup();
+    renderTab([
+      ...NOTES,
+      {
+        notebook_note_id: "nbn2",
+        vault_id: "main",
+        relative_path: "notes/b.md",
+        display_name: "b.md",
+        context_policy: "manual",
+        added_at: "2026-01-02T00:00:00Z",
+      },
+    ]);
+
+    expect(await screen.findByTestId("note-preview")).toHaveAttribute(
+      "data-path",
+      "notes/a.md",
+    );
+    await user.selectOptions(screen.getByTestId("note-select"), "b.md");
+    expect(screen.getByTestId("note-preview")).toHaveAttribute(
+      "data-path",
+      "notes/b.md",
+    );
+  });
+
   it("creates a new markdown note in the default vault/dir and links it", async () => {
     const user = userEvent.setup();
     const { onChanged } = renderTab([]);
 
+    await user.click(screen.getByTestId("note-create-toggle"));
     await user.type(screen.getByTestId("note-filename"), "筋書き");
     await user.type(screen.getByTestId("note-content"), "本文");
     await user.click(screen.getByTestId("note-create-submit"));

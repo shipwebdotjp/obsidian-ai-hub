@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { FilePlus2, FileText, Link2, Plus, Trash2, X } from "lucide-react";
+import { FilePlus2, FileText, Link2, Trash2, X } from "lucide-react";
 import { createVaultFile } from "../../api/client";
 import VaultNoteDetailPanel from "../vault-search/VaultNoteDetailPanel";
 import { addNotebookNote, removeNotebookNote } from "./notebookApi";
@@ -35,6 +35,10 @@ function joinNotePath(directory: string | null, filename: string): string {
   return dir ? `${dir}/${name}` : name;
 }
 
+function noteKey(note: SelectedNote): string {
+  return `${note.vault_id}\u0000${note.relative_path}`;
+}
+
 export default function NotesTab({
   notebook,
   notes,
@@ -44,6 +48,7 @@ export default function NotesTab({
   const [selected, setSelected] = useState<SelectedNote | null>(null);
   const [dirty, setDirty] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const [filename, setFilename] = useState("");
   const [content, setContent] = useState("");
   const [creating, setCreating] = useState(false);
@@ -59,24 +64,55 @@ export default function NotesTab({
     [notes],
   );
 
+  const selectedNoteItem = useMemo(
+    () =>
+      selected === null
+        ? undefined
+        : notes.find(
+            (note) =>
+              note.vault_id === selected.vault_id &&
+              note.relative_path === selected.relative_path,
+          ),
+    [notes, selected],
+  );
+
+  // Notebook 切替時は先頭ノートを自動選択し、フォーム類を閉じる。
   useEffect(() => {
-    setSelected(null);
     setDirty(false);
     setPickerOpen(false);
+    setCreateOpen(false);
     setFilename("");
     setContent("");
+    const first = notes[0];
+    setSelected(
+      first
+        ? { vault_id: first.vault_id, relative_path: first.relative_path }
+        : null,
+    );
+    // notes は Notebook 切替直後の表示対象。意図的に notebook_id のみを依存にする。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notebook.notebook_id]);
 
-  const closeSelected = () => {
-    if (
-      dirty &&
-      !window.confirm("編集中のテキストは破棄されます。プレビューを閉じますか？")
-    ) {
-      return;
-    }
-    setDirty(false);
-    setSelected(null);
+  const confirmDiscardIfDirty = (action: string): boolean => {
+    if (!dirty) return true;
+    return window.confirm(
+      `編集中のテキストは破棄されます。${action}ますか？`,
+    );
   };
+
+  const selectNote = (
+    next: SelectedNote | null,
+    action: string = "ノートを切り替え",
+  ) => {
+    const currentKey = selected ? noteKey(selected) : null;
+    const nextKey = next ? noteKey(next) : null;
+    if (currentKey === nextKey) return;
+    if (!confirmDiscardIfDirty(action)) return;
+    setDirty(false);
+    setSelected(next);
+  };
+
+  const closeSelected = () => selectNote(null, "プレビューを閉じ");
 
   const handleCreate = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -90,6 +126,7 @@ export default function NotesTab({
       notify("Notebookの既定Vaultが未設定です。", "error");
       return;
     }
+    if (selected && !confirmDiscardIfDirty("ノートを切り替え")) return;
     const relativePath = joinNotePath(notebook.default_note_dir, trimmed);
     setCreating(true);
     try {
@@ -115,11 +152,14 @@ export default function NotesTab({
         );
         setFilename("");
         setContent("");
+        setCreateOpen(false);
         await onChanged();
         return;
       }
       setFilename("");
       setContent("");
+      setCreateOpen(false);
+      setDirty(false);
       setSelected({ vault_id: defaultVaultId, relative_path: relativePath });
       notify("ノートを作成してNotebookに関連付けました。", "info");
       await onChanged();
@@ -134,6 +174,10 @@ export default function NotesTab({
     vaultId: string,
     relativePath: string,
   ) => {
+    if (selected && !confirmDiscardIfDirty("ノートを切り替え")) {
+      setPickerOpen(false);
+      return;
+    }
     setPickerOpen(false);
     try {
       await addNotebookNote(notebook.notebook_id, {
@@ -142,6 +186,7 @@ export default function NotesTab({
         display_name: vaultFileName(relativePath),
         context_policy: "manual",
       });
+      setDirty(false);
       setSelected({ vault_id: vaultId, relative_path: relativePath });
       notify("VaultノートをNotebookに関連付けました。", "info");
       await onChanged();
@@ -156,13 +201,7 @@ export default function NotesTab({
       selected !== null &&
       selected.vault_id === note.vault_id &&
       selected.relative_path === note.relative_path;
-    if (
-      removedSelected &&
-      dirty &&
-      !window.confirm(
-        "編集中のテキストは破棄されます。ノートの関連付けを外しますか？",
-      )
-    ) {
+    if (removedSelected && !confirmDiscardIfDirty("ノートの関連付けを外し")) {
       return;
     }
     setBusyNoteId(note.notebook_note_id);
@@ -170,7 +209,14 @@ export default function NotesTab({
       await removeNotebookNote(notebook.notebook_id, note.notebook_note_id);
       if (removedSelected) {
         setDirty(false);
-        setSelected(null);
+        const next = notes.find(
+          (candidate) => candidate.notebook_note_id !== note.notebook_note_id,
+        );
+        setSelected(
+          next
+            ? { vault_id: next.vault_id, relative_path: next.relative_path }
+            : null,
+        );
       }
       notify("ノートの関連付けを外しました。Vaultファイルは残っています。", "info");
       await onChanged();
@@ -181,34 +227,91 @@ export default function NotesTab({
     }
   };
 
-  return (
-    <div className="@container h-full min-h-0">
-      <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 @min-[48rem]:flex-row @min-[48rem]:overflow-hidden">
-        <div className="space-y-4 @min-[48rem]:min-h-0 @min-[48rem]:w-72 @min-[48rem]:shrink-0 @min-[48rem]:overflow-y-auto @min-[48rem]:pr-1 @min-[56rem]:w-80">
-          <section className="rounded-lg border border-slate-200 bg-white p-3">
-            <div className="flex flex-col gap-2">
-              <div>
-                <h3 className="text-xs font-bold text-slate-700">新規ノートを作成</h3>
-                <p className="mt-0.5 text-[10px] text-slate-500">
-                  既定Vault「{defaultVaultId ?? "未設定"}」
-                  {notebook.default_note_dir
-                    ? ` / ${notebook.default_note_dir}`
-                    : " / 直下"}
-                  にMarkdownを作成して関連付けます。
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPickerOpen(true)}
-                data-testid="note-picker-open"
-                className="inline-flex cursor-pointer items-center gap-1 self-start rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
-              >
-                <Link2 className="h-3.5 w-3.5" />
-                既存ノートを関連付け
-              </button>
-            </div>
+  const toolbarButtonClassName =
+    "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50";
 
-            <form onSubmit={handleCreate} className="mt-3 space-y-2">
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-3 py-2">
+        <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+        <select
+          value={selected ? noteKey(selected) : ""}
+          onChange={(event) => {
+            const value = event.target.value;
+            if (!value) {
+              selectNote(null);
+              return;
+            }
+            const note = notes.find(
+              (candidate) =>
+                noteKey(candidate) === value,
+            );
+            if (note) {
+              selectNote({
+                vault_id: note.vault_id,
+                relative_path: note.relative_path,
+              });
+            }
+          }}
+          aria-label="ノート選択"
+          data-testid="note-select"
+          disabled={notes.length === 0}
+          className="min-w-0 flex-1 cursor-pointer rounded border border-slate-300 bg-white px-2 py-1 text-sm focus:outline-none disabled:opacity-50 sm:max-w-sm"
+        >
+          <option value="">
+            {notes.length === 0 ? "ノートはありません" : "ノートを選択"}
+          </option>
+          {notes.map((note) => (
+            <option key={note.notebook_note_id} value={noteKey(note)}>
+              {note.display_name || vaultFileName(note.relative_path)}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => setPickerOpen(true)}
+          data-testid="note-picker-open"
+          className={toolbarButtonClassName}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          既存を関連付け
+        </button>
+        <button
+          type="button"
+          onClick={() => setCreateOpen((open) => !open)}
+          aria-expanded={createOpen}
+          data-testid="note-create-toggle"
+          className={toolbarButtonClassName}
+        >
+          <FilePlus2 className="h-3.5 w-3.5" />
+          新規ノート
+        </button>
+        {selectedNoteItem && (
+          <button
+            type="button"
+            onClick={() => void handleRemove(selectedNoteItem)}
+            disabled={busyNoteId === selectedNoteItem.notebook_note_id}
+            aria-label="ノートの関連付けを外す"
+            data-testid="note-remove"
+            className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {createOpen && (
+        <section className="shrink-0 border-b border-slate-200 bg-white px-3 py-3">
+          <h3 className="text-xs font-bold text-slate-700">新規ノートを作成</h3>
+          <p className="mt-0.5 text-[10px] text-slate-500">
+            既定Vault「{defaultVaultId ?? "未設定"}」
+            {notebook.default_note_dir
+              ? ` / ${notebook.default_note_dir}`
+              : " / 直下"}
+            にMarkdownを作成して関連付けます。
+          </p>
+          <form onSubmit={handleCreate} className="mt-3 space-y-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="text"
                 value={filename}
@@ -216,146 +319,83 @@ export default function NotesTab({
                 placeholder="ファイル名（例: 講演の筋書き.md）"
                 aria-label="新規ノートのファイル名"
                 data-testid="note-filename"
-                className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
+                className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
               />
-              <textarea
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                rows={3}
-                placeholder="初期内容（空でも作成できます）"
-                aria-label="新規ノートの内容"
-                data-testid="note-content"
-                className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-sm focus:outline-none"
-              />
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={creating || !defaultVaultId}
-                  data-testid="note-create-submit"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                >
-                  <FilePlus2 className="h-3.5 w-3.5" />
-                  {creating ? "作成中…" : "作成して関連付け"}
-                </button>
-              </div>
-              {!defaultVaultId && (
-                <p className="text-[11px] text-amber-700">
-                  既定Vaultが未設定のため新規ノートを作成できません。
-                </p>
-              )}
-            </form>
-          </section>
-
-          <section>
-            <h3 className="mb-2 text-xs font-bold text-slate-700">
-              関連付け済みノート ({notes.length})
-            </h3>
-            {notes.length === 0 ? (
-              <p className="rounded border border-dashed border-slate-200 p-4 text-xs text-slate-500">
-                関連付けられたVaultノートはありません。
-              </p>
-            ) : (
-              <ul className="divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200 bg-white">
-                {notes.map((note) => {
-                  const isSelected =
-                    selected?.vault_id === note.vault_id &&
-                    selected?.relative_path === note.relative_path;
-                  return (
-                    <li
-                      key={note.notebook_note_id}
-                      data-testid="note-row"
-                      className={isSelected ? "bg-slate-100" : ""}
-                    >
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelected({
-                              vault_id: note.vault_id,
-                              relative_path: note.relative_path,
-                            })
-                          }
-                          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 px-3 py-2 text-left text-sm hover:bg-slate-50"
-                        >
-                          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium text-slate-800">
-                              {note.display_name || vaultFileName(note.relative_path)}
-                            </span>
-                            <span className="block truncate text-[11px] text-slate-400">
-                              {note.vault_id}: {note.relative_path}
-                            </span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleRemove(note)}
-                          disabled={busyNoteId === note.notebook_note_id}
-                          aria-label="ノートの関連付けを外す"
-                          data-testid="note-remove"
-                          className="mr-2 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          {notes.length > 0 && (
-            <p className="flex items-center gap-1 text-[10px] text-slate-400">
-              <Plus className="h-3 w-3" />
-              資料本文はVaultファイルとして表示しません。ここに表示されるのはVault上のMarkdownだけです。
-            </p>
-          )}
-        </div>
-
-        {selected ? (
-          <section className="flex h-[70vh] min-h-[24rem] shrink-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white @min-[48rem]:h-auto @min-[48rem]:min-h-0 @min-[48rem]:shrink @min-[48rem]:flex-1">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-slate-50 px-3 py-2">
-              <span className="truncate text-xs font-semibold text-slate-700">
-                {vaultFileName(selected.relative_path)}
-              </span>
               <button
-                type="button"
-                onClick={closeSelected}
-                aria-label="プレビューを閉じる"
-                className="cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-200"
+                type="submit"
+                disabled={creating || !defaultVaultId}
+                data-testid="note-create-submit"
+                className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
-                <X className="h-3.5 w-3.5" />
+                <FilePlus2 className="h-3.5 w-3.5" />
+                {creating ? "作成中…" : "作成して関連付け"}
               </button>
             </div>
-            <div className="min-h-0 flex-1">
-              <VaultNoteDetailPanel
-                relativePath={selected.relative_path}
-                vaultId={selected.vault_id}
-                notify={notify}
-                editable
-                compact
-                onDirtyChange={setDirty}
-              />
-            </div>
-          </section>
-        ) : (
-          <p className="hidden flex-1 items-center justify-center rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 @min-[48rem]:flex">
-            関連付け済みノートを選ぶと、ここで表示・編集できます。
-          </p>
-        )}
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              rows={3}
+              placeholder="初期内容（空でも作成できます）"
+              aria-label="新規ノートの内容"
+              data-testid="note-content"
+              className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-sm focus:outline-none"
+            />
+            {!defaultVaultId && (
+              <p className="text-[11px] text-amber-700">
+                既定Vaultが未設定のため新規ノートを作成できません。
+              </p>
+            )}
+          </form>
+        </section>
+      )}
 
-        {pickerOpen && (
-          <VaultNotePicker
-            defaultVaultId={defaultVaultId}
-            linked={linked}
-            onSelect={(vaultId, relativePath) => {
-              void handleLinkExisting(vaultId, relativePath);
-            }}
-            onClose={() => setPickerOpen(false)}
-          />
-        )}
-      </div>
+      {selected ? (
+        <section className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-slate-50 px-3 py-2">
+            <span className="truncate text-xs font-semibold text-slate-700">
+              {vaultFileName(selected.relative_path)}
+              <span className="ml-2 font-normal text-slate-400">
+                {selected.vault_id}: {selected.relative_path}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={closeSelected}
+              aria-label="プレビューを閉じる"
+              className="cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1">
+            <VaultNoteDetailPanel
+              relativePath={selected.relative_path}
+              vaultId={selected.vault_id}
+              notify={notify}
+              editable
+              compact
+              onDirtyChange={setDirty}
+            />
+          </div>
+        </section>
+      ) : (
+        <p className="flex flex-1 items-center justify-center p-6 text-center text-xs text-slate-500">
+          {notes.length === 0
+            ? "関連付けられたVaultノートはありません。「既存を関連付け」または「新規ノート」から追加してください。"
+            : "ノートを選択すると、ここで表示・編集できます。"}
+        </p>
+      )}
+
+      {pickerOpen && (
+        <VaultNotePicker
+          defaultVaultId={defaultVaultId}
+          linked={linked}
+          onSelect={(vaultId, relativePath) => {
+            void handleLinkExisting(vaultId, relativePath);
+          }}
+          onClose={() => setPickerOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, ArchiveRestore } from "lucide-react";
+import { Archive, ArchiveRestore, PanelLeft, PanelRight, X } from "lucide-react";
 import { ToastStack, useToasts } from "../../components/Toast";
+import { useElementWidth } from "../../hooks/useElementWidth";
 import ChatsTab from "./ChatsTab";
 import NotesTab from "./NotesTab";
 import SourcesTab from "./SourcesTab";
@@ -13,10 +14,59 @@ import type { NotebookDetailResponse } from "./types";
 
 type NotebookTab = "sources" | "notes" | "chats";
 
+/** 詳細コンテナ幅の区分。幅を計測できない間は広い区分として扱う。 */
+type LayoutBucket = "wide" | "medium" | "narrow";
+
+const WIDE_MIN_WIDTH = 1120;
+const MEDIUM_MIN_WIDTH = 760;
+const PANE_OPEN_STORAGE_KEY = "notebooks:pane-open";
+
+interface PaneOpenPreference {
+  sources: boolean;
+  chats: boolean;
+}
+
+function readPaneOpenPreference(): PaneOpenPreference | null {
+  try {
+    const raw = window.localStorage.getItem(PANE_OPEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PaneOpenPreference>;
+    if (typeof parsed.sources !== "boolean" || typeof parsed.chats !== "boolean") {
+      return null;
+    }
+    return { sources: parsed.sources, chats: parsed.chats };
+  } catch {
+    return null;
+  }
+}
+
+function bucketForWidth(width: number | null): LayoutBucket {
+  if (width === null || width >= WIDE_MIN_WIDTH) return "wide";
+  if (width >= MEDIUM_MIN_WIDTH) return "medium";
+  return "narrow";
+}
+
+function sourcesPaneClassName(bucket: LayoutBucket, open: boolean): string {
+  const visibility = open ? "flex" : "hidden";
+  if (bucket === "narrow") return `${visibility} w-full`;
+  return `${visibility} w-[320px] shrink-0 border-r border-slate-200`;
+}
+
+function chatsPaneClassName(bucket: LayoutBucket, open: boolean): string {
+  const visibility = open ? "flex" : "hidden";
+  if (bucket === "narrow") return `${visibility} w-full`;
+  if (bucket === "medium") {
+    return `${visibility} absolute inset-y-0 right-0 z-20 w-[360px] max-w-[85%] border-l border-slate-200 shadow-xl`;
+  }
+  return `${visibility} w-[360px] shrink-0 border-l border-slate-200`;
+}
+
 export interface NotebookDetailPanelProps {
   notebookId: string;
   onChanged: () => Promise<void> | void;
   onOpenChat: (sessionId: string) => void;
+  /** 詳細ヘッダーの「← 一覧」導線。未指定なら表示しない。 */
+  onBack?: () => void;
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -27,14 +77,35 @@ export default function NotebookDetailPanel({
   notebookId,
   onChanged,
   onOpenChat,
+  onBack,
 }: NotebookDetailPanelProps) {
   const [detail, setDetail] = useState<NotebookDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<NotebookTab>("sources");
+  const [activeTab, setActiveTab] = useState<NotebookTab>("notes");
+  // 会話ペインは初回オープン時にだけマウントする（エージェント一覧の無駄な取得を避ける）。
+  const [chatsVisited, setChatsVisited] = useState(false);
+  const [panePreference, setPanePreference] =
+    useState<PaneOpenPreference | null>(readPaneOpenPreference);
   const { toasts, notify } = useToasts();
   const [archiveBusy, setArchiveBusy] = useState(false);
   const requestRef = useRef(0);
+  const { ref: containerRef, width: containerWidth } =
+    useElementWidth<HTMLDivElement>();
+  const bucket = bucketForWidth(containerWidth);
+  const isNarrow = bucket === "narrow";
+  // 狭幅ではタブ選択、広い幅では保存済みペイン開閉（未保存なら区分別の既定）に従う。
+  const sourcesOpen = isNarrow
+    ? activeTab === "sources"
+    : (panePreference?.sources ?? true);
+  const chatsOpen = isNarrow
+    ? activeTab === "chats"
+    : (panePreference?.chats ?? bucket === "wide");
+
+  useEffect(() => {
+    // 未計測時は幅区分が確定しないため、計測後に会話ペインを開いた事実だけを記録する。
+    if (containerWidth !== null && chatsOpen) setChatsVisited(true);
+  }, [chatsOpen, containerWidth]);
 
   const load = useCallback(async () => {
     const requestId = ++requestRef.current;
@@ -118,98 +189,215 @@ export default function NotebookDetailPanel({
     { key: "chats", label: "会話", count: detail.chats.length },
   ];
 
+  const setPaneOpen = (next: PaneOpenPreference) => {
+    setPanePreference(next);
+    try {
+      window.localStorage.setItem(PANE_OPEN_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Storage が使えない環境でもペイン開閉自体は機能させる。
+    }
+  };
+  const toggleSources = () =>
+    setPaneOpen({ sources: !sourcesOpen, chats: chatsOpen });
+  const toggleChats = () =>
+    setPaneOpen({ sources: sourcesOpen, chats: !chatsOpen });
+
+  const paneToggleClassName = (open: boolean) =>
+    `inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border px-2 py-1 text-xs ${
+      open
+        ? "border-slate-800 bg-slate-800 text-white hover:bg-slate-700"
+        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+    }`;
+
+  const paneHeader = (
+    label: string,
+    count: number,
+    onClose: () => void,
+    closeTestId: string,
+  ) => (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
+      <span className="text-xs font-bold text-slate-700">
+        {label} ({count})
+      </span>
+      {!isNarrow && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={`${label}ペインを閉じる`}
+          data-testid={closeTestId}
+          className="inline-flex cursor-pointer items-center rounded p-1 text-slate-500 hover:bg-slate-200"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50">
+    <div
+      ref={containerRef}
+      className="flex h-full min-h-0 flex-col bg-slate-50"
+    >
       <header className="shrink-0 border-b border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-bold text-slate-900">
-                {notebook.name}
-              </h2>
-              <span
-                data-testid="notebook-status"
-                data-status={notebook.status}
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${notebookStatusClassName(
-                  notebook.status,
-                )}`}
+          <div className="flex min-w-0 items-start gap-2">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                data-testid="notebook-back"
+                className="mt-0.5 shrink-0 cursor-pointer rounded px-2 py-1 text-sm text-slate-600 hover:bg-slate-100"
               >
-                {notebookStatusLabel(notebook.status)}
-              </span>
+                ← 一覧
+              </button>
+            )}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-base font-bold text-slate-900">
+                  {notebook.name}
+                </h2>
+                <span
+                  data-testid="notebook-status"
+                  data-status={notebook.status}
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${notebookStatusClassName(
+                    notebook.status,
+                  )}`}
+                >
+                  {notebookStatusLabel(notebook.status)}
+                </span>
+              </div>
+              {notebook.description && (
+                <p className="mt-1 text-xs text-slate-600">{notebook.description}</p>
+              )}
+              <p className="mt-1 text-[10px] text-slate-400">
+                既定Vault: {notebook.default_vault_id ?? "未設定"}
+                {notebook.default_note_dir
+                  ? ` / ${notebook.default_note_dir}`
+                  : ""}
+              </p>
             </div>
-            {notebook.description && (
-              <p className="mt-1 text-xs text-slate-600">{notebook.description}</p>
-            )}
-            <p className="mt-1 text-[10px] text-slate-400">
-              既定Vault: {notebook.default_vault_id ?? "未設定"}
-              {notebook.default_note_dir
-                ? ` / ${notebook.default_note_dir}`
-                : ""}
-            </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleArchiveToggle()}
-            disabled={archiveBusy}
-            data-testid="notebook-archive-toggle"
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            {isArchived ? (
-              <ArchiveRestore className="h-3.5 w-3.5" />
-            ) : (
-              <Archive className="h-3.5 w-3.5" />
+          <div className="flex shrink-0 items-center gap-2">
+            {!isNarrow && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleSources}
+                  aria-expanded={sourcesOpen}
+                  aria-controls="notebook-pane-sources"
+                  data-testid="notebook-toggle-sources"
+                  className={paneToggleClassName(sourcesOpen)}
+                >
+                  <PanelLeft className="h-3.5 w-3.5" />
+                  資料
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleChats}
+                  aria-expanded={chatsOpen}
+                  aria-controls="notebook-pane-chats"
+                  data-testid="notebook-toggle-chats"
+                  className={paneToggleClassName(chatsOpen)}
+                >
+                  <PanelRight className="h-3.5 w-3.5" />
+                  会話
+                </button>
+              </>
             )}
-            {isArchived ? "有効に戻す" : "アーカイブ"}
-          </button>
+            <button
+              type="button"
+              onClick={() => void handleArchiveToggle()}
+              disabled={archiveBusy}
+              data-testid="notebook-archive-toggle"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {isArchived ? (
+                <ArchiveRestore className="h-3.5 w-3.5" />
+              ) : (
+                <Archive className="h-3.5 w-3.5" />
+              )}
+              {isArchived ? "有効に戻す" : "アーカイブ"}
+            </button>
+          </div>
         </div>
       </header>
 
-      <div className="flex shrink-0 overflow-x-auto whitespace-nowrap border-b border-slate-200 bg-white">
-        {tabs.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setActiveTab(tab.key)}
-            data-testid={`notebook-tab-${tab.key}`}
-            aria-selected={activeTab === tab.key}
-            className={`cursor-pointer border-b-2 px-4 py-2 text-xs font-medium transition-colors ${
-              activeTab === tab.key
-                ? "border-slate-900 font-semibold text-slate-900"
-                : "border-transparent text-slate-500 hover:text-slate-700"
-            }`}
-          >
-            {tab.label} ({tab.count})
-          </button>
-        ))}
-      </div>
+      {isNarrow && (
+        <div className="flex shrink-0 overflow-x-auto whitespace-nowrap border-b border-slate-200 bg-white">
+          {tabs.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              data-testid={`notebook-tab-${tab.key}`}
+              aria-selected={activeTab === tab.key}
+              className={`cursor-pointer border-b-2 px-4 py-2 text-xs font-medium transition-colors ${
+                activeTab === tab.key
+                  ? "border-slate-900 font-semibold text-slate-900"
+                  : "border-transparent text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              {tab.label} ({tab.count})
+            </button>
+          ))}
+        </div>
+      )}
 
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {activeTab === "sources" && (
-          <SourcesTab
-            notebookId={notebookId}
-            sources={detail.sources}
-            brief={detail.notebook.brief ?? ""}
-            pinnedPassages={detail.pinned_passages ?? []}
-            onChanged={load}
-            notify={notify}
-          />
-        )}
-        {activeTab === "notes" && (
-          <NotesTab
-            notebook={notebook}
-            notes={detail.notes}
-            onChanged={load}
-            notify={notify}
-          />
-        )}
-        {activeTab === "chats" && (
-          <ChatsTab
-            notebook={notebook}
-            chats={detail.chats}
-            onChanged={load}
-            onOpenChat={onOpenChat}
-          />
-        )}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <section
+          id="notebook-pane-sources"
+          data-testid="notebook-pane-sources"
+          aria-label="資料"
+          className={`min-h-0 flex-col bg-slate-50 ${sourcesPaneClassName(bucket, sourcesOpen)}`}
+        >
+          {paneHeader("資料", detail.sources.length, toggleSources, "notebook-close-sources")}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <SourcesTab
+              notebookId={notebookId}
+              sources={detail.sources}
+              brief={detail.notebook.brief ?? ""}
+              pinnedPassages={detail.pinned_passages ?? []}
+              onChanged={load}
+              notify={notify}
+            />
+          </div>
+        </section>
+
+        <section
+          data-testid="notebook-pane-notes"
+          aria-label="ノート"
+          className={`min-h-0 min-w-0 flex-1 flex-col ${
+            isNarrow && activeTab !== "notes" ? "hidden" : "flex"
+          }`}
+        >
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <NotesTab
+              notebook={notebook}
+              notes={detail.notes}
+              onChanged={load}
+              notify={notify}
+            />
+          </div>
+        </section>
+
+        <section
+          id="notebook-pane-chats"
+          data-testid="notebook-pane-chats"
+          aria-label="会話"
+          className={`min-h-0 flex-col bg-slate-50 ${chatsPaneClassName(bucket, chatsOpen)}`}
+        >
+          {paneHeader("会話", detail.chats.length, toggleChats, "notebook-close-chats")}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {chatsVisited && (
+              <ChatsTab
+                notebook={notebook}
+                chats={detail.chats}
+                onChanged={load}
+                onOpenChat={onOpenChat}
+              />
+            )}
+          </div>
+        </section>
       </div>
 
       <ToastStack toasts={toasts} />

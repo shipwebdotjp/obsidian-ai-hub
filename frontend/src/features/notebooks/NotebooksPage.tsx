@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import MasterDetailLayout from "../../components/MasterDetailLayout";
-import { DEFAULT_LIST_RATIO } from "../../hooks/usePaneResize";
 import { ROUTES, notebookDetailPath } from "../../constants/routes";
 import NotebookCreateDialog from "./NotebookCreateDialog";
 import NotebookDetailPanel from "./NotebookDetailPanel";
@@ -21,6 +19,8 @@ export default function NotebooksPage() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   const load = useCallback(async () => {
+    // 詳細表示中は一覧を描画しないため、一覧の取得も行わない。
+    if (notebookId) return;
     setLoading(true);
     setError(null);
     try {
@@ -37,7 +37,7 @@ export default function NotebooksPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, refreshKey]);
+  }, [statusFilter, refreshKey, notebookId]);
 
   useEffect(() => {
     void load();
@@ -60,50 +60,36 @@ export default function NotebooksPage() {
     navigate(`${ROUTES.AGENTS}?${params.toString()}`);
   };
 
+  if (notebookId) {
+    return (
+      <div className="h-full min-h-0 bg-slate-50">
+        <NotebookDetailPanel
+          notebookId={notebookId}
+          onChanged={handleChanged}
+          onOpenChat={handleOpenChat}
+          onBack={() => navigate(ROUTES.NOTEBOOKS)}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-full flex-col bg-slate-50">
-      <MasterDetailLayout
-        mobileOpen={Boolean(notebookId)}
-        onBack={() => navigate(ROUTES.NOTEBOOKS)}
-        mobileTitle="Notebook"
-        listClassName="h-full w-full min-h-0 border-slate-200 lg:w-[var(--pane-size)]"
-        detailClassName="h-full w-full min-w-0 min-h-0 overflow-hidden lg:flex-1"
-        detailContentClassName="min-h-0 flex-1 overflow-hidden"
-        paneOptions={{
-          defaultSize: DEFAULT_LIST_RATIO,
-          minSize: 280,
-          minOther: 400,
-          storageKey: "notebooks",
-        }}
-        list={
-          <NotebookList
-            notebooks={notebooks}
-            loading={loading}
-            error={error}
-            statusFilter={statusFilter}
-            selectedNotebookId={notebookId ?? null}
-            onStatusFilterChange={setStatusFilter}
-            onSelect={(notebook) =>
-              navigate(notebookDetailPath(notebook.notebook_id))
-            }
-            onCreate={() => setCreateOpen(true)}
-            onReload={() => setRefreshKey((v) => v + 1)}
-          />
-        }
-        detail={
-          notebookId ? (
-            <NotebookDetailPanel
-              notebookId={notebookId}
-              onChanged={handleChanged}
-              onOpenChat={handleOpenChat}
-            />
-          ) : (
-            <p className="p-6 text-sm text-slate-500">
-              一覧からNotebookを選択してください。
-            </p>
-          )
-        }
-      />
+    <div className="h-full min-h-0 overflow-y-auto bg-slate-50">
+      <div className="mx-auto h-full min-h-0 w-full max-w-3xl border-x border-slate-200">
+        <NotebookList
+          notebooks={notebooks}
+          loading={loading}
+          error={error}
+          statusFilter={statusFilter}
+          selectedNotebookId={null}
+          onStatusFilterChange={setStatusFilter}
+          onSelect={(notebook) =>
+            navigate(notebookDetailPath(notebook.notebook_id))
+          }
+          onCreate={() => setCreateOpen(true)}
+          onReload={() => setRefreshKey((v) => v + 1)}
+        />
+      </div>
 
       {createOpen && (
         <NotebookCreateDialog

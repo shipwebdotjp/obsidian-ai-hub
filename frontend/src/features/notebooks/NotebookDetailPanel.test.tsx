@@ -4,10 +4,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import NotebookDetailPanel from "./NotebookDetailPanel";
 import type { NotebookDetailResponse } from "./types";
 
+const widthState = vi.hoisted(() => ({ width: 1400 as number | null }));
+
 vi.mock("./notebookApi", () => ({
   getNotebook: vi.fn(),
   archiveNotebook: vi.fn(),
   unarchiveNotebook: vi.fn(),
+}));
+
+vi.mock("../../hooks/useElementWidth", () => ({
+  useElementWidth: () => ({ ref: { current: null }, width: widthState.width }),
 }));
 
 vi.mock("./SourcesTab", () => ({
@@ -49,18 +55,22 @@ const DETAIL: NotebookDetailResponse = {
 function renderPanel() {
   const onChanged = vi.fn().mockResolvedValue(undefined);
   const onOpenChat = vi.fn();
+  const onBack = vi.fn();
   render(
     <NotebookDetailPanel
       notebookId="nb1"
       onChanged={onChanged}
       onOpenChat={onOpenChat}
+      onBack={onBack}
     />,
   );
-  return { onChanged, onOpenChat };
+  return { onChanged, onOpenChat, onBack };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
+  widthState.width = 1400;
   mockGetNotebook.mockResolvedValue(DETAIL);
   mockArchive.mockResolvedValue({
     notebook: { ...DETAIL.notebook, status: "archive" },
@@ -69,15 +79,77 @@ beforeEach(() => {
 });
 
 describe("NotebookDetailPanel", () => {
-  it("switches between the sources, notes, and chats tabs", async () => {
-    const user = userEvent.setup();
+  it("shows sources, notes, and chats panes together at wide width", async () => {
     renderPanel();
 
     expect(await screen.findByTestId("sources-tab")).toBeInTheDocument();
-    await user.click(screen.getByTestId("notebook-tab-notes"));
     expect(screen.getByTestId("notes-tab")).toBeInTheDocument();
-    await user.click(screen.getByTestId("notebook-tab-chats"));
     expect(screen.getByTestId("chats-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("notebook-toggle-sources")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByTestId("notebook-toggle-chats")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.queryByTestId("notebook-tab-notes")).not.toBeInTheDocument();
+  });
+
+  it("closes and reopens panes with the header toggles", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await screen.findByTestId("sources-tab");
+
+    await user.click(screen.getByTestId("notebook-toggle-sources"));
+    expect(screen.getByTestId("notebook-toggle-sources")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.getByTestId("notebook-pane-sources")).toHaveClass("hidden");
+    expect(screen.getByTestId("notebook-pane-notes")).not.toHaveClass("hidden");
+
+    await user.click(screen.getByTestId("notebook-close-chats"));
+    expect(screen.getByTestId("notebook-pane-chats")).toHaveClass("hidden");
+
+    await user.click(screen.getByTestId("notebook-toggle-sources"));
+    expect(screen.getByTestId("notebook-pane-sources")).not.toHaveClass(
+      "hidden",
+    );
+  });
+
+  it("calls onBack from the list navigation", async () => {
+    const user = userEvent.setup();
+    const { onBack } = renderPanel();
+    await screen.findByTestId("notes-tab");
+
+    await user.click(screen.getByTestId("notebook-back"));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses segmented tabs and defaults to notes at narrow width", async () => {
+    widthState.width = 500;
+    const user = userEvent.setup();
+    renderPanel();
+    await screen.findByTestId("notes-tab");
+
+    expect(screen.queryByTestId("notebook-toggle-sources")).not.toBeInTheDocument();
+    expect(screen.getByTestId("notebook-tab-notes")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByTestId("notebook-pane-notes")).not.toHaveClass("hidden");
+    expect(screen.getByTestId("notebook-pane-sources")).toHaveClass("hidden");
+    expect(screen.queryByTestId("chats-tab")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("notebook-tab-chats"));
+    expect(await screen.findByTestId("chats-tab")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("notebook-tab-sources"));
+    expect(screen.getByTestId("notebook-pane-sources")).not.toHaveClass(
+      "hidden",
+    );
+    expect(screen.getByTestId("notebook-pane-notes")).toHaveClass("hidden");
   });
 
   it("archives an active notebook", async () => {
@@ -103,9 +175,6 @@ describe("NotebookDetailPanel", () => {
     await screen.findByTestId("sources-tab");
 
     await user.click(screen.getByTestId("notebook-archive-toggle"));
-
-    await waitFor(() => {
-      expect(mockUnarchive).toHaveBeenCalledWith("nb1");
-    });
+    expect(mockUnarchive).toHaveBeenCalledWith("nb1");
   });
 });
