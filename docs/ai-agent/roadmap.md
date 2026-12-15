@@ -73,8 +73,15 @@ v1（エージェント管理・会話・ツール境界）と、その後の UX
 Notebook の初期版（[Notebook 実装計画](../notebook/plan.md)）では、次の機能を意図的に対象外として
 おり、利用者の実例を見てから個別に検討します。
 
-- **任意 URL・PDF などのインポート**: Provider ごとに許可・検証・サイズ上限・本文形式を定義して
-  から追加する。初期版は検索コネクタと手入力 URL の参照資料のみ。
+- **貼り付けテキスト**: 実装済み（Provider `pasted_text`。本文を SHA-256 の内容アドレスで保存し、
+  `full_text` として明示参照・Notebook 限定検索に使う）。
+- **ファイルアップロード（Phase C）**: 別 Provider `uploaded_file` として追加する。まず
+  `.txt` / `.md` などの UTF-8 テキスト系を対象にし、MIME・拡張子・内容・サイズ上限を検証する。
+  PDF / DOCX は抽出品質・依存・セキュリティ境界を設計してから Extractor を追加する。詳細は
+  [Notebook 実装計画](../notebook/plan.md#追加拡張--source-種別とユーザー入力資料)。
+- **Web-Extract（Phase D）**: URL からサーバーが本文を取得・抽出する Provider を `manual` の
+  URL 参照とは別に追加する。SSRF・リダイレクト・サイズ・MIME・allowlist の境界を設計し、既存の
+  `full_text`・Passage・索引パイプラインを再利用する。それまでは任意 URL の自動取得は行わない。
 - **引用を Vault ノートへ挿入する補助**: 出典付きの引用を人間が確認してノートへ保存する導線。
   Agent による Vault 本文の直接編集は緩めない。
 - **明示確認付きの会話要約保存**: 会話内容を自動で Vault へ書き出さず、利用者が確認した要約だけを

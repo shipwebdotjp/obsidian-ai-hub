@@ -149,6 +149,25 @@ def register_notebook_source(
         _raise_http(exc)
 
 
+@router.post(
+    "/notebooks/{notebook_id}/sources/pasted-text",
+    response_model=schemas.NotebookSourceRegisterResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_notebook_pasted_text(
+    notebook_id: str, body: schemas.NotebookPastedTextRequest
+):
+    try:
+        return notebook_service.ingest_pasted_text(
+            notebook_id,
+            body.text,
+            title=body.title,
+            context_policy=body.context_policy,
+        )
+    except Exception as exc:
+        _raise_http(exc)
+
+
 @router.patch(
     "/notebooks/{notebook_id}/sources/{notebook_source_id}",
     response_model=schemas.NotebookSourceResponse,

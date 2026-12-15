@@ -221,8 +221,19 @@ def test_add_representation_stores_reference_and_excerpt_as_ready(conn):
         excerpt["representation_id"],
     }
 
-    with pytest.raises(ValueError):
-        store.add_representation(source["source_id"], "full_text", conn=conn)
+    full_text = store.add_representation(
+        source["source_id"],
+        "full_text",
+        content_hash="b" * 64,
+        content_path="sha256/bb/full.txt",
+        conn=conn,
+    )
+    assert full_text["representation_kind"] == "full_text"
+    assert full_text["fetch_status"] == representations.STATUS_READY
+    assert store.get_ready_representation(
+        source["source_id"], kind="full_text", conn=conn
+    )["representation_id"] == full_text["representation_id"]
+
     with pytest.raises(ValueError):
         store.add_representation(
             source["source_id"],

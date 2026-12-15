@@ -12,8 +12,8 @@ therefore always checked against the active memberships of that one Notebook.
 
 Phase 4 rules:
 
-- ``representation_id`` is optional. When omitted, the newest ready excerpt
-  representation of the membership is used.
+- ``representation_id`` is optional. When omitted, a ready full_text
+  representation is preferred, then the newest ready excerpt.
 - ``passage_id`` is stored for Phase 5 but does not select a passage yet: the
   parent excerpt text is injected as a whole.
 - Removed memberships and unreadable content degrade to a notice line instead
@@ -141,7 +141,8 @@ def _select_representation(
     """Return the representation a ref should read.
 
     An explicit id must belong to the membership's source and be ready. Without
-    one, the newest ready excerpt is the current Phase 4 target.
+    one, prefer a ready full text (including ingested pasted text), then a
+    ready excerpt as the fallback for older references.
     """
     representations = membership.get("representations") or []
     if representation_id:
@@ -151,17 +152,23 @@ def _select_representation(
                     raise LookupError("representation is not ready")
                 return item
         raise LookupError("representation not found")
-    for item in representations:
-        if (
-            item.get("representation_kind") == "excerpt"
-            and item.get("fetch_status") == "ready"
-        ):
-            return item
-    raise LookupError("no ready excerpt representation")
+    for kind in ("full_text", "excerpt"):
+        for item in representations:
+            if (
+                item.get("representation_kind") == kind
+                and item.get("fetch_status") == "ready"
+            ):
+                return item
+    raise LookupError("no ready representation")
 
 
 def _read_representation_body(representation: dict[str, Any]) -> str:
-    """Read a representation body from the application-owned content store."""
+    """Read the prefix of a representation body needed for explicit refs.
+
+    Full-text bodies can be several MiB while an explicit reference only uses
+    the first :data:`MAX_NOTEBOOK_REF_CHARS` characters, so read a bounded
+    UTF-8 prefix instead of decoding the whole cached file.
+    """
     from obsidian_ai_hub.notebooks import content_store
     from obsidian_ai_hub.utils.contained_path import resolve_contained_path
 
@@ -169,7 +176,17 @@ def _read_representation_body(representation: dict[str, Any]) -> str:
     if not isinstance(relative_path, str) or not relative_path.strip():
         raise LookupError("representation has no content")
     target = resolve_contained_path(content_store.content_root(), relative_path)
-    return target.read_bytes().decode("utf-8")
+    # UTF-8 can use at most 4 bytes per character; +4 covers a split trailing
+    # code point when the file is longer than the needed prefix.
+    read_limit = MAX_NOTEBOOK_REF_CHARS * 4 + 4
+    with target.open("rb") as handle:
+        data = handle.read(read_limit)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        if len(data) < read_limit:
+            raise
+        return data.decode("utf-8", errors="ignore")
 
 
 class NotebookSourceResolver:

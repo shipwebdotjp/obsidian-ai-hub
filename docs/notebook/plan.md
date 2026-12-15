@@ -423,6 +423,55 @@ Passage と Notebook `brief` だけが毎ターンの候補になる。
 4. 利用者の実例で、講演準備を一冊完結させた後に、任意 URL/PDF、引用を Vault ノートへ挿入する補助、
    明示確認付きの会話要約保存を個別に検討する。候補は `docs/ai-agent/roadmap.md` に整理する。
 
+## 追加拡張 — Source 種別とユーザー入力資料
+
+初期版の Source は `vectorsearch`（検索結果）と `manual`（手入力 URL 参照）の 2 種類だった。
+Source 種別を Provider capability で拡張し、ユーザー入力資料を追加する。
+
+### 共通設計（実装済み）
+
+- `notebooks/providers/registry.py` を Provider capability の正本にし、`search` / `fetch` /
+  `registration` / `ingest` を Provider ごとに宣言する。Web service・全文取得 job・UI は
+  Provider 名の分岐ではなく capability を参照する。
+- ユーザー入力資料は検索候補の登録 API に混ぜず、専用の ingest endpoint を使う。共通 ingest
+  パイプラインは「入力検証 → SHA-256 → content store への不変保存 → Source と `ready` の
+  `full_text` Representation → Passage 分割・索引 → Notebook membership 追加」の順で行う。
+  失敗時に membership だけが残る状態を作らず、再試行は content hash と既存 Representation を
+  再利用して Passage ID を維持する。
+- `sources.provider_kind` は TEXT で CHECK 制約がないため、新 Provider 追加に migration は不要。
+  検索・明示参照・出典は既存の `full_text` + Passage パスを再利用する。
+
+### Phase A/B — 貼り付けテキスト（実装済み）
+
+- Provider `pasted_text` を追加する。canonical key は貼り付けた UTF-8 本文の SHA-256（正規化
+  しない）、URL は持たない。題名は表示メタデータであり、同一性には使わない。
+- 本文は `full_text` / `ready` として保存し、`manual` 明示参照と `retrievable` Notebook 検索の
+  両方で利用できる。同じ本文は複数 Notebook で Source と索引を共有する。
+- API は `POST /api/v1/notebooks/{notebook_id}/sources/pasted-text`。UI は資料タブに独立した
+  「テキストを貼り付けて追加」フォームを置き、全文取得ボタンは非 fetchable Provider では出さない。
+- 既存 `manual` の「URLを手入力して追加」フォームは URL 必須のまま維持する。
+
+### Phase C — ファイルアップロード（ロードマップ）
+
+別 Provider `uploaded_file` として追加する。Phase A の ingest パイプラインを再利用し、以下を
+満たしてから有効化する。
+
+- 入力検証: MIME・拡張子・magic bytes の allowlist、サイズ上限、UTF-8 検証、ファイル名は表示
+  メタデータのみに使う（content store のパスや identity に使わない）。
+- まず `.txt` / `.md` などの UTF-8 テキスト系から始め、PDF・DOCX などの抽出は抽出品質・依存・
+  セキュリティ境界を別途設計してから Extractor として追加する。
+- canonical key はファイル内容の SHA-256。抽出テキストを `full_text` として索引し、元ファイルを
+  必要なら content store に保存して metadata から参照する。
+- API は multipart upload、UI はファイル選択フォーム。失敗時に membership を作らないことと
+  content store の orphan 回収を操作シナリオ契約にする。
+
+### Phase D — Web-Extract（ロードマップ）
+
+- URL を渡してサーバーが取得・本文抽出する Provider を `manual` URL 参照とは別に追加する。
+- SSRF・リダイレクト・サイズ・MIME・プロキシ/allowlist の境界を設計し、取得した本文は Phase A
+  と同じ `full_text`・Passage・索引・出典パイプラインを使う。
+- それまでは任意 URL の自動取得を行わず、手入力 URL は参照・抜粋のみとする。
+
 ## 検証計画
 
 - **migration／store:** `database.py` の単一ランナー経由で既存 Agent session を壊さず migration できること、

@@ -203,7 +203,11 @@ def test_register_source_and_change_policy(client, api_token):
     registered = _register_source(client, api_token, notebook_id)
     assert registered["source"]["canonical_key"] == "2026001"
     assert registered["source"]["provider_kind"] == "vectorsearch"
-    assert registered["representation"] == {"kind": "excerpt", "status": "ready"}
+    assert registered["representation"] == {
+        "representation_id": registered["representation"]["representation_id"],
+        "kind": "excerpt",
+        "status": "ready",
+    }
     assert registered["notebook_source"]["context_policy"] == "manual"
     membership_id = registered["notebook_source"]["notebook_source_id"]
 
@@ -212,7 +216,11 @@ def test_register_source_and_change_policy(client, api_token):
     assert len(sources) == 1
     assert sources[0]["notebook_source_id"] == membership_id
     assert sources[0]["source"]["source_id"] == registered["source"]["source_id"]
-    assert sources[0]["representation"] == {"kind": "excerpt", "status": "ready"}
+    assert sources[0]["representation"] == {
+        "representation_id": registered["representation"]["representation_id"],
+        "kind": "excerpt",
+        "status": "ready",
+    }
 
     policy = client.patch(
         f"/api/v1/notebooks/{notebook_id}/sources/{membership_id}",
@@ -597,7 +605,11 @@ def test_register_manual_source_derives_identity_from_input(client, api_token):
     assert body["source"]["provider_kind"] == "manual"
     assert body["source"]["canonical_key"] == "https://example.test/ref/1"
     # No excerpt means a reference snapshot, not an excerpt.
-    assert body["representation"] == {"kind": "reference", "status": "ready"}
+    assert body["representation"] == {
+        "representation_id": body["representation"]["representation_id"],
+        "kind": "reference",
+        "status": "ready",
+    }
 
     text_only = client.post(
         f"/api/v1/notebooks/{notebook_id}/sources/register",
@@ -615,7 +627,11 @@ def test_register_manual_source_derives_identity_from_input(client, api_token):
     assert text_only.status_code == 201, text_only.text
     second = text_only.json()
     assert second["source"]["canonical_key"] == "手元の参照"
-    assert second["representation"] == {"kind": "excerpt", "status": "ready"}
+    assert second["representation"] == {
+        "representation_id": second["representation"]["representation_id"],
+        "kind": "excerpt",
+        "status": "ready",
+    }
     assert second["notebook_source"]["context_policy"] == "retrievable"
 
     no_identity = client.post(

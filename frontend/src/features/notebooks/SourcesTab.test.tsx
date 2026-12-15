@@ -2,9 +2,11 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SourcesTab from "./SourcesTab";
+import { PASTED_TEXT_SOURCE_PROVIDER_KIND } from "./types";
 import type { NotebookSourceItem, SourceCandidate } from "./types";
 
 vi.mock("./notebookApi", () => ({
+  addNotebookPastedText: vi.fn(),
   registerNotebookSource: vi.fn(),
   removeNotebookSource: vi.fn(),
   searchNotebookProvider: vi.fn(),
@@ -12,12 +14,14 @@ vi.mock("./notebookApi", () => ({
 }));
 
 import {
+  addNotebookPastedText,
   registerNotebookSource,
   removeNotebookSource,
   searchNotebookProvider,
   updateNotebookSourcePolicy,
 } from "./notebookApi";
 
+const mockPaste = vi.mocked(addNotebookPastedText);
 const mockRegister = vi.mocked(registerNotebookSource);
 const mockRemove = vi.mocked(removeNotebookSource);
 const mockSearch = vi.mocked(searchNotebookProvider);
@@ -84,6 +88,7 @@ function renderTab(sources: NotebookSourceItem[] = SOURCES) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockPaste.mockResolvedValue({});
   mockRegister.mockResolvedValue({});
   mockRemove.mockResolvedValue(undefined);
   mockUpdatePolicy.mockResolvedValue({});
@@ -190,5 +195,50 @@ describe("SourcesTab", () => {
       );
     });
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("adds pasted text through the dedicated pasted-text endpoint", async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderTab([]);
+
+    await user.click(screen.getByTestId("pasted-form-toggle"));
+    await user.type(screen.getByTestId("pasted-text-title"), "コピー資料");
+    await user.type(
+      screen.getByTestId("pasted-text-body"),
+      "貼り付けた本文です。",
+    );
+    await user.selectOptions(screen.getByTestId("pasted-text-policy"), "retrievable");
+    await user.click(screen.getByTestId("pasted-text-submit"));
+
+    await waitFor(() => {
+      expect(mockPaste).toHaveBeenCalledWith("nb1", {
+        title: "コピー資料",
+        text: "貼り付けた本文です。",
+        context_policy: "retrievable",
+      });
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("hides the full-text fetch action for non-fetchable sources", () => {
+    renderTab([
+      {
+        notebook_source_id: "nbs-paste",
+        source: {
+          source_id: "src-paste",
+          provider_kind: PASTED_TEXT_SOURCE_PROVIDER_KIND,
+          canonical_key: "hash",
+          normalized_url: null,
+          title: "貼り付け資料",
+          language: null,
+        },
+        representation: { kind: "full_text", status: "ready" },
+        capabilities: { search: false, fetch: false, ingest: true },
+        context_policy: "manual",
+        added_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const row = screen.getByTestId("source-row");
+    expect(within(row).queryByTestId("source-fetch")).toBeNull();
   });
 });

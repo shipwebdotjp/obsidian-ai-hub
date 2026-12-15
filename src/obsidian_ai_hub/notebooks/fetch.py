@@ -47,10 +47,11 @@ from urllib.parse import unquote, urlsplit
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.notebooks import content_store, ids, representations
 from obsidian_ai_hub.notebooks.providers import SourceCandidate
-from obsidian_ai_hub.notebooks.vectorsearch_source import (
+from obsidian_ai_hub.notebooks.providers.registry import (
     VECTORSEARCH_PROVIDER_KIND,
-    normalize_canonical_key,
+    provider_supports_fetch,
 )
+from obsidian_ai_hub.notebooks.vectorsearch_source import normalize_canonical_key
 
 #: Hard upper bound for a stored full-text body (5 MiB).
 MAX_FETCH_BYTES = 5 * 1024 * 1024
@@ -60,10 +61,6 @@ JOB_STATUS_RUNNING = "running"
 JOB_STATUS_DONE = "done"
 JOB_STATUS_FAILED = "failed"
 ACTIVE_JOB_STATUSES = frozenset({JOB_STATUS_QUEUED, JOB_STATUS_RUNNING})
-
-#: Provider kinds whose Phase 5 adapter implements full-text fetch. Manual
-#: URL/reference sources stay reference/excerpt-only and are rejected.
-FETCH_CAPABLE_PROVIDER_KINDS = frozenset({VECTORSEARCH_PROVIDER_KIND})
 
 ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 
@@ -122,11 +119,6 @@ def _now_iso() -> str:
 
 def _new_job_id() -> str:
     return f"ftch_{secrets.token_hex(16)}"
-
-
-def provider_supports_fetch(provider_kind: str) -> bool:
-    """Return True when the provider adapter implements full-text fetch."""
-    return provider_kind in FETCH_CAPABLE_PROVIDER_KINDS
 
 
 def _row_to_dict(row: Any, columns: tuple[str, ...]) -> dict | None:

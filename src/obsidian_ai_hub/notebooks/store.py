@@ -15,9 +15,9 @@ Design rules fixed here:
 - **Active-only writes.** Adding a source or note to an archived Notebook is
   rejected. Removing a membership from an archived Notebook stays allowed.
 - **Representations** are written through the Phase 0 lifecycle helpers in
-  :mod:`obsidian_ai_hub.notebooks.representations`. Phase 1 stores only
-  ``reference`` / ``excerpt`` and only as ``ready``; ``full_text`` and the
-  ``pending`` / ``fetching`` states belong to the Phase 5 fetcher.
+  :mod:`obsidian_ai_hub.notebooks.representations`. Synchronous stores write
+  ready ``reference`` / ``excerpt`` / ingested ``full_text`` snapshots; the
+  ``pending`` / ``fetching`` full-text states belong to the Phase 5 fetcher.
 - **Connections.** Pass ``conn`` to join a caller's transaction; the caller
   then commits. Without ``conn`` the function opens the application DB,
   commits on success, and closes.
@@ -71,8 +71,10 @@ MAX_NOTEBOOK_BRIEF_CHARS = 2000
 #: Detail-screen preview cap for one pinned passage body.
 PINNED_PASSAGE_PREVIEW_CHARS = 280
 
-#: Phase 1 writes reference/excerpt snapshots only.
-STORABLE_REPRESENTATION_KINDS = frozenset({"reference", "excerpt"})
+#: Synchronously created snapshots. ``full_text`` ready rows come from
+#: user-content ingest (pasted text); fetched full text uses the pending /
+#: fetching lifecycle in :mod:`obsidian_ai_hub.notebooks.fetch`.
+STORABLE_REPRESENTATION_KINDS = frozenset({"reference", "excerpt", "full_text"})
 
 _NOTEBOOK_COLUMNS = (
     "notebook_id",
@@ -780,27 +782,32 @@ def add_representation(
     *,
     conn: sqlite3.Connection | None = None,
 ) -> dict:
-    """Add a reference/excerpt representation version and return its row.
+    """Add a synchronously ready representation version and return its row.
 
-    ``kind`` must be ``reference`` or ``excerpt`` and ``status`` must be
-    ``ready``: full-text fetching and its pending/fetching states arrive in
-    Phase 5. The returned dict uses the Phase 0 lifecycle column names
+    ``kind`` may be ``reference``, ``excerpt``, or a ready ``full_text``
+    snapshot (user-content ingest). ``status`` must be ``ready``: pending and
+    fetching full-text states belong to :mod:`obsidian_ai_hub.notebooks.fetch`.
+    The returned dict uses the Phase 0 lifecycle column names
     (``representation_kind`` / ``fetch_status`` / ``content_rel_path``).
     """
     if kind not in STORABLE_REPRESENTATION_KINDS:
         raise ValueError(
-            "Phase 1 stores only reference/excerpt representations: "
+            "unsupported storable representation kind: "
             f"{kind!r} is not allowed"
         )
     if status != representations.STATUS_READY:
         raise ValueError(
-            "Phase 1 stores reference/excerpt representations only as ready: "
+            "stored representations must be ready: "
             f"{status!r} is not allowed"
         )
     if content_hash is not None:
         content_hash = _require_text(content_hash, "content_hash")
     if content_path is not None:
         content_path = _require_relative_path(content_path, "content_path")
+    if kind == "full_text" and (content_hash is None or content_path is None):
+        raise ValueError(
+            "full_text representations require both content_hash and content_path"
+        )
     metadata = _require_metadata(provider_metadata, "provider_metadata")
 
     representation_id = ids.new_representation_id()
@@ -823,6 +830,72 @@ def add_representation(
     if created is None:
         raise RuntimeError("created representation vanished")
     return created
+
+
+def get_ready_representation(
+    source_id: str,
+    *,
+    kind: str | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> dict | None:
+    """Return the newest ready representation for a Source, if any."""
+    with _connection(conn) as (active, _owned):
+        _require_source(active, source_id)
+        return representations.ready_representation(active, source_id, kind=kind)
+
+
+def find_or_add_ready_representation(
+    source_id: str,
+    kind: str,
+    *,
+    content_hash: str,
+    content_path: str,
+    provider_metadata: dict | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> tuple[dict, bool]:
+    """Return ``(representation, created)`` idempotent on content hash.
+
+    The lookup and insert run in one ``BEGIN IMMEDIATE`` transaction when this
+    function owns the connection, so concurrent ingest requests for the same
+    Source content cannot create duplicate ready representations. The lookup
+    matches the exact ``(kind, content_hash)`` rather than only the newest
+    representation. The caller still serializes indexing and membership
+    creation around this call.
+    """
+    if kind not in STORABLE_REPRESENTATION_KINDS:
+        raise ValueError(
+            f"unsupported storable representation kind: {kind!r} is not allowed"
+        )
+    digest = _require_text(content_hash, "content_hash")
+    relative_path = _require_relative_path(content_path, "content_path")
+    metadata = _require_metadata(provider_metadata, "provider_metadata")
+    with _connection(conn) as (active, owned):
+        if owned:
+            active.execute("BEGIN IMMEDIATE")
+        _require_source(active, source_id)
+        existing = representations.find_ready_representation_by_hash(
+            active, source_id, kind=kind, content_hash=digest
+        )
+        if existing is not None:
+            return existing, False
+        representation_id = ids.new_representation_id()
+        timestamp = _now_iso()
+        representations.create_representation(
+            active,
+            representation_id=representation_id,
+            source_id=source_id,
+            kind=kind,
+            status=representations.STATUS_READY,
+            content_hash=digest,
+            content_rel_path=relative_path,
+            provider_metadata=metadata,
+            fetched_at=timestamp,
+            created_at=timestamp,
+        )
+        created = representations.get_representation(active, representation_id)
+    if created is None:
+        raise RuntimeError("created representation vanished")
+    return created, True
 
 
 # ---------------------------------------------------------------------------

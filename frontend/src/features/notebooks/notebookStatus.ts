@@ -1,6 +1,8 @@
-import type {
-  NotebookRepresentation,
-  SourceRepresentationStatus,
+import {
+  VECTORSEARCH_SOURCE_PROVIDER_KIND,
+  type NotebookRepresentation,
+  type NotebookSourceCapabilities,
+  type SourceRepresentationStatus,
 } from "./types";
 
 export interface SourceStatusBadge {
@@ -79,6 +81,15 @@ export function sourceStatusBadge(
     label,
     className,
   };
+}
+
+/** Whether the source provider exposes an explicit full-text fetch action. */
+export function sourceCanFetch(
+  providerKind: string,
+  capabilities?: NotebookSourceCapabilities | null,
+): boolean {
+  if (capabilities) return capabilities.fetch;
+  return providerKind === VECTORSEARCH_SOURCE_PROVIDER_KIND;
 }
 
 export function notebookStatusLabel(status: string): string {

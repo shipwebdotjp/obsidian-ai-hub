@@ -44,10 +44,9 @@ from collections.abc import Callable
 from html.parser import HTMLParser
 
 from .providers import SourceCandidate
+from .providers.registry import VECTORSEARCH_PROVIDER_KIND
 
 logger = logging.getLogger(__name__)
-
-VECTORSEARCH_PROVIDER_KIND = "vectorsearch"
 VECTORSEARCH_DEFAULT_LANGUAGE = "ja"
 
 #: Metadata keys kept as the passage locator (never the absolute file path).

@@ -221,6 +221,24 @@ def ready_representation(
     return _row_to_dict(row)
 
 
+def find_ready_representation_by_hash(
+    conn: sqlite3.Connection,
+    source_id: str,
+    *,
+    kind: str,
+    content_hash: str,
+) -> dict | None:
+    """Return a ready representation with an exact content hash, if any."""
+    row = conn.execute(
+        f"SELECT {_SELECT} FROM source_representations "
+        "WHERE source_id = ? AND representation_kind = ? "
+        "AND content_hash = ? AND fetch_status = ? "
+        "ORDER BY created_at DESC, representation_id DESC LIMIT 1",
+        (source_id, kind, content_hash, STATUS_READY),
+    ).fetchone()
+    return _row_to_dict(row)
+
+
 def create_representation(
     conn: sqlite3.Connection,
     *,

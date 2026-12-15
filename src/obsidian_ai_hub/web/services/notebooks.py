@@ -34,12 +34,18 @@ from typing import Any, Callable
 from obsidian_ai_hub.agents import store as agents_store
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.notebooks import content_store
+from obsidian_ai_hub.notebooks import ingest as notebook_ingest
 from obsidian_ai_hub.notebooks import representations as notebook_representations
 from obsidian_ai_hub.notebooks import service as notebook_service
 from obsidian_ai_hub.notebooks import store as notebook_store
 from obsidian_ai_hub.notebooks.providers import SourceCandidate
-from obsidian_ai_hub.notebooks.vectorsearch_source import (
+from obsidian_ai_hub.notebooks.providers.registry import (
+    MANUAL_PROVIDER_KIND,
     VECTORSEARCH_PROVIDER_KIND,
+    capabilities_payload,
+    registrable_provider_kinds,
+)
+from obsidian_ai_hub.notebooks.vectorsearch_source import (
     SearchPayloadLoader,
     VectorSearchProvider,
 )
@@ -48,10 +54,10 @@ from obsidian_ai_hub.web.services.vault import validate_vault_file_ref
 
 #: Notebook statuses accepted by the list filter.
 NOTEBOOK_STATUSES = frozenset({"active", "archive"})
-#: Provider kinds that may register a source in Phase 2. ``manual`` is the
-#: human-entered URL/reference source; it never fetches anything.
-MANUAL_PROVIDER_KIND = "manual"
-SOURCE_PROVIDER_KINDS = frozenset({VECTORSEARCH_PROVIDER_KIND, MANUAL_PROVIDER_KIND})
+#: Provider kinds accepted by the candidate registration endpoint. `manual`
+#: is the human-entered URL/reference source; `pasted_text` is ingest-only
+#: and has its own endpoint instead of arriving as a search candidate.
+SOURCE_PROVIDER_KINDS = registrable_provider_kinds()
 #: Context policies accepted for source memberships. ``pinned`` arrived with
 #: Phase 5; the store still refuses it until a brief or pin exists.
 SOURCE_CONTEXT_POLICIES = frozenset({"manual", "retrievable", "pinned"})
@@ -149,7 +155,11 @@ def reset_notebook_fetch() -> None:
 def _representation_summary(row: dict | None) -> dict | None:
     if row is None:
         return None
-    return {"kind": row["representation_kind"], "status": row["fetch_status"]}
+    return {
+        "representation_id": row["representation_id"],
+        "kind": row["representation_kind"],
+        "status": row["fetch_status"],
+    }
 
 
 def _source_item(row: dict) -> dict:
@@ -162,6 +172,7 @@ def _source_item(row: dict) -> dict:
         "representation": _representation_summary(representations[0])
         if representations
         else None,
+        "capabilities": capabilities_payload(row["source"]["provider_kind"]),
         "context_policy": row["context_policy"],
         "added_at": row["added_at"],
     }
@@ -450,10 +461,40 @@ def register_source(
         )
     if provider_kind == MANUAL_PROVIDER_KIND:
         result = _register_manual_source(notebook_id, candidate, context_policy)
-    else:
+    elif provider_kind == VECTORSEARCH_PROVIDER_KIND:
         result = _register_vectorsearch_source(
             notebook_id, candidate, context_policy
         )
+    else:
+        raise ValueError(
+            f"provider_kind {provider_kind!r} has no candidate registration handler"
+        )
+    return {
+        "source": result["source"],
+        "representation": _representation_summary(result["representation"]),
+        "notebook_source": result["notebook_source"],
+    }
+
+
+def ingest_pasted_text(
+    notebook_id: str,
+    text: str,
+    *,
+    title: str | None = None,
+    context_policy: str = "manual",
+) -> dict:
+    """Ingest user-pasted text as a ready full-text Source in this Notebook."""
+    _require_active_notebook(notebook_id)
+    if context_policy not in SOURCE_REGISTER_POLICIES:
+        raise ValueError(
+            f"context_policy must be one of {sorted(SOURCE_REGISTER_POLICIES)}"
+        )
+    result = notebook_ingest.ingest_pasted_text(
+        notebook_id,
+        text,
+        title=title,
+        context_policy=context_policy,
+    )
     return {
         "source": result["source"],
         "representation": _representation_summary(result["representation"]),

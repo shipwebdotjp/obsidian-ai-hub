@@ -157,6 +157,22 @@ def _delete_vectors_best_effort(passage_ids: list[str]) -> None:
             )
 
 
+def count_passages(representation_id: str) -> int:
+    """Return how many passage rows are indexed for a representation."""
+    if not isinstance(representation_id, str) or not representation_id.strip():
+        raise ValueError("representation_id must be a non-empty string")
+    conn = get_db_connection()
+    try:
+        notebook_index.require_v100_schema(conn)
+        row = conn.execute(
+            "SELECT COUNT(*) FROM source_passages WHERE representation_id = ?",
+            (representation_id.strip(),),
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
+    finally:
+        conn.close()
+
+
 def clear_representation_index(representation_id: str) -> int:
     """Remove all passage rows, FTS rows, and catalog entries for a representation.
 

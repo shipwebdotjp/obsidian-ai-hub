@@ -2949,14 +2949,24 @@ class NotebookSourceSummary(BaseModel):
 
 
 class NotebookRepresentationSummary(BaseModel):
+    representation_id: Optional[str] = None
     kind: str
     status: str
+
+
+class NotebookSourceCapabilities(BaseModel):
+    search: bool = False
+    fetch: bool = False
+    ingest: bool = False
 
 
 class NotebookSourceItem(BaseModel):
     notebook_source_id: str
     source: NotebookSourceSummary
     representation: Optional[NotebookRepresentationSummary] = None
+    capabilities: NotebookSourceCapabilities = Field(
+        default_factory=NotebookSourceCapabilities
+    )
     context_policy: str
     added_at: str
 
@@ -3006,6 +3016,13 @@ class NotebookSourceRegisterResponse(BaseModel):
     source: NotebookSourceSummary
     representation: Optional[NotebookRepresentationSummary] = None
     notebook_source: NotebookSourceMembership
+
+
+class NotebookPastedTextRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    title: Optional[str] = None
+    text: str
+    context_policy: Literal["manual", "retrievable"] = "manual"
 
 
 class NotebookSourcePolicyRequest(BaseModel):

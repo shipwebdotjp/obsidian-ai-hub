@@ -52,12 +52,26 @@ export interface NotebookRepresentation {
   status: SourceRepresentationStatus;
 }
 
+export interface NotebookSourceCapabilities {
+  search: boolean;
+  fetch: boolean;
+  ingest: boolean;
+}
+
 export interface NotebookSourceItem {
   notebook_source_id: string;
   source: NotebookSourceRecord;
   representation: NotebookRepresentation | null;
+  /** Backend capability flags; older fixtures may omit this. */
+  capabilities?: NotebookSourceCapabilities;
   context_policy: string;
   added_at: string;
+}
+
+export interface AddNotebookPastedTextPayload {
+  title?: string;
+  text: string;
+  context_policy?: NotebookSourceContextPolicy;
 }
 
 export interface NotebookNoteItem {
@@ -193,3 +207,5 @@ export interface NotebookChatCreateResponse {
  * provider kind is registrable.
  */
 export const MANUAL_SOURCE_PROVIDER_KIND = "manual";
+export const VECTORSEARCH_SOURCE_PROVIDER_KIND = "vectorsearch";
+export const PASTED_TEXT_SOURCE_PROVIDER_KIND = "pasted_text";

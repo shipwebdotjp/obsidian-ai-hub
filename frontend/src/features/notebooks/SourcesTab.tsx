@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
+  addNotebookPastedText,
   enqueueNotebookFetch,
   getNotebookFetchJob,
   pinNotebookPassage,
@@ -11,7 +12,12 @@ import {
   unpinNotebookPassage,
   updateNotebookSourcePolicy,
 } from "./notebookApi";
-import { fetchJobBadgeClass, fetchJobLabel, sourceStatusBadge } from "./notebookStatus";
+import {
+  fetchJobBadgeClass,
+  fetchJobLabel,
+  sourceCanFetch,
+  sourceStatusBadge,
+} from "./notebookStatus";
 import {
   MANUAL_SOURCE_PROVIDER_KIND,
   type NotebookPinnedPassage,
@@ -22,6 +28,8 @@ import {
 
 /** brief の上限（API 側の cap と揃える）。 */
 export const NOTEBOOK_BRIEF_MAX_CHARS = 2000;
+/** 貼り付けテキストの上限（API 側の MAX_PASTED_TEXT_BYTES と揃える）。 */
+export const NOTEBOOK_PASTED_TEXT_MAX_BYTES = 1024 * 1024;
 
 const POLICY_OPTIONS: { value: NotebookSourceContextPolicy; label: string }[] = [
   { value: "manual", label: "manual" },
@@ -50,6 +58,40 @@ function candidateLabel(candidate: SourceCandidate): string {
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+function registerPolicyOptions() {
+  return REGISTER_POLICY_OPTIONS.map((option) => (
+    <option key={option.value} value={option.value}>
+      {option.label}
+    </option>
+  ));
+}
+
+function RegisterPolicySelect({
+  value,
+  onChange,
+  ariaLabel,
+  testId,
+}: {
+  value: NotebookSourceContextPolicy;
+  onChange: (value: NotebookSourceContextPolicy) => void;
+  ariaLabel: string;
+  testId?: string;
+}) {
+  return (
+    <select
+      value={value}
+      onChange={(e) =>
+        onChange(e.target.value as NotebookSourceContextPolicy)
+      }
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className="cursor-pointer rounded border border-slate-300 px-2 py-1 text-xs"
+    >
+      {registerPolicyOptions()}
+    </select>
+  );
 }
 
 export interface SourcesTabProps {
@@ -104,6 +146,17 @@ export default function SourcesTab({
   const [manualPolicy, setManualPolicy] =
     useState<NotebookSourceContextPolicy>("manual");
   const [manualSaving, setManualSaving] = useState(false);
+
+  const [pastedOpen, setPastedOpen] = useState(false);
+  const [pastedTitle, setPastedTitle] = useState("");
+  const [pastedText, setPastedText] = useState("");
+  const [pastedPolicy, setPastedPolicy] =
+    useState<NotebookSourceContextPolicy>("manual");
+  const [pastedSaving, setPastedSaving] = useState(false);
+  const pastedByteLength = useMemo(
+    () => new TextEncoder().encode(pastedText).length,
+    [pastedText],
+  );
 
   // 保存済み brief が変わったら下書きも追従する（自分の保存直後は同じ値）。
   // Notebook を切り替えたときは、brief が同じ空文字でも前の下書きを残さない。
@@ -226,6 +279,39 @@ export default function SourcesTab({
       notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
     } finally {
       setManualSaving(false);
+    }
+  };
+
+  const handlePastedAdd = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pastedSaving) return;
+    if (!pastedText.trim()) {
+      notify("貼り付けるテキストを入力してください。", "error");
+      return;
+    }
+    if (pastedByteLength > NOTEBOOK_PASTED_TEXT_MAX_BYTES) {
+      notify(
+        `テキストが大きすぎます（上限 ${NOTEBOOK_PASTED_TEXT_MAX_BYTES} バイト）。`,
+        "error",
+      );
+      return;
+    }
+    setPastedSaving(true);
+    try {
+      await addNotebookPastedText(notebookId, {
+        title: pastedTitle.trim() || undefined,
+        text: pastedText,
+        context_policy: pastedPolicy,
+      });
+      setPastedTitle("");
+      setPastedText("");
+      setPastedOpen(false);
+      notify("資料をNotebookに追加しました。", "info");
+      await onChanged();
+    } catch (err) {
+      notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
+    } finally {
+      setPastedSaving(false);
     }
   };
 
@@ -640,20 +726,11 @@ export default function SourcesTab({
                 className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
               />
               <div className="flex items-center justify-between gap-2">
-                <select
+                <RegisterPolicySelect
                   value={manualPolicy}
-                  onChange={(e) =>
-                    setManualPolicy(e.target.value as NotebookSourceContextPolicy)
-                  }
-                  aria-label="手入力資料の文脈ポリシー"
-                  className="cursor-pointer rounded border border-slate-300 px-2 py-1 text-xs"
-                >
-                  {REGISTER_POLICY_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setManualPolicy}
+                  ariaLabel="手入力資料の文脈ポリシー"
+                />
                 <button
                   type="submit"
                   disabled={manualSaving}
@@ -661,6 +738,68 @@ export default function SourcesTab({
                   className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
                   {manualSaving ? "追加中…" : "追加"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        <div className="mt-2 border-t border-slate-100 pt-2">
+          <button
+            type="button"
+            onClick={() => setPastedOpen((v) => !v)}
+            aria-expanded={pastedOpen}
+            data-testid="pasted-form-toggle"
+            className="cursor-pointer text-xs font-medium text-blue-700 hover:underline"
+          >
+            テキストを貼り付けて追加
+          </button>
+          {pastedOpen && (
+            <form onSubmit={handlePastedAdd} className="mt-2 space-y-2">
+              <input
+                type="text"
+                value={pastedTitle}
+                onChange={(e) => setPastedTitle(e.target.value)}
+                placeholder="題名（任意）"
+                aria-label="貼り付け資料の題名"
+                data-testid="pasted-text-title"
+                className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
+              />
+              <textarea
+                value={pastedText}
+                onChange={(e) => setPastedText(e.target.value)}
+                rows={6}
+                placeholder="資料の本文を貼り付けてください"
+                aria-label="貼り付け資料の本文"
+                data-testid="pasted-text-body"
+                className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <RegisterPolicySelect
+                    value={pastedPolicy}
+                    onChange={setPastedPolicy}
+                    ariaLabel="貼り付け資料の文脈ポリシー"
+                    testId="pasted-text-policy"
+                  />
+                  <span
+                    data-testid="pasted-text-size"
+                    className={`text-[10px] ${
+                      pastedByteLength > NOTEBOOK_PASTED_TEXT_MAX_BYTES
+                        ? "text-rose-600"
+                        : "text-slate-400"
+                    }`}
+                  >
+                    {pastedByteLength} / {NOTEBOOK_PASTED_TEXT_MAX_BYTES} バイト
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={pastedSaving}
+                  data-testid="pasted-text-submit"
+                  className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {pastedSaving ? "追加中…" : "追加"}
                 </button>
               </div>
             </form>
@@ -752,16 +891,21 @@ export default function SourcesTab({
                         ))}
                       </select>
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => void handleFetch(item)}
-                      disabled={Boolean(busySourceId) || Boolean(job?.inProgress)}
-                      data-testid="source-fetch"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      全文を取得
-                    </button>
+                    {sourceCanFetch(
+                      source.provider_kind,
+                      item.capabilities,
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleFetch(item)}
+                        disabled={Boolean(busySourceId) || Boolean(job?.inProgress)}
+                        data-testid="source-fetch"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        全文を取得
+                      </button>
+                    )}
                     {job && (
                       <span className="inline-flex items-center gap-1">
                         <span

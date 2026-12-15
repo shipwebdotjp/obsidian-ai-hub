@@ -8,6 +8,7 @@ import {
 } from "../../api/client";
 import type {
   AddNotebookNotePayload,
+  AddNotebookPastedTextPayload,
   CreateNotebookChatPayload,
   CreateNotebookPayload,
   Notebook,
@@ -98,6 +99,17 @@ export function registerNotebookSource(
 ): Promise<unknown> {
   return apiPost<unknown>(
     `${notebookPath(notebookId)}/sources/register`,
+    payload,
+  );
+}
+
+/** Ingest user-pasted text as a ready full-text Notebook source. */
+export function addNotebookPastedText(
+  notebookId: string,
+  payload: AddNotebookPastedTextPayload,
+): Promise<unknown> {
+  return apiPost<unknown>(
+    `${notebookPath(notebookId)}/sources/pasted-text`,
     payload,
   );
 }

@@ -1200,3 +1200,22 @@ Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.7
 - external source fetch、選択 Passage の LLM 送信、Vault 書込みは不可逆操作として、それぞれ操作シナリオ契約と
   focused end-to-end backend test を持つ。資料の除外と Notebook archive は可逆な状態に留める。
 - 詳細な段階、API、テスト、運用は [`docs/notebook/plan.md`](../docs/notebook/plan.md) を正とする。
+
+### 追記（2026-12-15）: Source Provider を capability で拡張し、貼り付けテキストは専用 Provider にする
+
+- **決定**: Source Provider の操作可否を `notebooks/providers/registry.py` の capability
+  （search / fetch / registration / ingest）で宣言し、Web service・取得 job・UI は Provider 名を
+  直接分岐させない。ユーザーが貼り付けたテキストは `manual` の空 URL として扱わず、専用の
+  `pasted_text` Provider と ingest endpoint に分ける。identity は正規化しない UTF-8 本文の
+  SHA-256、Representation は `ready` の `full_text` とし、既存の Passage・索引・明示参照を再利用する。
+- **理由**: `manual` は URL を identity とし、題名・抜粋は表示情報にすぎない。空 URL を許すと
+  題名や抜粋が同一性になり、題名変更・同名衝突・取得可否・UI 操作の意味が壊れる。貼り付けテキストは
+  検索結果でも外部取得でもないユーザー入力資料なので、ingest を独立した capability にすると、
+  ファイルアップロードや Web-Extract も同じ ingest / full_text 基盤へ段階的に追加できる。
+- **代替案**: 既存の「URLを手入力して追加」で URL 空を許す案は、保存形式・検索対象・UI の分岐が
+  Provider 内に漏れるため不採用。Vault ノートとして保存する案は、利用者作成物と外部資料キャッシュの
+  正本分離（上記決定）に反するため不採用。
+- **結果**: 既存 `sources` テーブルの `provider_kind` は CHECK 制約がないため migration 不要。
+  `store.add_representation` は同期作成の `full_text`（ready）を許可する。ファイルアップロード
+  （Phase C）と Web-Extract（Phase D）はロードマップとして
+  [`docs/notebook/plan.md`](../docs/notebook/plan.md) と `docs/ai-agent/roadmap.md` に置く。
