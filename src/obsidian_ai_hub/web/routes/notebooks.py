@@ -11,8 +11,14 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from obsidian_ai_hub.documents import (
+    DocumentExtractionError,
+    extraction as document_extraction,
+)
 from obsidian_ai_hub.web import schemas
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
 from obsidian_ai_hub.web.services import notebooks as notebook_service
@@ -21,6 +27,11 @@ router = APIRouter(dependencies=[Depends(require_bearer_token)])
 
 
 def _raise_http(exc: Exception) -> None:
+    if isinstance(exc, DocumentExtractionError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{exc.code}: {exc.message}",
+        ) from exc
     if isinstance(exc, notebook_service.FetchNotConfigured):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -164,6 +175,47 @@ def add_notebook_pasted_text(
             title=body.title,
             context_policy=body.context_policy,
         )
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.post(
+    "/notebooks/{notebook_id}/sources/upload",
+    response_model=schemas.NotebookSourceRegisterResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_notebook_uploaded_file(notebook_id: str, request: Request):
+    try:
+        max_file_bytes = document_extraction.MAX_FILE_BYTES
+        async with request.form(max_part_size=max_file_bytes) as form:
+            upload = form.get("file")
+            if not isinstance(upload, StarletteUploadFile):
+                raise ValueError("file is required")
+            raw_title = form.get("title")
+            if raw_title is not None and not isinstance(raw_title, str):
+                raise ValueError("title must be text")
+            raw_policy = form.get("context_policy")
+            if raw_policy is not None and not isinstance(raw_policy, str):
+                raise ValueError("context_policy must be text")
+            title = raw_title if isinstance(raw_title, str) else None
+            context_policy = raw_policy or "manual"
+            filename = upload.filename or ""
+            media_type = upload.content_type
+            # The ASGI upload-body middleware bounds the raw request; this cap
+            # also protects direct route invocation/tests.
+            data = await upload.read(max_file_bytes + 1)
+        return await run_in_threadpool(
+            lambda: notebook_service.ingest_uploaded_file(
+                notebook_id,
+                data,
+                filename,
+                media_type=media_type,
+                title=title,
+                context_policy=context_policy,
+            )
+        )
+    except HTTPException:
+        raise
     except Exception as exc:
         _raise_http(exc)
 

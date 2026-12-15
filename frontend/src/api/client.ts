@@ -1566,6 +1566,13 @@ export function apiPost<T>(path: string, body: any): Promise<T> {
   });
 }
 
+export function apiPostForm<T>(path: string, form: FormData): Promise<T> {
+  return request<T>(path, {
+    method: "POST",
+    body: form,
+  });
+}
+
 // --- Reconnectable Run APIs (docs/run-sse) ---
 
 export function startAgentRun(

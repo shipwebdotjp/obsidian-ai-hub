@@ -10,6 +10,7 @@ import type {
 
 vi.mock("./notebookApi", () => ({
   addNotebookPastedText: vi.fn(),
+  uploadNotebookFile: vi.fn(),
   registerNotebookSource: vi.fn(),
   removeNotebookSource: vi.fn(),
   searchNotebookProvider: vi.fn(),

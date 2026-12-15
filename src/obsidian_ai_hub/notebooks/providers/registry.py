@@ -15,6 +15,10 @@ The kinds currently registered are:
 ``pasted_text``
     User-supplied text ingested directly into the application-owned content
     store as an immutable ready ``full_text`` representation.
+``uploaded_file``
+    User-uploaded TXT/MD/PDF/DOCX file. Extraction uses the shared
+    :mod:`obsidian_ai_hub.documents.extraction` module; the original file and
+    extracted full text are stored in the application-owned content store.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from dataclasses import dataclass
 VECTORSEARCH_PROVIDER_KIND = "vectorsearch"
 MANUAL_PROVIDER_KIND = "manual"
 PASTED_TEXT_PROVIDER_KIND = "pasted_text"
+UPLOADED_FILE_PROVIDER_KIND = "uploaded_file"
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,10 @@ _PROVIDERS: dict[str, ProviderCapabilities] = {
     ),
     PASTED_TEXT_PROVIDER_KIND: ProviderCapabilities(
         provider_kind=PASTED_TEXT_PROVIDER_KIND,
+        supports_ingest=True,
+    ),
+    UPLOADED_FILE_PROVIDER_KIND: ProviderCapabilities(
+        provider_kind=UPLOADED_FILE_PROVIDER_KIND,
         supports_ingest=True,
     ),
 }

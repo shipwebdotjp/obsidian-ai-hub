@@ -75,9 +75,11 @@ Notebook の初期版（[Notebook 実装計画](../notebook/plan.md)）では、
 
 - **貼り付けテキスト**: 実装済み（Provider `pasted_text`。本文を SHA-256 の内容アドレスで保存し、
   `full_text` として明示参照・Notebook 限定検索に使う）。
-- **ファイルアップロード（Phase C）**: 別 Provider `uploaded_file` として追加する。まず
-  `.txt` / `.md` などの UTF-8 テキスト系を対象にし、MIME・拡張子・内容・サイズ上限を検証する。
-  PDF / DOCX は抽出品質・依存・セキュリティ境界を設計してから Extractor を追加する。詳細は
+- **ファイルアップロード（Phase C）**: 実装済み（Provider `uploaded_file`。TXT/MD/PDF/DOCX を
+  対応）。テキスト抽出は Notebook 非依存の共通モジュール
+  `obsidian_ai_hub.documents.extraction.extract_document` にあり、将来の AI エージェント添付
+  ファイル（PDF/DOCX）も同じ依存・検証・上限・metadata 契約を再利用する。スキャン PDF の OCR は
+  未対応（`ocr_required` で拒否）。詳細は
   [Notebook 実装計画](../notebook/plan.md#追加拡張--source-種別とユーザー入力資料)。
 - **Web-Extract（Phase D）**: URL からサーバーが本文を取得・抽出する Provider を `manual` の
   URL 参照とは別に追加する。SSRF・リダイレクト・サイズ・MIME・allowlist の境界を設計し、既存の

@@ -94,8 +94,9 @@ def test_provider_capabilities_split_search_fetch_and_ingest():
     assert pasted.supports_fetch is False
 
     assert registry.registrable_provider_kinds() == {"manual", "vectorsearch"}
-    assert registry.ingestible_provider_kinds() == {"pasted_text"}
+    assert registry.ingestible_provider_kinds() == {"pasted_text", "uploaded_file"}
     assert fetch.provider_supports_fetch("pasted_text") is False
+    assert fetch.provider_supports_fetch("uploaded_file") is False
     assert fetch.provider_supports_fetch("manual") is False
     assert fetch.provider_supports_fetch("vectorsearch") is True
 

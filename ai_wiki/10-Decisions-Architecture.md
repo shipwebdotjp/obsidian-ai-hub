@@ -1217,5 +1217,11 @@ Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.7
   正本分離（上記決定）に反するため不採用。
 - **結果**: 既存 `sources` テーブルの `provider_kind` は CHECK 制約がないため migration 不要。
   `store.add_representation` は同期作成の `full_text`（ready）を許可する。ファイルアップロード
-  （Phase C）と Web-Extract（Phase D）はロードマップとして
+  （Phase C）は `uploaded_file` Provider として実装し、Web-Extract（Phase D）はロードマップとして
   [`docs/notebook/plan.md`](../docs/notebook/plan.md) と `docs/ai-agent/roadmap.md` に置く。
+- **追記（2026-12-15）ファイル抽出の共通化**: ファイルからのテキスト抽出は Notebook に依存
+  しない `obsidian_ai_hub.documents.extraction.extract_document(data, filename=..., media_type=...)`
+  に置き、対応形式（TXT/MD/PDF/DOCX）・依存（`pypdfium2` / `python-docx`）・検証・上限・metadata
+  を一か所に固定する。Notebook の `uploaded_file` ingest はこの関数を呼ぶだけにし、将来の AI
+  エージェント添付ファイルも同じ関数を再利用する。抽出はストレージ・ネットワークに触れない純粋
+  処理とし、スキャン PDF は `ocr_required` で拒否する。

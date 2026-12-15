@@ -41,10 +41,18 @@ SELECT r.representation_id, r.source_id, r.fetch_status, r.content_rel_path
    SELECT source_id FROM notebook_sources
     WHERE notebook_id IN (SELECT notebook_id FROM notebooks WHERE name LIKE '__opcheck_%')
  );
+SELECT source_id, metadata_json
+  FROM sources
+ WHERE source_id IN (
+   SELECT source_id FROM notebook_sources
+    WHERE notebook_id IN (SELECT notebook_id FROM notebooks WHERE name LIKE '__opcheck_%')
+ );
 ```
 
-`content_rel_path` は本文キャッシュの相対パス。Source を消す前に控え、他の Notebook と共有している
-Source は削除しない。
+`content_rel_path` は本文キャッシュの相対パス。アップロードファイル（`uploaded_file`）は元ファイル
+と抽出テキストの両方を保存し、元ファイルの相対パスは `sources.metadata_json` の
+`original_content_rel_path`（および Representation の `provider_metadata`）に入る。Source を
+消す前に両方を控え、他の Notebook と共有している Source は削除しない。
 
 ## 削除する
 

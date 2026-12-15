@@ -2,7 +2,10 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SourcesTab from "./SourcesTab";
-import { PASTED_TEXT_SOURCE_PROVIDER_KIND } from "./types";
+import {
+  PASTED_TEXT_SOURCE_PROVIDER_KIND,
+  UPLOADED_FILE_SOURCE_PROVIDER_KIND,
+} from "./types";
 import type { NotebookSourceItem, SourceCandidate } from "./types";
 
 vi.mock("./notebookApi", () => ({
@@ -11,6 +14,7 @@ vi.mock("./notebookApi", () => ({
   removeNotebookSource: vi.fn(),
   searchNotebookProvider: vi.fn(),
   updateNotebookSourcePolicy: vi.fn(),
+  uploadNotebookFile: vi.fn(),
 }));
 
 import {
@@ -19,6 +23,7 @@ import {
   removeNotebookSource,
   searchNotebookProvider,
   updateNotebookSourcePolicy,
+  uploadNotebookFile,
 } from "./notebookApi";
 
 const mockPaste = vi.mocked(addNotebookPastedText);
@@ -26,6 +31,7 @@ const mockRegister = vi.mocked(registerNotebookSource);
 const mockRemove = vi.mocked(removeNotebookSource);
 const mockSearch = vi.mocked(searchNotebookProvider);
 const mockUpdatePolicy = vi.mocked(updateNotebookSourcePolicy);
+const mockUpload = vi.mocked(uploadNotebookFile);
 
 const SOURCES: NotebookSourceItem[] = [
   {
@@ -92,6 +98,7 @@ beforeEach(() => {
   mockRegister.mockResolvedValue({});
   mockRemove.mockResolvedValue(undefined);
   mockUpdatePolicy.mockResolvedValue({});
+  mockUpload.mockResolvedValue({});
 });
 
 describe("SourcesTab", () => {
@@ -220,7 +227,31 @@ describe("SourcesTab", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("uploads a file through the upload endpoint with title and policy", async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderTab([]);
+    const file = new File(["alpha-key body"], "talk.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+
+    await user.click(screen.getByTestId("upload-form-toggle"));
+    await user.upload(screen.getByTestId("upload-file-input"), file);
+    await user.type(screen.getByTestId("upload-title"), "アップロード資料");
+    await user.selectOptions(screen.getByTestId("upload-policy"), "retrievable");
+    await user.click(screen.getByTestId("upload-submit"));
+
+    await waitFor(() => {
+      expect(mockUpload).toHaveBeenCalledWith("nb1", {
+        file,
+        title: "アップロード資料",
+        context_policy: "retrievable",
+      });
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
   it("hides the full-text fetch action for non-fetchable sources", () => {
+    expect(UPLOADED_FILE_SOURCE_PROVIDER_KIND).toBe("uploaded_file");
     renderTab([
       {
         notebook_source_id: "nbs-paste",

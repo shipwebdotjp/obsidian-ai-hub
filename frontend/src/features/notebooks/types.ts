@@ -209,3 +209,4 @@ export interface NotebookChatCreateResponse {
 export const MANUAL_SOURCE_PROVIDER_KIND = "manual";
 export const VECTORSEARCH_SOURCE_PROVIDER_KIND = "vectorsearch";
 export const PASTED_TEXT_SOURCE_PROVIDER_KIND = "pasted_text";
+export const UPLOADED_FILE_SOURCE_PROVIDER_KIND = "uploaded_file";

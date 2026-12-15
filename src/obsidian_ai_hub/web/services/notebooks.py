@@ -502,6 +502,36 @@ def ingest_pasted_text(
     }
 
 
+def ingest_uploaded_file(
+    notebook_id: str,
+    data: bytes,
+    filename: str,
+    *,
+    media_type: str | None = None,
+    title: str | None = None,
+    context_policy: str = "manual",
+) -> dict:
+    """Extract and ingest a user-uploaded TXT/MD/PDF/DOCX file."""
+    _require_active_notebook(notebook_id)
+    if context_policy not in SOURCE_REGISTER_POLICIES:
+        raise ValueError(
+            f"context_policy must be one of {sorted(SOURCE_REGISTER_POLICIES)}"
+        )
+    result = notebook_ingest.ingest_uploaded_file(
+        notebook_id,
+        data,
+        filename,
+        media_type=media_type,
+        title=title,
+        context_policy=context_policy,
+    )
+    return {
+        "source": result["source"],
+        "representation": _representation_summary(result["representation"]),
+        "notebook_source": result["notebook_source"],
+    }
+
+
 def update_source_policy(
     notebook_id: str, notebook_source_id: str, context_policy: str
 ) -> dict:

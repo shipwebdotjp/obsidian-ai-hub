@@ -96,7 +96,8 @@ Vault ノート、Source、本文キャッシュを自動削除しない。
 
 ### 初期スコープ外
 
-- 任意 URL、PDF、動画、ファイルの万能インポート。Source Provider ごとに許可・検証を定義してから追加する。
+- 任意 URL、動画、画像・音声・旧 Office 形式などの万能インポート。初期版の Source は検索コネクタと
+  手入力 URL 参照で、ファイルは後述の Phase C（TXT/MD/PDF/DOCX）だけを扱う。
 - 資料本文の Vault への自動コピー、Notebook 作成時の Vault フォルダ自動生成、既存 Vault ファイルの移動。
 - Agent による任意の Vault 本文の直接更新、資料削除、外部サイトへの自動投稿。
 - Notebook をまたぐ自動検索・自動文脈注入、共有・共同編集、汎用 ACL。
@@ -451,19 +452,27 @@ Source 種別を Provider capability で拡張し、ユーザー入力資料を�
   「テキストを貼り付けて追加」フォームを置き、全文取得ボタンは非 fetchable Provider では出さない。
 - 既存 `manual` の「URLを手入力して追加」フォームは URL 必須のまま維持する。
 
-### Phase C — ファイルアップロード（ロードマップ）
+### Phase C — ファイルアップロード（実装済み）
 
-別 Provider `uploaded_file` として追加する。Phase A の ingest パイプラインを再利用し、以下を
-満たしてから有効化する。
+別 Provider `uploaded_file` として追加し、Phase A の ingest パイプラインを再利用する。
 
-- 入力検証: MIME・拡張子・magic bytes の allowlist、サイズ上限、UTF-8 検証、ファイル名は表示
-  メタデータのみに使う（content store のパスや identity に使わない）。
-- まず `.txt` / `.md` などの UTF-8 テキスト系から始め、PDF・DOCX などの抽出は抽出品質・依存・
-  セキュリティ境界を別途設計してから Extractor として追加する。
-- canonical key はファイル内容の SHA-256。抽出テキストを `full_text` として索引し、元ファイルを
-  必要なら content store に保存して metadata から参照する。
-- API は multipart upload、UI はファイル選択フォーム。失敗時に membership を作らないことと
-  content store の orphan 回収を操作シナリオ契約にする。
+- 対応形式: `.txt` / `.md` / `.markdown`（UTF-8）、テキスト PDF（`pypdfium2`）、DOCX
+  （`python-docx`）。`.doc`・`.docm` とその他形式は `unsupported_type` で拒否する。
+- テキスト抽出は Notebook 非依存の共通モジュール
+  `obsidian_ai_hub.documents.extraction.extract_document(data, filename=..., media_type=...)`
+  に置く。将来の AI エージェント添付ファイルも同じ関数・依存・allowlist・上限を再利用する。
+- 入力検証: MIME・拡張子・magic bytes、サイズ上限（ファイル 20 MiB、テキスト 2 MiB、抽出本文
+  5 MiB）、PDF ページ数上限、DOCX の ZIP エントリ数・展開後サイズ、UTF-8 検証。ファイル名は
+  表示メタデータのみに使い、content store のパスや identity に使わない。
+- スキャン（画像のみ）PDF は `ocr_required`、暗号化 PDF は `encrypted_pdf`、壊れたファイルは
+  `invalid_file` として 422 で拒否し、空の `full_text` や membership を作らない。
+- canonical key は元ファイル内容の SHA-256。元ファイルと抽出テキストの両方を content store に
+  不変保存し、抽出テキストを `full_text` / `ready` Representation として索引する。元ファイルの
+  相対パス・ファイル名・MIME・抽出 metadata は `sources.metadata` と Representation の
+  `provider_metadata` に残す。
+- API は `POST /api/v1/notebooks/{notebook_id}/sources/upload`（multipart）。UI は資料タブの
+  ファイル選択フォーム。失敗時に membership を作らず、抽出検証は content store 書込み前に完了
+  させることを操作シナリオ契約にする。
 
 ### Phase D — Web-Extract（ロードマップ）
 

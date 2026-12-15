@@ -11,6 +11,7 @@ import {
   setNotebookBrief,
   unpinNotebookPassage,
   updateNotebookSourcePolicy,
+  uploadNotebookFile,
 } from "./notebookApi";
 import {
   fetchJobBadgeClass,
@@ -30,6 +31,10 @@ import {
 export const NOTEBOOK_BRIEF_MAX_CHARS = 2000;
 /** 貼り付けテキストの上限（API 側の MAX_PASTED_TEXT_BYTES と揃える）。 */
 export const NOTEBOOK_PASTED_TEXT_MAX_BYTES = 1024 * 1024;
+/** アップロードファイルの上限（API 側の MAX_FILE_BYTES と揃える）。 */
+export const NOTEBOOK_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+/** テキスト系ファイルの上限（API 側の MAX_PLAIN_TEXT_BYTES と揃える）。 */
+export const NOTEBOOK_UPLOAD_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 
 const POLICY_OPTIONS: { value: NotebookSourceContextPolicy; label: string }[] = [
   { value: "manual", label: "manual" },
@@ -158,6 +163,13 @@ export default function SourcesTab({
     [pastedText],
   );
 
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTitle, setUploadTitle] = useState("");
+  const [uploadPolicy, setUploadPolicy] =
+    useState<NotebookSourceContextPolicy>("manual");
+  const [uploadSaving, setUploadSaving] = useState(false);
+
   // 保存済み brief が変わったら下書きも追従する（自分の保存直後は同じ値）。
   // Notebook を切り替えたときは、brief が同じ空文字でも前の下書きを残さない。
   useEffect(() => {
@@ -167,6 +179,23 @@ export default function SourcesTab({
   // 取得 job は Notebook ごとの状態なので、切り替え時に持ち越さない。
   useEffect(() => {
     setFetchJobs({});
+  }, [notebookId]);
+
+  // 追加フォームの未送信入力も Notebook ごとの状態なので切り替え時に破棄する。
+  useEffect(() => {
+    setManualOpen(false);
+    setManualUrl("");
+    setManualTitle("");
+    setManualExcerpt("");
+    setManualPolicy("manual");
+    setPastedOpen(false);
+    setPastedTitle("");
+    setPastedText("");
+    setPastedPolicy("manual");
+    setUploadOpen(false);
+    setUploadFile(null);
+    setUploadTitle("");
+    setUploadPolicy("manual");
   }, [notebookId]);
 
   const clearPollTimer = (sourceId?: string) => {
@@ -312,6 +341,47 @@ export default function SourcesTab({
       notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
     } finally {
       setPastedSaving(false);
+    }
+  };
+
+  const handleUploadAdd = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (uploadSaving) return;
+    if (!uploadFile) {
+      notify("アップロードするファイルを選択してください。", "error");
+      return;
+    }
+    const lowerName = uploadFile.name.toLowerCase();
+    const isPlainUpload =
+      lowerName.endsWith(".txt") ||
+      lowerName.endsWith(".md") ||
+      lowerName.endsWith(".markdown");
+    const maxBytes = isPlainUpload
+      ? NOTEBOOK_UPLOAD_TEXT_MAX_BYTES
+      : NOTEBOOK_UPLOAD_MAX_BYTES;
+    if (uploadFile.size > maxBytes) {
+      notify(
+        `ファイルが大きすぎます（上限 ${maxBytes / (1024 * 1024)}MB）。`,
+        "error",
+      );
+      return;
+    }
+    setUploadSaving(true);
+    try {
+      await uploadNotebookFile(notebookId, {
+        file: uploadFile,
+        title: uploadTitle.trim() || undefined,
+        context_policy: uploadPolicy,
+      });
+      setUploadFile(null);
+      setUploadTitle("");
+      setUploadOpen(false);
+      notify("資料をNotebookに追加しました。", "info");
+      await onChanged();
+    } catch (err) {
+      notify(errorMessage(err, "資料の追加に失敗しました。"), "error");
+    } finally {
+      setUploadSaving(false);
     }
   };
 
@@ -800,6 +870,59 @@ export default function SourcesTab({
                   className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
                   {pastedSaving ? "追加中…" : "追加"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        <div className="mt-2 border-t border-slate-100 pt-2">
+          <button
+            type="button"
+            onClick={() => setUploadOpen((v) => !v)}
+            aria-expanded={uploadOpen}
+            data-testid="upload-form-toggle"
+            className="cursor-pointer text-xs font-medium text-blue-700 hover:underline"
+          >
+            ファイルをアップロードして追加
+          </button>
+          {uploadOpen && (
+            <form onSubmit={handleUploadAdd} className="mt-2 space-y-2">
+              <p className="text-[10px] text-slate-500">
+                TXT / Markdown（最大 2MB）、PDF / DOCX（最大 20MB）。スキャン PDF の
+                OCR は未対応です。
+              </p>
+              <input
+                type="file"
+                accept=".txt,.md,.markdown,.pdf,.docx"
+                onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                aria-label="アップロードするファイル"
+                data-testid="upload-file-input"
+                className="block w-full text-xs text-slate-700 file:mr-2 file:cursor-pointer file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs"
+              />
+              <input
+                type="text"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
+                placeholder="題名（任意）"
+                aria-label="アップロード資料の題名"
+                data-testid="upload-title"
+                className="w-full rounded border border-slate-300 px-2 py-1 text-sm focus:outline-none"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <RegisterPolicySelect
+                  value={uploadPolicy}
+                  onChange={setUploadPolicy}
+                  ariaLabel="アップロード資料の文脈ポリシー"
+                  testId="upload-policy"
+                />
+                <button
+                  type="submit"
+                  disabled={uploadSaving || !uploadFile}
+                  data-testid="upload-submit"
+                  className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {uploadSaving ? "アップロード中…" : "追加"}
                 </button>
               </div>
             </form>

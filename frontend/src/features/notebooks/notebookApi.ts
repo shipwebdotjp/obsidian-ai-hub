@@ -3,6 +3,7 @@ import {
   apiGet,
   apiPatch,
   apiPost,
+  apiPostForm,
   apiPut,
   withQuery,
 } from "../../api/client";
@@ -111,6 +112,27 @@ export function addNotebookPastedText(
   return apiPost<unknown>(
     `${notebookPath(notebookId)}/sources/pasted-text`,
     payload,
+  );
+}
+
+export interface UploadNotebookFilePayload {
+  file: File;
+  title?: string;
+  context_policy?: NotebookSourceContextPolicy;
+}
+
+/** Upload a TXT/MD/PDF/DOCX file as a ready full-text Notebook source. */
+export function uploadNotebookFile(
+  notebookId: string,
+  payload: UploadNotebookFilePayload,
+): Promise<unknown> {
+  const form = new FormData();
+  form.append("file", payload.file);
+  if (payload.title?.trim()) form.append("title", payload.title.trim());
+  form.append("context_policy", payload.context_policy ?? "manual");
+  return apiPostForm<unknown>(
+    `${notebookPath(notebookId)}/sources/upload`,
+    form,
   );
 }
 

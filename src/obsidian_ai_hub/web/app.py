@@ -15,6 +15,80 @@ logger = logging.getLogger(__name__)
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 
+#: Allowance for multipart boundaries/headers around the Notebook upload cap.
+_MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+class _UploadBodyTooLarge(Exception):
+    pass
+
+
+class _NotebookUploadBodyLimitMiddleware:
+    """Bound the raw HTTP body of Notebook uploads before multipart parsing.
+
+    Starlette parses and spools a multipart upload before the route runs and
+    ``max_part_size`` does not bound file parts, so an authenticated client
+    could otherwise stream an unbounded body (especially with chunked
+    encoding and no Content-Length). This ASGI middleware enforces the cap on
+    declared Content-Length and on every received body chunk.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope.get("type") != "http"
+            or scope.get("method") != "POST"
+            or not str(scope.get("path") or "").endswith("/sources/upload")
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        from obsidian_ai_hub.documents import extraction as document_extraction
+
+        limit = document_extraction.MAX_FILE_BYTES + _MULTIPART_OVERHEAD_BYTES
+        headers = {
+            key.decode("latin-1").lower(): value.decode("latin-1")
+            for key, value in scope.get("headers") or []
+        }
+        declared = headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > limit:
+                    await JSONResponse(
+                        status_code=413,
+                        content={
+                            "detail": (
+                                "file_too_large: request body exceeds the upload limit"
+                            )
+                        },
+                    )(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body") or b"")
+                if received > limit:
+                    raise _UploadBodyTooLarge()
+            return message
+
+        try:
+            await self.app(scope, limited_receive, send)
+        except _UploadBodyTooLarge:
+            await JSONResponse(
+                status_code=413,
+                content={
+                    "detail": "file_too_large: request body exceeds the upload limit"
+                },
+            )(scope, receive, send)
+
 # Populated at startup by main.py --serve. Default port/host are loopback.
 HOST: str = DEFAULT_HOST
 PORT: int = DEFAULT_PORT
@@ -159,6 +233,9 @@ def create_app(
     app = FastAPI(
         title="obsidian-ai-hub Memory Review", version="0.1.0", lifespan=lifespan
     )
+    # add_middleware prepends, so register the upload limiter first and CORS
+    # second: CORS becomes the outer middleware and adds headers to 413s too.
+    app.add_middleware(_NotebookUploadBodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=os.getenv(
