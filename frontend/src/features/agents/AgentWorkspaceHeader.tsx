@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { Check, ChevronRight, Link2, Settings, TimerOff, Volume2, VolumeX } from "lucide-react";
+import { Check, ChevronRight, Link2, PanelLeft, Settings, TimerOff, Volume2, VolumeX } from "lucide-react";
 import type { Agent } from "../../api/types";
 
 interface AutoSpeakToggleProps {
@@ -83,10 +83,10 @@ export function AgentWorkspaceHeader({
           ref={mobileDrawerTriggerRef}
           type="button"
           onClick={onOpenDrawer}
-          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer lg:hidden"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer lg:hidden"
           aria-label="エージェントと会話を選択"
         >
-          エージェント / 会話
+          <PanelLeft className="h-4 w-4" />
         </button>
         {leftPaneCollapsed && (
           <button
