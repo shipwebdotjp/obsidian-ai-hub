@@ -18,8 +18,8 @@ Phase 4 rules:
   parent excerpt text is injected as a whole.
 - Removed memberships and unreadable content degrade to a notice line instead
   of failing the run, like Vault references.
-- Bodies are truncated per reference and in total so an attached excerpt can
-  never crowd out the conversation.
+- Bodies are injected in full, mirroring Vault file references; oversized
+  context surfaces as a run failure at the LLM provider.
 
 Phase 5 adds the pinned candidate block: for a Notebook session, every turn
 also carries the Notebook brief (truncated) and up to
@@ -40,11 +40,6 @@ from obsidian_ai_hub.agents import vault_context
 logger = logging.getLogger(__name__)
 
 NOTEBOOK_SOURCE_REF_KIND = "notebook_source"
-
-#: Per-reference character budget for an injected excerpt body.
-MAX_NOTEBOOK_REF_CHARS = 4000
-#: Total character budget shared by every notebook_source ref in one message.
-MAX_NOTEBOOK_TOTAL_CHARS = 20000
 
 #: Phase 5: pinned candidates injected per turn.
 MAX_PINNED_PASSAGES = 5
@@ -69,7 +64,6 @@ NOTICE_REMOVED = "(この資料はNotebookから削除されています)"
 NOTICE_NO_NOTEBOOK = "(Notebookの情報を解決できませんでした)"
 NOTICE_MISSING_CONTENT = "(資料本文が見つかりませんでした)"
 NOTICE_UNREADABLE_CONTENT = "(資料本文を読み取れませんでした)"
-NOTICE_TOTAL_BUDGET = "(文字数上限に達したため、この資料は省略しました)"
 
 
 def _clean_optional_id(value: Any) -> Optional[str]:
@@ -163,12 +157,7 @@ def _select_representation(
 
 
 def _read_representation_body(representation: dict[str, Any]) -> str:
-    """Read the prefix of a representation body needed for explicit refs.
-
-    Full-text bodies can be several MiB while an explicit reference only uses
-    the first :data:`MAX_NOTEBOOK_REF_CHARS` characters, so read a bounded
-    UTF-8 prefix instead of decoding the whole cached file.
-    """
+    """Read a representation body in full for explicit refs."""
     from obsidian_ai_hub.notebooks import content_store
     from obsidian_ai_hub.utils.contained_path import resolve_contained_path
 
@@ -176,17 +165,7 @@ def _read_representation_body(representation: dict[str, Any]) -> str:
     if not isinstance(relative_path, str) or not relative_path.strip():
         raise LookupError("representation has no content")
     target = resolve_contained_path(content_store.content_root(), relative_path)
-    # UTF-8 can use at most 4 bytes per character; +4 covers a split trailing
-    # code point when the file is longer than the needed prefix.
-    read_limit = MAX_NOTEBOOK_REF_CHARS * 4 + 4
-    with target.open("rb") as handle:
-        data = handle.read(read_limit)
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        if len(data) < read_limit:
-            raise
-        return data.decode("utf-8", errors="ignore")
+    return target.read_bytes().decode("utf-8")
 
 
 class NotebookSourceResolver:
@@ -326,7 +305,6 @@ def build_source_block(
             lines.append("")
         return "\n".join(lines).rstrip() + "\n"
 
-    remaining = MAX_NOTEBOOK_TOTAL_CHARS
     for ref in normalized:
         membership = memberships.get(ref["notebook_source_id"])
         if membership is None:
@@ -356,12 +334,6 @@ def build_source_block(
             continue
 
         lines.append(f"### {_ref_label(membership, representation, ref)}")
-        if remaining <= 0:
-            lines.append(NOTICE_TOTAL_BUDGET)
-            lines.append("")
-            continue
-        body = _truncate(body, min(MAX_NOTEBOOK_REF_CHARS, remaining))
-        remaining -= len(body)
         lines.append(body)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"

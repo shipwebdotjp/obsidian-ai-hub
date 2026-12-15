@@ -5,7 +5,7 @@ The contract pinned here is the one the Notebook composer builds against:
 - ``notebook_source`` refs are validated against the *session's* Notebook
   (server-side trusted id), never a client/LLM-supplied one,
 - a removed membership degrades to a notice at run time instead of failing,
-- excerpt bodies are re-read live on every turn and truncated by budget,
+- excerpt bodies are re-read live on every turn and injected in full,
 - passage selection changes the idempotency hash.
 
 Tests use the per-test SQLite database and content store from
@@ -610,7 +610,7 @@ async def test_runtime_trusted_ctx_carries_session_notebook_id():
 
 
 # ---------------------------------------------------------------------------
-# Block building: order, truncation, missing Notebook scope
+# Block building: order, full-body injection, missing Notebook scope
 # ---------------------------------------------------------------------------
 
 
@@ -634,25 +634,26 @@ def test_block_order_is_vault_then_notebook_then_instruction():
     assert notebook_context.CONTEXT_BLOCK_NOTE in composed
 
 
-def test_source_block_truncates_per_reference():
+def test_source_block_injects_full_reference_body():
     notebook = notebook_store.create_notebook("講演準備")
     notebook_id = notebook["notebook_id"]
-    created = _add_source_with_excerpt(notebook_id, "doc-long", "あ" * 9000)
+    body = "あ" * 9000
+    created = _add_source_with_excerpt(notebook_id, "doc-long", body)
 
     block = notebook_context.build_source_block(
         [_notebook_ref(created["notebook_source"])], notebook_id=notebook_id
     )
-    assert "あ" * notebook_context.MAX_NOTEBOOK_REF_CHARS in block
-    assert "あ" * (notebook_context.MAX_NOTEBOOK_REF_CHARS + 1) not in block
-    assert f"先頭{notebook_context.MAX_NOTEBOOK_REF_CHARS}文字" in block
+    assert body in block
+    assert "文字のみ参照しています" not in block
 
 
-def test_source_block_truncates_total_budget(monkeypatch):
-    monkeypatch.setattr(notebook_context, "MAX_NOTEBOOK_TOTAL_CHARS", 5000)
+def test_source_block_injects_all_reference_bodies_without_total_budget():
     notebook = notebook_store.create_notebook("講演準備")
     notebook_id = notebook["notebook_id"]
-    first = _add_source_with_excerpt(notebook_id, "doc-budget-1", "い" * 6000)
-    second = _add_source_with_excerpt(notebook_id, "doc-budget-2", "う" * 6000)
+    first_body = "い" * 15000
+    second_body = "う" * 15000
+    first = _add_source_with_excerpt(notebook_id, "doc-budget-1", first_body)
+    second = _add_source_with_excerpt(notebook_id, "doc-budget-2", second_body)
 
     block = notebook_context.build_source_block(
         [
@@ -661,10 +662,9 @@ def test_source_block_truncates_total_budget(monkeypatch):
         ],
         notebook_id=notebook_id,
     )
-    assert "い" * 4000 in block
-    # The second body gets only the remaining budget, not another 4000 chars.
-    assert "う" * 4000 not in block
-    assert block.count("文字のみ参照しています") == 2
+    assert first_body in block
+    assert second_body in block
+    assert "文字のみ参照しています" not in block
 
 
 def test_source_block_without_notebook_id_degrades():
