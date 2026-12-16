@@ -9,9 +9,12 @@ raw samples under `logs/activity_pilot/` (git-ignored).
 ## What is recorded
 
 Every 10 seconds the sampler reads the frontmost application, its window title,
-idle seconds, screen-lock state, and a monotonic input-event count. It writes a
-row when the context changes, when idle crosses 60 seconds, or every 30 seconds
-as a heartbeat.
+idle seconds, screen-lock state, and a monotonic input-event count. The active
+application and window are resolved from the topmost normal on-screen window
+(tiny helper windows and non-zero layers are ignored), with `NSWorkspace` only
+as a fallback. This avoids stale application PIDs in a long-lived process. It
+writes a row when the context changes, when idle crosses 60 seconds, or every
+30 seconds as a heartbeat.
 
 It does **not** take screenshots, run OCR, read the clipboard, or call an LLM.
 Consequently the pilot data contains application names and window titles but no
@@ -51,7 +54,8 @@ rm -f ~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.activity-sampler.plist
 
 - daily active/passive/idle/away time, session count, longest focus block, and
   context switches per active hour;
-- top applications by active time;
+- session length statistics (median, p90, max, and counts over 60/120 minutes);
+- top applications by engaged time with their window-title missing percentage;
 - coverage and boundary error against `planner_time_entries` (`manual` and
   `recurring`, `status='recorded'`) for **screen-inferable categories**;
 - the same metrics for the current 15-minute `activity_logs` baseline.
@@ -76,8 +80,10 @@ The defaults are deliberately simple:
 - `passive_engaged`: idle 60 seconds or more, but the app/title looks like
   reading, video, or a meeting.
 - `idle_afk`: everything else.
-- Sessions merge the same app within 5 minutes and require at least 60 seconds
-  of engaged time.
+- Samples without an application name are treated as `unknown`, not active
+  input.
+- Sessions merge the same app and window title within 5 minutes and require at
+  least 60 seconds of engaged time.
 - Intervals longer than 120 seconds are capped so a sleep or crash gap is not
   counted as work.
 

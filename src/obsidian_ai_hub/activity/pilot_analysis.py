@@ -228,6 +228,8 @@ def _classify_state_normalized(
     app_key = app.casefold()
     if app_key in AWAY_APPS:
         return "away"
+    if not app_key:
+        return "unknown"
     if sample.idle_seconds is None:
         return "unknown"
     if sample.idle_seconds < active_idle_seconds:
@@ -339,6 +341,11 @@ def _app_key(app_name: str | None) -> str:
     return (app_name or "Unknown").strip().casefold()
 
 
+def _session_key(app_name: str | None, window_title: str | None) -> str:
+    title_key = (window_title or "").strip().casefold()
+    return f"{_app_key(app_name)}\x00{title_key}"
+
+
 def _finalize_session(
     *,
     start: datetime,
@@ -418,7 +425,7 @@ def build_sessions(
         title_seconds = Counter()
 
     for interval in engaged:
-        key = _app_key(interval.app_name)
+        key = _session_key(interval.app_name, interval.window_title)
         continues = (
             current_key == key
             and current_end is not None
@@ -995,14 +1002,46 @@ def top_apps(
     intervals: Sequence[Interval], *, limit: int = 15
 ) -> list[dict[str, Any]]:
     totals: defaultdict[str, float] = defaultdict(float)
+    missing_titles: defaultdict[str, float] = defaultdict(float)
     for interval in intervals:
         if interval.state in ENGAGED_STATES:
-            totals[interval.app_name or "Unknown"] += interval.duration_seconds
+            app_name = interval.app_name or "Unknown"
+            totals[app_name] += interval.duration_seconds
+            if not interval.window_title:
+                missing_titles[app_name] += interval.duration_seconds
     ordered = sorted(totals.items(), key=lambda item: item[1], reverse=True)
     return [
-        {"app_name": app_name, "seconds": seconds}
+        {
+            "app_name": app_name,
+            "seconds": seconds,
+            "missing_title_seconds": missing_titles[app_name],
+        }
         for app_name, seconds in ordered[:limit]
     ]
+
+
+def session_length_stats(sessions: Sequence[Session]) -> dict[str, Any]:
+    lengths = sorted(session.engaged_seconds for session in sessions)
+    if not lengths:
+        return {
+            "count": 0,
+            "median_seconds": None,
+            "p90_seconds": None,
+            "max_seconds": 0.0,
+            "over_60m": 0,
+            "over_120m": 0,
+            "over_240m": 0,
+        }
+    p90_index = min(len(lengths) - 1, int(len(lengths) * 0.9))
+    return {
+        "count": len(lengths),
+        "median_seconds": median(lengths),
+        "p90_seconds": lengths[p90_index],
+        "max_seconds": lengths[-1],
+        "over_60m": sum(1 for value in lengths if value >= 60 * 60),
+        "over_120m": sum(1 for value in lengths if value >= 120 * 60),
+        "over_240m": sum(1 for value in lengths if value >= 240 * 60),
+    }
 
 
 def _session_to_dict(session: Session) -> dict[str, Any]:
@@ -1152,6 +1191,7 @@ def analyze(
             "life": len(life_entries),
         },
         "daily": build_daily_breakdown(samples, intervals, sessions),
+        "session_stats": session_length_stats(sessions),
         "top_apps": top_apps(intervals),
         "comparison_available": comparison_available,
         "comparison": comparison,
@@ -1207,6 +1247,18 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(f"- 区間数: {report['interval_count']}")
     lines.append(f"- パイロットセッション数: {report['session_count']}")
     lines.append(f"- 現行15分ログのセッション数: {report['baseline_session_count']}")
+    session_stats = report.get("session_stats")
+    if session_stats and session_stats.get("count"):
+        lines.append(
+            "- セッション長: 中央値 {median} / p90 {p90} / 最長 {longest}"
+            "（60分以上 {over60}件 / 120分以上 {over120}件）".format(
+                median=format_duration(session_stats.get("median_seconds")),
+                p90=format_duration(session_stats.get("p90_seconds")),
+                longest=format_duration(session_stats.get("max_seconds")),
+                over60=session_stats.get("over_60m", 0),
+                over120=session_stats.get("over_120m", 0),
+            )
+        )
     entry_counts = report.get("entry_counts", {})
     lines.append(
         f"- 読み込んだプランナー記録: {report['planner_entry_count']}"
@@ -1364,11 +1416,16 @@ def render_markdown(report: dict[str, Any]) -> str:
 
     lines.append("## アプリ別エンゲージ時間（アクティブ＋パッシブ）")
     lines.append("")
-    lines.append("| アプリ | 時間 |")
-    lines.append("|---|---:|")
+    lines.append("| アプリ | 時間 | タイトル欠損 |")
+    lines.append("|---|---:|---:|")
     for item in report["top_apps"]:
+        total_seconds = item.get("seconds", 0.0)
+        missing_seconds = item.get("missing_title_seconds", 0.0)
+        missing_percent = (
+            missing_seconds / total_seconds * 100 if total_seconds else 0.0
+        )
         lines.append(
-            f"| {_md_cell(item['app_name'])} | {format_duration(item['seconds'])} |"
+            f"| {_md_cell(item['app_name'])} | {format_duration(total_seconds)} | {missing_percent:.0f}% |"
         )
     lines.append("")
 

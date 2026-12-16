@@ -44,6 +44,9 @@ DEFAULT_OUTPUT_DIR = Path("logs") / "activity_pilot"
 DEFAULT_INTERVAL_SECONDS = 10.0
 DEFAULT_HEARTBEAT_SECONDS = 30.0
 DEFAULT_IDLE_TRANSITION_SECONDS = 60.0
+MIN_WINDOW_WIDTH = 80.0
+MIN_WINDOW_HEIGHT = 80.0
+MIN_WINDOW_AREA = 10_000.0
 
 LOCKED_SESSION_KEY = "CGSSessionScreenIsLocked"
 
@@ -103,40 +106,99 @@ def is_screen_locked() -> bool:
             return False
 
 
-def _frontmost_window_snapshot() -> dict[str, Any]:
-    """Read the frontmost application and its best matching on-screen window."""
-    app = NSWorkspace.sharedWorkspace().frontmostApplication()
-    app_name = app.localizedName() if app is not None else None
-    pid = app.processIdentifier() if app is not None else None
+def _window_dimensions(window: dict[str, Any]) -> tuple[float, float]:
+    bounds = window.get("bounds")
+    if not isinstance(bounds, dict):
+        return 0.0, 0.0
+    width = _safe_float(bounds.get("Width")) or 0.0
+    height = _safe_float(bounds.get("Height")) or 0.0
+    return max(0.0, width), max(0.0, height)
 
-    window: dict[str, Any] | None = None
-    if pid is not None:
-        try:
-            windows = accessibility.list_windows()
-        except Exception:
-            logger.warning("failed to list on-screen windows", exc_info=True)
-            windows = []
-        candidates = [
-            item
-            for item in windows
-            if item.get("owner_pid") == pid
-            and item.get("layer") == 0
-            and (item.get("alpha") or 0) > 0
-        ]
-        window = next(
-            (item for item in candidates if item.get("window_title")), None
+
+def is_significant_window(window: dict[str, Any]) -> bool:
+    if window.get("layer") != 0:
+        return False
+    if (_safe_float(window.get("alpha")) or 0.0) <= 0:
+        return False
+    width, height = _window_dimensions(window)
+    return (
+        width >= MIN_WINDOW_WIDTH
+        and height >= MIN_WINDOW_HEIGHT
+        and width * height >= MIN_WINDOW_AREA
+    )
+
+
+def select_frontmost_window(
+    windows: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Pick the topmost normal window; tiny helper windows are ignored.
+
+    CGWindowListCopyWindowInfo returns windows in z-order. Some apps keep tiny
+    helper windows at layer 0, so the first normal-sized layer-0 window is the
+    active application window. If that window has no title, prefer another
+    titled window belonging to the same process.
+    """
+    significant = [item for item in windows if is_significant_window(item)]
+    if not significant:
+        return None
+    top = significant[0]
+    if top.get("window_title"):
+        return top
+
+    owner_pid = top.get("owner_pid")
+    if owner_pid is not None:
+        titled = next(
+            (
+                item
+                for item in significant
+                if item.get("owner_pid") == owner_pid
+                and item.get("window_title")
+            ),
+            None,
         )
-        if window is None and candidates:
-            window = candidates[0]
+        if titled is not None:
+            return titled
+    return top
 
-    if app_name is None and window is not None:
-        app_name = window.get("owner_name")
+
+def _frontmost_window_snapshot() -> dict[str, Any]:
+    """Read the active app/window from the live window list.
+
+    A long-lived process can observe stale NSWorkspace frontmost application
+    objects (dead PIDs, or loginwindow after unlock). The window list is
+    queried fresh on every poll, so use the topmost normal window as the
+    primary source and fall back to NSWorkspace only when no window is visible.
+    """
+    windows: list[dict[str, Any]] = []
+    try:
+        windows = accessibility.list_windows()
+    except Exception:
+        logger.warning("failed to list on-screen windows", exc_info=True)
+
+    window = select_frontmost_window(windows)
+    app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    fallback_name = app.localizedName() if app is not None else None
+    fallback_pid = app.processIdentifier() if app is not None else None
+
+    if window is not None:
+        app_name = window.get("owner_name") or fallback_name
+        owner_pid = window.get("owner_pid")
+        pid = owner_pid if owner_pid is not None else fallback_pid
+        window_title = window.get("window_title")
+        window_id = window.get("window_id")
+        window_bounds = window.get("bounds")
+    else:
+        app_name = fallback_name
+        pid = fallback_pid
+        window_title = None
+        window_id = None
+        window_bounds = None
 
     return {
         "app_name": app_name,
-        "window_title": window.get("window_title") if window else None,
-        "window_id": window.get("window_id") if window else None,
-        "window_bounds": window.get("bounds") if window else None,
+        "window_title": window_title,
+        "window_id": window_id,
+        "window_bounds": window_bounds,
         "owner_pid": pid,
         "screen_count": _screen_count(),
     }

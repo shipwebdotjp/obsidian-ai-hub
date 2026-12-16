@@ -19,6 +19,8 @@ from obsidian_ai_hub.activity.pilot_analysis import (
     is_screen_inferable_entry,
     load_planner_entries,
     load_samples,
+    session_length_stats,
+    top_apps,
 )
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -86,6 +88,10 @@ def test_classify_state_uses_idle_and_passive_heuristics():
     )
     missing_idle = Sample(sampled_at=moment, app_name="Code", idle_seconds=None)
     assert classify_state(missing_idle) == "unknown"
+    missing_app = Sample(sampled_at=moment, app_name=None, idle_seconds=1)
+    assert classify_state(missing_app) == "unknown"
+    blank_app = Sample(sampled_at=moment, app_name="  ", idle_seconds=1)
+    assert classify_state(blank_app) == "unknown"
     assert (
         classify_state(_sample(moment, app_name="loginwindow", idle_seconds=1))
         == "away"
@@ -110,15 +116,15 @@ def test_build_intervals_caps_long_gaps():
 
 def test_build_sessions_merges_and_breaks_down_states():
     intervals = [
-        _interval(_at(10, 0), _at(10, 10), window_title="file1"),
-        _interval(_at(10, 12), _at(10, 20), window_title="file2"),
+        _interval(_at(10, 0), _at(10, 10), window_title="file"),
+        _interval(_at(10, 12), _at(10, 20), window_title="file"),
         _interval(
             _at(10, 20),
             _at(10, 25),
             state="idle_afk",
-            window_title="file2",
+            window_title="file",
         ),
-        _interval(_at(10, 26), _at(10, 30), window_title="file3"),
+        _interval(_at(10, 26), _at(10, 30), window_title="file"),
     ]
 
     sessions = build_sessions(intervals, gap_seconds=600, min_engaged_seconds=60)
@@ -131,8 +137,19 @@ def test_build_sessions_merges_and_breaks_down_states():
     assert session.idle_seconds == 5 * 60
     assert session.unknown_seconds == 3 * 60
     assert session.engaged_seconds == 22 * 60
-    assert session.window_title == "file1"
+    assert session.window_title == "file"
     assert session.sample_count == 3
+
+
+def test_build_sessions_splits_on_window_title_change():
+    intervals = [
+        _interval(_at(10, 0), _at(10, 10), window_title="file1"),
+        _interval(_at(10, 10), _at(10, 20), window_title="file2"),
+    ]
+
+    sessions = build_sessions(intervals, gap_seconds=300, min_engaged_seconds=60)
+
+    assert [session.window_title for session in sessions] == ["file1", "file2"]
 
 
 def test_build_sessions_counts_unknown_state_as_unknown():
@@ -651,6 +668,45 @@ def test_analyze_uses_category_activity_flags_as_source_of_truth(tmp_path):
     assert report["entry_counts"] == {"all": 3, "screen": 1, "life": 2}
     assert report["comparison"]["pilot"]["entry_count"] == 1
     assert report["comparison_life"]["pilot"]["entry_count"] == 2
+
+
+def test_top_apps_reports_missing_title_seconds():
+    intervals = [
+        _interval(
+            _at(10, 0), _at(10, 10), app_name="Safari", window_title=None
+        ),
+        _interval(
+            _at(10, 10), _at(10, 20), app_name="Safari", window_title="page"
+        ),
+        _interval(
+            _at(10, 20), _at(10, 30), app_name="Code", window_title="file.py"
+        ),
+    ]
+
+    apps = top_apps(intervals)
+
+    assert apps[0]["app_name"] == "Safari"
+    assert apps[0]["seconds"] == 20 * 60
+    assert apps[0]["missing_title_seconds"] == 10 * 60
+
+
+def test_session_length_stats():
+    sessions = [
+        Session(_at(0, 0), _at(0, 0) + timedelta(minutes=10), "Code", "a", active_seconds=10 * 60),
+        Session(_at(1, 0), _at(1, 0) + timedelta(minutes=90), "Code", "b", active_seconds=90 * 60),
+        Session(_at(2, 0), _at(2, 0) + timedelta(minutes=130), "Code", "c", active_seconds=130 * 60),
+        Session(_at(3, 0), _at(3, 0) + timedelta(minutes=250), "Code", "d", active_seconds=250 * 60),
+    ]
+
+    stats = session_length_stats(sessions)
+
+    assert stats["count"] == 4
+    assert stats["median_seconds"] == 110 * 60
+    assert stats["p90_seconds"] == 250 * 60
+    assert stats["max_seconds"] == 250 * 60
+    assert stats["over_60m"] == 3
+    assert stats["over_120m"] == 2
+    assert stats["over_240m"] == 1
 
 
 def test_format_helpers():
