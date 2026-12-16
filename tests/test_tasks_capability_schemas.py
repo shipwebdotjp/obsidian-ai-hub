@@ -147,8 +147,16 @@ def test_ui_input_schema_field_widget_hints():
 
     specialist = schemas.ui_target_schema("specialist_agent")
     assert specialist["properties"]["agent_id"]["x-ui"] == "agent"
+    assert (
+        schemas.ui_input_schema("specialist_agent")["properties"]["task"]["x-ui"]
+        == "textarea"
+    )
     coding = schemas.ui_target_schema("coding_cli")
     assert coding["properties"]["project_id"]["x-ui"] == "project"
+    assert (
+        schemas.ui_input_schema("coding_cli")["properties"]["task"]["x-ui"]
+        == "textarea"
+    )
 
 
 def test_capability_output_schema_declared_and_fallback():

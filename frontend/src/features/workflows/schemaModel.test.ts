@@ -73,6 +73,36 @@ describe("schemaModel", () => {
     expect(Object.keys(schema.properties ?? {})).toEqual(["toString"]);
   });
 
+  it("accepts x-ui textarea only on string fields", () => {
+    expect(
+      validateSchemaSubset({ type: "string", "x-ui": "textarea" }),
+    ).toEqual([]);
+    expect(
+      validateSchemaSubset({ type: "integer", "x-ui": "textarea" }).some(
+        (issue) => issue.path.endsWith(".x-ui"),
+      ),
+    ).toBe(true);
+    expect(
+      validateSchemaSubset({ type: "string", "x-ui": "bogus" }).some(
+        (issue) => issue.path.endsWith(".x-ui"),
+      ),
+    ).toBe(true);
+    expect(
+      validateSchemaSubset({
+        type: "string",
+        format: "date",
+        "x-ui": "textarea",
+      }).some((issue) => issue.path.endsWith(".x-ui")),
+    ).toBe(true);
+    expect(
+      validateSchemaSubset({
+        type: "string",
+        enum: ["a"],
+        "x-ui": "textarea",
+      }).some((issue) => issue.path.endsWith(".x-ui")),
+    ).toBe(true);
+  });
+
   it("accepts item count limits on arrays", () => {
     expect(
       validateSchemaSubset({

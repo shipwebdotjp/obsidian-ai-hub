@@ -40,6 +40,7 @@ const SUPPORTED_KEYS = new Set([
   "maxItems",
   "pattern",
   "format",
+  "x-ui",
 ]);
 
 const SUPPORTED_FORMATS = new Set(["date", "date-time"]);
@@ -109,6 +110,28 @@ export function validateSchemaSubset(
       issues.push({
         path: `${path}.format`,
         message: "'date' または 'date-time' が必要です",
+      });
+    }
+  }
+  const ui = node["x-ui"];
+  if (ui !== null && ui !== undefined) {
+    if (type !== "string") {
+      issues.push({
+        path: `${path}.x-ui`,
+        message: "string 型にのみ指定できます",
+      });
+    } else if (ui !== "textarea") {
+      issues.push({
+        path: `${path}.x-ui`,
+        message: "'textarea' が必要です",
+      });
+    } else if (
+      (node.format !== null && node.format !== undefined) ||
+      "enum" in node
+    ) {
+      issues.push({
+        path: `${path}.x-ui`,
+        message: "format / enum とは同時に指定できません",
       });
     }
   }

@@ -61,6 +61,32 @@ describe("SchemaAuthoringForm", () => {
     );
   });
 
+  it("toggles multiline input for string properties", async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <SchemaAuthoringForm
+        testIdPrefix="m"
+        schema={schema}
+        onChange={onChange}
+      />,
+    );
+    await userEvent.click(screen.getByTestId("m-topic-multiline"));
+    const withTextarea = onChange.mock.calls[0][0];
+    expect(withTextarea.properties.topic["x-ui"]).toBe("textarea");
+    expect(withTextarea.properties.topic.format).toBeUndefined();
+
+    onChange.mockClear();
+    rerender(
+      <SchemaAuthoringForm
+        testIdPrefix="m"
+        schema={withTextarea}
+        onChange={onChange}
+      />,
+    );
+    await userEvent.click(screen.getByTestId("m-topic-multiline"));
+    expect(onChange.mock.calls[0][0].properties.topic["x-ui"]).toBeUndefined();
+  });
+
   it("switches to raw JSON editing", async () => {
     render(
       <SchemaAuthoringForm

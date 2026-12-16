@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import StructuredValueEditor from "./StructuredValueEditor";
 
@@ -24,6 +24,22 @@ describe("StructuredValueEditor", () => {
     await userEvent.type(screen.getByTestId("sv-new-key"), "task");
     await userEvent.click(screen.getByTestId("sv-add-key"));
     expect(onChange).toHaveBeenCalledWith({ task: "" });
+  });
+
+  it("accepts multiline string values", async () => {
+    const onChange = vi.fn();
+    render(
+      <StructuredValueEditor
+        testIdPrefix="sv-multi"
+        value={{ task: "" }}
+        onChange={onChange}
+        referenceGroups={groups}
+      />,
+    );
+    const field = screen.getByTestId("sv-multi-task");
+    expect(field.tagName).toBe("TEXTAREA");
+    fireEvent.change(field, { target: { value: "line1\nline2" } });
+    expect(onChange).toHaveBeenLastCalledWith({ task: "line1\nline2" });
   });
 
   it("toggles a value to a typed reference", async () => {

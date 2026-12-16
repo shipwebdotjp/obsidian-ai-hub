@@ -59,6 +59,10 @@ function PropertyEditor({
   }, [field.type, field.enum]);
 
   const type = (field.type ?? "string") as SchemaFieldType;
+  const multiline = field["x-ui"] === "textarea";
+  const hasFormatOrEnum =
+    typeof field.format === "string" ||
+    (Array.isArray(field.enum) && field.enum.length > 0);
   const commitName = () => {
     const trimmed = nameDraft.trim();
     if (!trimmed || trimmed === name) {
@@ -76,8 +80,10 @@ function PropertyEditor({
   const commitEnum = () => {
     const values = parseEnumInput(enumDraft, field.type);
     const next = { ...field };
-    if (values.length > 0) next.enum = values;
-    else delete next.enum;
+    if (values.length > 0) {
+      next.enum = values;
+      delete next["x-ui"];
+    } else delete next.enum;
     onUpdate(next);
   };
 
@@ -159,7 +165,8 @@ function PropertyEditor({
       {SCALAR_ENUM_TYPES.has(type) && (
         <input
           data-testid={`${testIdPrefix}-enum`}
-          className="w-full rounded border border-slate-300 px-1 py-0.5 text-[11px]"
+          disabled={multiline}
+          className="w-full rounded border border-slate-300 px-1 py-0.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-50"
           placeholder="enum（カンマ区切り、省略可）"
           value={enumDraft}
           onChange={(event) => setEnumDraft(event.target.value)}
@@ -168,24 +175,56 @@ function PropertyEditor({
       )}
 
       {type === "string" && (
-        <div className="flex items-center gap-1">
-          <span className="text-[10px] text-slate-500">format</span>
-          <select
-            data-testid={`${testIdPrefix}-format`}
-            className="rounded border border-slate-300 px-1 py-0.5 text-[11px]"
-            value={typeof field.format === "string" ? field.format : "none"}
-            onChange={(event) => {
-              const next = { ...field };
-              if (event.target.value === "none") delete next.format;
-              else next.format = event.target.value;
-              onUpdate(next);
-            }}
-          >
-            <option value="none">(なし)</option>
-            <option value="date">date</option>
-            <option value="date-time">date-time</option>
-          </select>
-        </div>
+        <>
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] text-slate-500">format</span>
+            <select
+              data-testid={`${testIdPrefix}-format`}
+              disabled={multiline}
+              className="rounded border border-slate-300 px-1 py-0.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-50"
+              value={typeof field.format === "string" ? field.format : "none"}
+              onChange={(event) => {
+                const next = { ...field };
+                if (event.target.value === "none") {
+                  delete next.format;
+                } else {
+                  next.format = event.target.value;
+                  delete next["x-ui"];
+                }
+                onUpdate(next);
+              }}
+            >
+              <option value="none">(なし)</option>
+              <option value="date">date</option>
+              <option value="date-time">date-time</option>
+            </select>
+          </div>
+          <label className="flex cursor-pointer items-center gap-1 text-[10px] text-slate-500">
+            <input
+              type="checkbox"
+              data-testid={`${testIdPrefix}-multiline`}
+              disabled={!multiline && hasFormatOrEnum}
+              title={
+                !multiline && hasFormatOrEnum
+                  ? "format / enum を解除すると選択できます"
+                  : undefined
+              }
+              checked={multiline}
+              onChange={(event) => {
+                const next = { ...field };
+                if (event.target.checked) {
+                  delete next.format;
+                  delete next.enum;
+                  next["x-ui"] = "textarea";
+                } else {
+                  delete next["x-ui"];
+                }
+                onUpdate(next);
+              }}
+            />
+            複数行
+          </label>
+        </>
       )}
 
       {type === "array" && (

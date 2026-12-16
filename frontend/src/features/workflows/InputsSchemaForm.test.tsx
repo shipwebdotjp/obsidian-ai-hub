@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import InputsSchemaForm from "./InputsSchemaForm";
 
@@ -98,6 +98,26 @@ describe("InputsSchemaForm", () => {
       "type",
       "date",
     );
+  });
+
+  it("renders a textarea for x-ui textarea hints and keeps newlines", async () => {
+    const onChange = vi.fn();
+    render(
+      <InputsSchemaForm
+        schema={{
+          type: "object",
+          properties: {
+            task: { type: "string", "x-ui": "textarea" },
+          },
+        }}
+        values={{ task: "" }}
+        onChange={onChange}
+      />,
+    );
+    const field = screen.getByTestId("workflow-input-task");
+    expect(field.tagName).toBe("TEXTAREA");
+    fireEvent.change(field, { target: { value: "line1\nline2" } });
+    expect(onChange).toHaveBeenLastCalledWith({ task: "line1\nline2" });
   });
 
   it("offers the reference toggle for boolean fields too", async () => {

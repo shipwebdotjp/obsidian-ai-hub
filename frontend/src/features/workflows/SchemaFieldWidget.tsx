@@ -58,6 +58,16 @@ export function renderFieldWidget(
           testIdPrefix={testId}
         />
       );
+    case "textarea":
+      return (
+        <textarea
+          rows={3}
+          data-testid={testId}
+          className="w-full rounded border border-slate-300 px-2 py-1"
+          value={value === undefined || value === null ? "" : String(value)}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      );
     case "date":
       return (
         <input

@@ -47,8 +47,8 @@ title: 制約とトラブルシューティング
 
 許可: `object` / `properties` / `required`、primitive（string / integer / number / boolean）、`enum`、配列、
 および `additionalProperties` / `description` / `title` / `default` / `minimum` / `maximum` /
-`minLength` / `maxLength` / `minItems` / `maxItems` / `pattern` / `format`（`date` / `date-time`）
-など一部の制約。
+`minLength` / `maxLength` / `minItems` / `maxItems` / `pattern` / `format`（`date` / `date-time`）、
+UI ヒント `x-ui`（`string` 型の `"textarea"` のみ）など一部の制約。
 
 未対応: `$ref` / `oneOf` / `anyOf` / `allOf` / `not` / `const` / `if`-`then`-`else` / 再帰など。
 

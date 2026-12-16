@@ -48,6 +48,24 @@ def test_schema_subset_requires_items_for_array():
     assert validate_schema_subset({"type": "array"}) != []
 
 
+def test_schema_subset_accepts_textarea_ui_hint_for_strings():
+    assert validate_schema_subset({"type": "string", "x-ui": "textarea"}) == []
+    assert validate_schema_subset({"type": "integer", "x-ui": "textarea"}) != []
+    assert validate_schema_subset({"type": "string", "x-ui": "bogus"}) != []
+    assert validate_schema_subset(
+        {"type": "string", "format": "date", "x-ui": "textarea"}
+    ) != []
+    assert validate_schema_subset(
+        {"type": "string", "enum": ["a"], "x-ui": "textarea"}
+    ) != []
+    assert (
+        validate_value_against_schema(
+            "line1\nline2", {"type": "string", "x-ui": "textarea"}
+        )
+        == []
+    )
+
+
 def test_schema_subset_accepts_item_count_limits():
     schema = {
         "type": "array",

@@ -109,11 +109,12 @@ Node を選択すると、右パネルに対応する設定欄が表示されま
 - `capability` の `inputs` は選択した Capability の入力スキーマから生成されます。`enum` は選択肢、
   `boolean` はチェックボックス、`integer` / `number` は数値入力になります。既知の項目は専用ピッカーに
   なります（`relative_path` は Vault ファイルピッカー、`project_id` は Project 検索、`person_id` は
-  人物ピッカー、`agent_id` は Agent 選択、日付系は date / datetime 入力）。自由形式の項目は JSON 欄になります。
+  人物ピッカー、`agent_id` は Agent 選択、日付系は date / datetime 入力、`specialist_agent` /
+  `coding_cli` の `task` は複数行テキスト）。自由形式の項目は JSON 欄になります。
 - `specialist_agent` / `coding_cli` は **target** 欄が表示され、委譲先 Agent・対象 Project を選びます
   （target に型付き参照は使えません）。
-- `agent` の `inputs` はスキーマを持たない自由形式です。キーを追加し、各値はテキスト入力か
-  **参照**（型付き参照）を選べます。`task` / `context` は入力候補として表示されます。
+- `agent` の `inputs` はスキーマを持たない自由形式です。キーを追加し、各値は複数行対応の
+  テキスト入力か **参照**（型付き参照）を選べます。`task` / `context` は入力候補として表示されます。
 - `llm` の `inputs` も自由形式です。`reasoning_effort` は provider が `openai` / `ollama` /
   `opencode_go` のときだけ表示され、それ以外へ切り替えると消えます。`output_schema` は必須で、
   この schema が後続 Node の出力参照候補になります。
@@ -136,6 +137,8 @@ Node を選択すると、右パネルに対応する設定欄が表示されま
 - `object` 型は入れ子のプロパティ、`array` 型は `items` の型と（`object` のとき）そのプロパティを
   編集できます。`minItems` / `maxItems`（省略可）も編集でき、値は **実行入力** フォームの
   追加・削除の可否に反映されます。
+- `string` 型のプロパティは **複数行** にチェックすると、実行入力フォームで複数行の
+  テキスト欄（`textarea`）になります（schema 上は `"x-ui": "textarea"`）。
 - **未定義のプロパティを許可する** で `additionalProperties` を切り替えます。
 - 上級者向けに **JSONで編集** で生 JSON に切り替えられます。ルートは `type: "object"` が必要です。
 - 許可されるのはサブセットで、`object` / `properties` / `required`、primitive、`enum`、配列などです

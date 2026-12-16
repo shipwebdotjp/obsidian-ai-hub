@@ -580,8 +580,8 @@ Run 作成時、`inputs_schema` の object property に `default` があり入�
 ### 6.1 静的検証（保存 / 公開 / 検証 API）
 
 - `inputs_schema` / `output_schema` / `state_schema` が許可された JSON Schema サブセット内であること。
-  `format` は `date` / `date-time` のみ許可する。配列の `minItems` / `maxItems` は非負整数で、
-  `minItems <= maxItems` を満たすこと。
+  `format` は `date` / `date-time` のみ許可する。`x-ui` は `string` 型の `"textarea"` のみ許可する。
+  配列の `minItems` / `maxItems` は非負整数で、`minItems <= maxItems` を満たすこと。
 - 全 Node ID / Edge ID が UUID 形式で一意であること。
 - `capability_key` が `task_agent_capabilities` に存在し `enabled=1` であること。
 - target を持つ Capability は `config.target` が必須で、target schema に適合すること。

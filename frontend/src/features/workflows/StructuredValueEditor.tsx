@@ -116,8 +116,8 @@ function ValueEditor({
   }
 
   return (
-    <input
-      type="text"
+    <textarea
+      rows={2}
       data-testid={testId}
       className="w-full rounded border border-slate-300 px-1 py-0.5"
       value={value === null || value === undefined ? "" : String(value)}

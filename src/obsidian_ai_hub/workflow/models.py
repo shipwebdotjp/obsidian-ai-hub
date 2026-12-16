@@ -162,6 +162,7 @@ _SUPPORTED_SCHEMA_KEYS = {
     "maxItems",
     "pattern",
     "format",
+    "x-ui",
 }
 _UNSUPPORTED_SCHEMA_KEYS = {
     "$ref",
@@ -182,6 +183,7 @@ _UNSUPPORTED_SCHEMA_KEYS = {
 }
 _SUBSET_TYPES = {"object", "array", "string", "integer", "number", "boolean"}
 _SUPPORTED_FORMATS = ("date", "date-time")
+_SUPPORTED_UI_WIDGETS = ("textarea",)
 
 
 def validate_schema_subset(
@@ -215,6 +217,18 @@ def validate_schema_subset(
         elif fmt not in _SUPPORTED_FORMATS:
             errors.append(
                 f"{path}.format: {list(_SUPPORTED_FORMATS)} のいずれかが必要です"
+            )
+    ui = schema.get("x-ui")
+    if ui is not None:
+        if stype != "string":
+            errors.append(f"{path}.x-ui: string 型にのみ指定できます")
+        elif ui not in _SUPPORTED_UI_WIDGETS:
+            errors.append(
+                f"{path}.x-ui: {list(_SUPPORTED_UI_WIDGETS)} のいずれかが必要です"
+            )
+        elif fmt is not None or "enum" in schema:
+            errors.append(
+                f"{path}.x-ui: format / enum とは同時に指定できません"
             )
     if "enum" in schema:
         enum = schema["enum"]
