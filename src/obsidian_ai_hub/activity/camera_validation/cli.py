@@ -104,11 +104,13 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
+    skipped = summary.get("skipped") or {}
     print(
         "Captured "
         f"{summary['frames_total']} frames "
         f"(camera_ok={summary['camera_ok_count']}, failures={summary['failure_count']}, "
-        f"locked={summary['frames_locked']}, locked_camera_ok={summary['locked_capture']['camera_captured_frames']})"
+        f"skipped={skipped.get('count', 0)}, "
+        f"locked_skipped={skipped.get('locked_count', 0)})"
     )
     print(f"Summary: {run_dir / 'metadata' / 'capture_summary.json'}")
     try:

@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageFilter, ImageStat
 
 from obsidian_ai_hub.activity.clipboard import get_sanitized_clipboard_text
 from obsidian_ai_hub.activity.camera_validation.camera import (
@@ -35,6 +35,9 @@ DEFAULT_DURATION_SECONDS = 3600.0
 DEFAULT_CAMERA_QUERY = "iPhone SE"
 DIM_LUMINANCE_THRESHOLD = 25.0
 LOW_CONTRAST_THRESHOLD = 10.0
+LOW_SHARPNESS_THRESHOLD = 800.0
+SHARPNESS_MAX_WIDTH = 800
+_LAPLACIAN_KERNEL = (-1, -1, -1, -1, 8, -1, -1, -1, -1)
 PAIRING_SKEW_TARGET_SECONDS = 2.0
 
 try:
@@ -88,20 +91,45 @@ def normalize_ocr_results(ocr_results: list[list[Any]] | list[tuple[Any, Any]]) 
     return normalized
 
 
+def _sharpness_laplacian_variance(gray: Image.Image) -> float:
+    """Laplacian variance on an 800px grayscale image.
+
+    Pillow's 8-bit kernel clips convolution output to 0..255, so this is a
+    relative sharpness score rather than an exact signed Laplacian variance.
+    LOW_SHARPNESS_THRESHOLD is calibrated for this implementation.
+    """
+    width, height = gray.size
+    longest = max(width, height)
+    if longest > SHARPNESS_MAX_WIDTH:
+        scale = SHARPNESS_MAX_WIDTH / longest
+        gray = gray.resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+    kernel = ImageFilter.Kernel((3, 3), _LAPLACIAN_KERNEL, scale=1, offset=0)
+    filtered = gray.filter(kernel)
+    variance = ImageStat.Stat(filtered).var[0]
+    return round(float(variance), 3)
+
+
 def frame_quality_metrics(image_path: Path) -> dict[str, Any]:
-    """Return basic luminance/contrast/size metrics for a captured frame."""
+    """Return basic luminance/contrast/size/sharpness metrics for a frame."""
     with Image.open(image_path) as image:
         width, height = image.size
-        stat = ImageStat.Stat(image.convert("L"))
+        gray = image.convert("L")
+        stat = ImageStat.Stat(gray)
         mean = float(stat.mean[0])
         stddev = float(stat.stddev[0]) if stat.stddev else 0.0
+        sharpness = _sharpness_laplacian_variance(gray)
     return {
         "camera_width": int(width),
         "camera_height": int(height),
         "luminance_mean": round(mean, 3),
         "luminance_stddev": round(stddev, 3),
+        "sharpness": sharpness,
         "dim": mean < DIM_LUMINANCE_THRESHOLD,
         "low_contrast": stddev < LOW_CONTRAST_THRESHOLD,
+        "low_sharpness": sharpness < LOW_SHARPNESS_THRESHOLD,
     }
 
 
@@ -196,6 +224,23 @@ def capture_once(
     }
 
     try:
+        started_at = now_provider()
+        entry["captured_at"] = _safe_iso(started_at)
+        try:
+            locked = bool(lock_provider())
+        except Exception as exc:
+            logger.warning("Failed to read screen lock state: %s", exc)
+            entry["errors"].append(f"lock_state_failed: {exc}")
+            entry["skipped"] = True
+            entry["skip_reason"] = "lock_state_unknown"
+            return entry
+        if locked:
+            # Locked periods are skipped entirely; screen and camera are not read.
+            entry["screen_locked"] = True
+            entry["skipped"] = True
+            entry["skip_reason"] = "screen_locked"
+            return entry
+
         return _capture_once_inner(
             entry=entry,
             frame_id=frame_id,
@@ -203,7 +248,6 @@ def capture_once(
             device=device,
             warmup_frames=warmup_frames,
             now_provider=now_provider,
-            lock_provider=lock_provider,
             window_info_provider=window_info_provider,
             screen_count_provider=screen_count_provider,
             screen_capture_fn=screen_capture_fn,
@@ -223,7 +267,6 @@ def _capture_once_inner(
     device: CameraDevice,
     warmup_frames: int,
     now_provider: Callable[[], datetime],
-    lock_provider: Callable[[], bool],
     window_info_provider: Callable[[], dict[str, Any]],
     screen_count_provider: Callable[[], int],
     screen_capture_fn: Callable[[Path, int], None],
@@ -236,63 +279,48 @@ def _capture_once_inner(
     camera_path = frame_dir / f"{frame_id}.jpg"
     temp_screen_dir = run_dir / ".tmp" / "screens" / frame_id
 
-    started_at = now_provider()
-    entry["captured_at"] = _safe_iso(started_at)
-
-    try:
-        locked = bool(lock_provider())
-    except Exception as exc:
-        logger.warning("Failed to read screen lock state: %s", exc)
-        entry["errors"].append(f"lock_state_failed: {exc}")
-        locked = True
-    entry["screen_locked"] = locked
-
     screenshot_paths: list[Path] = []
     screen_completed_at: datetime | None = None
 
-    if locked:
-        # The lock screen is not useful screen context; capture camera only.
-        pass
-    else:
-        try:
-            window_info = window_info_provider() or {}
-            if isinstance(window_info, dict) and window_info.get("_error"):
-                entry["errors"].append(f"window_info_failed: {window_info['_error']}")
-            entry["app_name"] = window_info.get("app_name") or "Unknown"
-            entry["window_title"] = window_info.get("window_title") or "Unknown"
-        except Exception as exc:
-            entry["errors"].append(f"window_info_failed: {exc}")
-            entry["app_name"] = "Unknown"
-            entry["window_title"] = "Unknown"
+    try:
+        window_info = window_info_provider() or {}
+        if isinstance(window_info, dict) and window_info.get("_error"):
+            entry["errors"].append(f"window_info_failed: {window_info['_error']}")
+        entry["app_name"] = window_info.get("app_name") or "Unknown"
+        entry["window_title"] = window_info.get("window_title") or "Unknown"
+    except Exception as exc:
+        entry["errors"].append(f"window_info_failed: {exc}")
+        entry["app_name"] = "Unknown"
+        entry["window_title"] = "Unknown"
 
-        try:
-            display_count = int(screen_count_provider())
-        except Exception as exc:
-            display_count = 0
-            entry["errors"].append(f"screen_count_failed: {exc}")
-        if display_count <= 0:
-            entry["errors"].append("screen_capture_failed: no displays")
-        else:
-            temp_screen_dir.mkdir(parents=True, exist_ok=True)
-            for display_number in range(1, display_count + 1):
-                target = temp_screen_dir / f"{display_number}.png"
-                try:
-                    screen_capture_fn(target, display_number)
-                    if target.exists():
-                        screenshot_paths.append(target)
-                    else:
-                        entry["errors"].append(
-                            f"screen_capture_missing: display {display_number}"
-                        )
-                except Exception as exc:
+    try:
+        display_count = int(screen_count_provider())
+    except Exception as exc:
+        display_count = 0
+        entry["errors"].append(f"screen_count_failed: {exc}")
+    if display_count <= 0:
+        entry["errors"].append("screen_capture_failed: no displays")
+    else:
+        temp_screen_dir.mkdir(parents=True, exist_ok=True)
+        for display_number in range(1, display_count + 1):
+            target = temp_screen_dir / f"{display_number}.png"
+            try:
+                screen_capture_fn(target, display_number)
+                if target.exists():
+                    screenshot_paths.append(target)
+                else:
                     entry["errors"].append(
-                        f"screen_capture_failed(display {display_number}): {exc}"
+                        f"screen_capture_missing: display {display_number}"
                     )
-            screen_completed_at = now_provider()
-            entry["screen_captured_at"] = _safe_iso(screen_completed_at)
-            entry["screen_capture_ok"] = bool(screenshot_paths)
-            if not screenshot_paths:
-                entry["errors"].append("screen_capture_failed: no screenshot files")
+            except Exception as exc:
+                entry["errors"].append(
+                    f"screen_capture_failed(display {display_number}): {exc}"
+                )
+        screen_completed_at = now_provider()
+        entry["screen_captured_at"] = _safe_iso(screen_completed_at)
+        entry["screen_capture_ok"] = bool(screenshot_paths)
+        if not screenshot_paths:
+            entry["errors"].append("screen_capture_failed: no screenshot files")
 
     try:
         camera_capture_fn(
@@ -322,7 +350,7 @@ def _capture_once_inner(
             except OSError:
                 pass
 
-    if not locked and screenshot_paths:
+    if screenshot_paths:
         ocr_fragments: list[str] = []
         for path in screenshot_paths:
             try:
@@ -363,12 +391,12 @@ def summarize_capture(
     interval_seconds: float,
     duration_seconds: float,
     warmup_frames: int,
+    skipped_by_reason: dict[str, int] | None = None,
+    skipped_errors: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    unlocked = [entry for entry in entries if not entry.get("screen_locked")]
-    locked = [entry for entry in entries if entry.get("screen_locked")]
     skews = [
         float(entry["pairing_skew_seconds"])
-        for entry in unlocked
+        for entry in entries
         if entry.get("pairing_skew_seconds") is not None
     ]
     luminance = [
@@ -381,6 +409,16 @@ def summarize_capture(
         for entry in entries
         if entry.get("luminance_stddev") is not None
     ]
+    sharpness_values = [
+        float(entry["sharpness"])
+        for entry in entries
+        if entry.get("sharpness") is not None
+    ]
+    low_sharpness_frames = [
+        entry.get("frame_id")
+        for entry in entries
+        if entry.get("low_sharpness")
+    ]
     failures = [
         {
             "frame_id": entry.get("frame_id"),
@@ -389,11 +427,9 @@ def summarize_capture(
         for entry in entries
         if entry.get("errors")
         or not entry.get("camera_ok")
-        or (not entry.get("screen_locked") and not entry.get("screen_capture_ok"))
+        or not entry.get("screen_capture_ok")
     ]
-
-    locked_attempted = bool(locked)
-    locked_captured = any(entry.get("camera_ok") for entry in locked)
+    skipped = dict(sorted((skipped_by_reason or {}).items()))
 
     return {
         "run_label": run_label,
@@ -404,24 +440,18 @@ def summarize_capture(
         "duration_seconds": duration_seconds,
         "warmup_frames": warmup_frames,
         "frames_total": len(entries),
-        "frames_unlocked": len(unlocked),
-        "frames_locked": len(locked),
         "camera_ok_count": sum(1 for entry in entries if entry.get("camera_ok")),
         "screen_ok_count": sum(
-            1
-            for entry in entries
-            if entry.get("screen_locked") or entry.get("screen_capture_ok")
+            1 for entry in entries if entry.get("screen_capture_ok")
         ),
+        "skipped": {
+            "count": sum(skipped.values()),
+            "by_reason": skipped,
+            "locked_count": skipped.get("screen_locked", 0),
+            "errors": list(skipped_errors or []),
+        },
         "failure_count": len(failures),
         "failures": failures,
-        "locked_capture": {
-            "attempted": locked_attempted,
-            "cadence_frames": len(locked),
-            "camera_captured_frames": sum(
-                1 for entry in locked if entry.get("camera_ok")
-            ),
-            "verified": bool(locked_attempted and locked_captured),
-        },
         "pairing_skew_seconds": {
             **_numeric_stats(skews),
             "count": len(skews),
@@ -437,8 +467,12 @@ def summarize_capture(
             "low_contrast_count": sum(
                 1 for entry in entries if entry.get("low_contrast")
             ),
+            "sharpness": _numeric_stats(sharpness_values),
+            "low_sharpness_count": len(low_sharpness_frames),
+            "low_sharpness_frames": low_sharpness_frames,
             "dim_threshold": DIM_LUMINANCE_THRESHOLD,
             "low_contrast_threshold": LOW_CONTRAST_THRESHOLD,
+            "low_sharpness_threshold": LOW_SHARPNESS_THRESHOLD,
         },
     }
 
@@ -479,6 +513,8 @@ def run_capture_session(
     end_at = started_at + timedelta(seconds=duration_seconds)
     next_at = started_at
     entries: list[dict[str, Any]] = []
+    skipped_by_reason: dict[str, int] = {}
+    skipped_errors: list[dict[str, Any]] = []
     used_ids: set[str] = set()
 
     while next_at < end_at:
@@ -513,6 +549,21 @@ def run_capture_session(
                 "pairing_skew_seconds": None,
                 "errors": [f"capture_once_failed: {type(exc).__name__}: {exc}"],
             }
+        if entry.get("skipped"):
+            reason = str(entry.get("skip_reason") or "unknown")
+            skipped_by_reason[reason] = skipped_by_reason.get(reason, 0) + 1
+            entry_errors = [str(error) for error in (entry.get("errors") or [])]
+            if entry_errors:
+                skipped_errors.append(
+                    {
+                        "frame_id": frame_id,
+                        "reason": reason,
+                        "errors": entry_errors,
+                    }
+                )
+            logger.info("skipped frame %s reason=%s", frame_id, reason)
+            next_at = next_at + timedelta(seconds=interval_seconds)
+            continue
         entries.append(entry)
         with frames_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -534,6 +585,8 @@ def run_capture_session(
         interval_seconds=interval_seconds,
         duration_seconds=duration_seconds,
         warmup_frames=warmup_frames,
+        skipped_by_reason=skipped_by_reason,
+        skipped_errors=skipped_errors,
     )
     summary_path = metadata_dir / "capture_summary.json"
     summary_path.write_text(

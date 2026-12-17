@@ -17,8 +17,10 @@ from obsidian_ai_hub.activity.camera_validation.capture import (
 )
 from obsidian_ai_hub.activity.camera_validation.systemone import (
     build_image_asset,
+    call_ollama_systemone,
     call_systemone,
     elapsed_seconds,
+    encode_image_base64,
     prepare_image_for_systemone,
     validate_answers,
 )
@@ -26,10 +28,28 @@ from obsidian_ai_hub.planner.category_defaults import DEFAULT_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PHASE0_MODELS = ("jev-1.14", "gpt-6-luna-decision")
+DEFAULT_PHASE0_MODELS = (
+    "jev-1.14",
+    "gpt-6-luna-decision",
+    "ollama:d3:4b",
+)
 DEFAULT_MAX_FRAMES = 2
 DEFAULT_CONDITION = "both"
 SUPPORTED_CONDITIONS = ("screen_text_only", "camera_only", "both")
+OLLAMA_MODEL_PREFIX = "ollama:"
+
+
+def split_model_spec(model: str) -> tuple[str, str]:
+    """Split a validation model spec into (provider, provider_model_id)."""
+    cleaned = (model or "").strip()
+    if not cleaned:
+        raise ValueError("Model spec must not be empty")
+    if cleaned.lower().startswith(OLLAMA_MODEL_PREFIX):
+        model_id = cleaned[len(OLLAMA_MODEL_PREFIX):].strip()
+        if not model_id:
+            raise ValueError("Ollama model spec must include a model name")
+        return "ollama", model_id
+    return "opencode_go", cleaned
 
 
 def phase0_categories() -> list[dict[str, Any]]:
@@ -69,7 +89,7 @@ def build_activity_questions(
         "primary_category": {
             "type": "choice",
             "instructions": (
-                "画面の情報と state に含まれるデスク周りのカメラ画像から、"
+                "画面の情報と添付されたデスク周りのカメラ画像から、"
                 "ユーザーがその時点で主に行っている活動に最も近いカテゴリを1つ選んでください。"
                 "根拠が足りない場合や複数が考えられる場合は unknown を選んでください。"
             ),
@@ -77,31 +97,22 @@ def build_activity_questions(
         },
         "at_desk": {
             "type": "noul",
-            "instructions": "state に含まれるカメラ画像から、ユーザーがデスクの前にいる可能性が高いですか？",
+            "instructions": "添付されたカメラ画像から、ユーザーがデスクの前にいる可能性が高いですか？",
         },
     }
 
 
 CAMERA_NOTE = "この state の末尾にある要素は、デスク周りを写したカメラ画像です。"
+LOCAL_CAMERA_NOTE = "添付された画像は、デスク周りを写したカメラ画像です。"
 
 
-def build_state_and_assets(
+def _build_text_context(
     entry: dict[str, Any],
     *,
     condition: str,
-    prepared_image_path: Path | None = None,
-) -> tuple[Any, dict[str, dict[str, Any]]]:
-    """Build the System One state/assets for a frame and input condition.
-
-    When an image is included, the asset reference must be a whole item of the
-    top-level state list for both System One models (the OpenAI Decisions
-    compatibility layer rejects a nested reference). Text context therefore
-    goes in a preceding list item.
-    """
+) -> dict[str, Any]:
     if condition not in SUPPORTED_CONDITIONS:
         raise ValueError(f"Unsupported condition: {condition}")
-
-    assets: dict[str, dict[str, Any]] = {}
     text_context: dict[str, Any] = {
         "captured_at": entry.get("captured_at"),
     }
@@ -113,7 +124,24 @@ def build_state_and_assets(
             "ocr_text": entry.get("ocr_text") or "",
             "clipboard_text": entry.get("clipboard_text"),
         }
+    return text_context
 
+
+def build_state_and_assets(
+    entry: dict[str, Any],
+    *,
+    condition: str,
+    prepared_image_path: Path | None = None,
+) -> tuple[Any, dict[str, dict[str, Any]]]:
+    """Build the OpenCode Go System One state/assets for a frame/condition.
+
+    When an image is included, the asset reference must be a whole item of the
+    top-level state list for both System One models (the OpenAI Decisions
+    compatibility layer rejects a nested reference). Text context therefore
+    goes in a preceding list item.
+    """
+    text_context = _build_text_context(entry, condition=condition)
+    assets: dict[str, dict[str, Any]] = {}
     if condition == "screen_text_only":
         return text_context, assets
 
@@ -123,6 +151,23 @@ def build_state_and_assets(
     assets[reference] = asset
     text_context["camera_note"] = CAMERA_NOTE
     return [text_context, reference], assets
+
+
+def build_local_state_and_images(
+    entry: dict[str, Any],
+    *,
+    condition: str,
+    prepared_image_path: Path | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Build the local Ollama System One state and top-level images list."""
+    text_context = _build_text_context(entry, condition=condition)
+    if condition == "screen_text_only":
+        return text_context, []
+    if prepared_image_path is None:
+        raise ValueError("prepared_image_path is required for camera conditions")
+    local_state = dict(text_context)
+    local_state["camera_note"] = LOCAL_CAMERA_NOTE
+    return local_state, [encode_image_base64(prepared_image_path)]
 
 
 def _select_frames(
@@ -175,7 +220,8 @@ def run_model_check(
     max_frames: int = DEFAULT_MAX_FRAMES,
     condition: str = DEFAULT_CONDITION,
     categories: list[dict[str, Any]] | None = None,
-    caller: Callable[..., dict[str, Any]] = call_systemone,
+    opencode_caller: Callable[..., dict[str, Any]] = call_systemone,
+    ollama_caller: Callable[..., dict[str, Any]] = call_ollama_systemone,
     prepare_image_fn: Callable[[Path, Path], Path] = prepare_image_for_systemone,
     now_provider: Callable[[], datetime] = now_aware,
     timeout_seconds: float = 90.0,
@@ -186,6 +232,9 @@ def run_model_check(
     model_list = [str(model).strip() for model in models if str(model).strip()]
     if not model_list:
         raise ValueError("At least one model is required")
+    parsed_models = [
+        (model, *split_model_spec(model)) for model in model_list
+    ]
 
     run_dir = Path(run_dir)
     selected_frames = _select_frames(run_dir, frame_ids, max_frames)
@@ -196,12 +245,13 @@ def run_model_check(
     questions = build_activity_questions(category_catalog)
     results: list[dict[str, Any]] = []
 
-    for model in model_list:
+    for model, provider, model_id in parsed_models:
         for entry in selected_frames:
             frame_id = entry.get("frame_id")
             requested_at = now_provider()
             record: dict[str, Any] = {
                 "model": model,
+                "provider": provider,
                 "frame_id": frame_id,
                 "condition": condition,
                 "requested_at": requested_at.isoformat(timespec="seconds"),
@@ -233,21 +283,36 @@ def run_model_check(
                     prepared_path = Path(temp_dir_ctx.name) / "prepared.jpg"
                     prepare_image_fn(source_path, prepared_path)
 
-                state, assets = build_state_and_assets(
-                    entry,
-                    condition=condition,
-                    prepared_image_path=prepared_path,
-                )
-
-                started_monotonic = time.monotonic()
-                try:
-                    data = caller(
-                        model=model,
+                def call_provider() -> dict[str, Any]:
+                    if provider == "ollama":
+                        local_state, images = build_local_state_and_images(
+                            entry,
+                            condition=condition,
+                            prepared_image_path=prepared_path,
+                        )
+                        return ollama_caller(
+                            model=model_id,
+                            state=local_state,
+                            questions=questions,
+                            images=images or None,
+                            timeout_seconds=timeout_seconds,
+                        )
+                    state, assets = build_state_and_assets(
+                        entry,
+                        condition=condition,
+                        prepared_image_path=prepared_path,
+                    )
+                    return opencode_caller(
+                        model=model_id,
                         state=state,
                         questions=questions,
                         assets=assets or None,
                         timeout_seconds=timeout_seconds,
                     )
+
+                started_monotonic = time.monotonic()
+                try:
+                    data = call_provider()
                     latency = elapsed_seconds(started_monotonic)
                     record["latency_seconds"] = latency
                     record["completed_at"] = now_provider().isoformat(
@@ -433,20 +498,52 @@ def render_gate0_report(run_dir: Path, *, output_path: Path | None = None) -> Pa
         device = capture.get("device") or {}
         skew = capture.get("pairing_skew_seconds") or {}
         quality = capture.get("camera_quality") or {}
-        locked = capture.get("locked_capture") or {}
-        lines.extend(
-            [
-                f"- カメラ: [{device.get('index')}] {device.get('name')}",
-                f"- 取得開始: {capture.get('started_at')} / 終了: {capture.get('ended_at')}",
-                f"- 間隔: {capture.get('interval_seconds')} 秒 / 予定時間: {capture.get('duration_seconds')} 秒 / warmup: {capture.get('warmup_frames')}",
-                f"- フレーム数: 合計 {capture.get('frames_total')}（解除中 {capture.get('frames_unlocked')} / ロック中 {capture.get('frames_locked')}）",
-                f"- カメラ取得成功: {capture.get('camera_ok_count')} / 画面取得成功（ロック含む）: {capture.get('screen_ok_count')} / 失敗フレーム: {capture.get('failure_count')}",
-                f"- 画面とカメラの取得時刻差（秒）: median={skew.get('median')} max={skew.get('max')} count={skew.get('count')} 目標超過={skew.get('over_target_count')}（目標 {skew.get('target_seconds')} 秒以内）",
-                f"- 画質: 平均輝度 median={((quality.get('luminance') or {}).get('median'))} / 暗いフレーム={quality.get('dim_count')} / 低コントラスト={quality.get('low_contrast_count')}",
-                f"- ロック中撮影: 試行={locked.get('attempted')} / カメラ取得={locked.get('camera_captured_frames')} / 確認済み={locked.get('verified')}",
-                "",
-            ]
-        )
+        sharpness = quality.get("sharpness")
+        low_sharpness_frames = quality.get("low_sharpness_frames") or []
+        sharpness_line: str | None = None
+        if isinstance(sharpness, dict) and sharpness.get("median") is not None:
+            sharpness_line = (
+                f"- ピント（シャープネス）: median={sharpness.get('median')} / "
+                f"低シャープネス={quality.get('low_sharpness_count', 0)}"
+            )
+            if low_sharpness_frames:
+                sharpness_line += (
+                    "（フレーム: "
+                    + ", ".join(str(item) for item in low_sharpness_frames)
+                    + "）"
+                )
+        capture_lines = [
+            f"- カメラ: [{device.get('index')}] {device.get('name')}",
+            f"- 取得開始: {capture.get('started_at')} / 終了: {capture.get('ended_at')}",
+            f"- 間隔: {capture.get('interval_seconds')} 秒 / 予定時間: {capture.get('duration_seconds')} 秒 / warmup: {capture.get('warmup_frames')}",
+        ]
+        if "skipped" in capture:
+            skipped = capture.get("skipped") or {}
+            capture_lines.extend(
+                [
+                    f"- フレーム数: 合計 {capture.get('frames_total')}（取得済み）",
+                    f"- スキップ: {skipped.get('count')}（内訳: {skipped.get('by_reason')}）",
+                    f"- カメラ取得成功: {capture.get('camera_ok_count')} / 画面取得成功: {capture.get('screen_ok_count')} / 失敗フレーム: {capture.get('failure_count')}",
+                ]
+            )
+        else:
+            locked = capture.get("locked_capture") or {}
+            capture_lines.extend(
+                [
+                    f"- フレーム数: 合計 {capture.get('frames_total')}（解除中 {capture.get('frames_unlocked')} / ロック中 {capture.get('frames_locked')}）",
+                    f"- カメラ取得成功: {capture.get('camera_ok_count')} / 画面取得成功（ロック含む）: {capture.get('screen_ok_count')} / 失敗フレーム: {capture.get('failure_count')}",
+                    f"- ロック中撮影: 試行={locked.get('attempted')} / カメラ取得={locked.get('camera_captured_frames')} / 確認済み={locked.get('verified')}",
+                ]
+            )
+        capture_lines_tail = [
+            f"- 画面とカメラの取得時刻差（秒）: median={skew.get('median')} max={skew.get('max')} count={skew.get('count')} 目標超過={skew.get('over_target_count')}（目標 {skew.get('target_seconds')} 秒以内）",
+            f"- 画質: 平均輝度 median={((quality.get('luminance') or {}).get('median'))} / 暗いフレーム={quality.get('dim_count')} / 低コントラスト={quality.get('low_contrast_count')}",
+        ]
+        if sharpness_line is not None:
+            capture_lines_tail.append(sharpness_line)
+        capture_lines_tail.append("")
+        capture_lines.extend(capture_lines_tail)
+        lines.extend(capture_lines)
         failures = capture.get("failures") or []
         if failures:
             lines.append("### 失敗・警告のあるフレーム")
@@ -454,6 +551,16 @@ def render_gate0_report(run_dir: Path, *, output_path: Path | None = None) -> Pa
             for failure in failures:
                 lines.append(
                     f"- `{failure.get('frame_id')}`: {' / '.join(failure.get('errors') or [])}"
+                )
+            lines.append("")
+        skipped_errors = (capture.get("skipped") or {}).get("errors") or []
+        if skipped_errors:
+            lines.append("### スキップ時のエラー")
+            lines.append("")
+            for skipped_error in skipped_errors:
+                lines.append(
+                    f"- `{skipped_error.get('frame_id')}` ({skipped_error.get('reason')}): "
+                    f"{' / '.join(skipped_error.get('errors') or [])}"
                 )
             lines.append("")
     else:
@@ -499,8 +606,8 @@ def render_gate0_report(run_dir: Path, *, output_path: Path | None = None) -> Pa
             "- [ ] カメラ画像の画角に机の表面と手元（スマホ・タブレット・食事）が入っている",
             "- [ ] カメラ画像の向き・ピント・明るさが実用上問題ない",
             "- [ ] 取得時刻差が目標（2秒以内）に収まっている、または許容できる理由を記録した",
-            "- [ ] ロック中のカメラ取得可否を確認した（取得できない場合は今回の検証をロック解除中のみに限定する）",
-            "- [ ] 候補モデルが画像入力と System One の型付き回答を返せることを確認した",
+            "- [ ] ロック中の撮影扱い（現行: スキップ）を確認した",
+            "- [ ] 候補モデル（リモート・ローカル）が画像入力と System One の型付き回答を返せることを確認した",
             "- [ ] 費用・応答時間を確認し、続行するモデルを決めた",
             "",
             "判断メモ:",

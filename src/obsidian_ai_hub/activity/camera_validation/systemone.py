@@ -12,16 +12,20 @@ per side, converted to JPEG, and stripped of metadata.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import math
+import os
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import httpx
 from PIL import Image, ImageOps
 
 SYSTEMONE_URL = "https://opencode.ai/inference/go/systemone/v1/systemone"
+OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 USER_AGENT = "obsidian-ai-hub/1.0"
 IMAGE_HEADER = "TypeSafe-Danger-Zone-Images"
 MAX_SIDE = 1568
@@ -77,13 +81,18 @@ def prepare_image_for_systemone(source_path: Path, output_path: Path) -> Path:
     return output_path
 
 
-def build_image_asset(image_path: Path) -> tuple[str, dict[str, Any]]:
-    """Return a unique reference and an asset entry for a prepared image."""
+def encode_image_base64(image_path: Path) -> str:
     image_path = Path(image_path)
     if not image_path.exists():
         raise FileNotFoundError(f"Image not found: {image_path}")
+    return base64.b64encode(image_path.read_bytes()).decode("ascii")
+
+
+def build_image_asset(image_path: Path) -> tuple[str, dict[str, Any]]:
+    """Return a unique reference and an asset entry for a prepared image."""
+    image_path = Path(image_path)
     fmt = _image_format_for_path(image_path)
-    encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    encoded = encode_image_base64(image_path)
     reference = uuid.uuid4().hex
     return reference, {
         "type": "image",
@@ -171,6 +180,120 @@ def call_systemone(
         raise SystemOneError("System One response was not a JSON object")
     if not isinstance(body.get("answers"), dict):
         raise SystemOneError("System One response is missing answers")
+    return body
+
+
+def _is_loopback_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def ollama_systemone_url(base_url: str | None = None) -> str:
+    base = (
+        base_url
+        or os.environ.get("OLLAMA_BASE_URL")
+        or OLLAMA_DEFAULT_BASE_URL
+    ).strip().rstrip("/")
+    if not base:
+        raise SystemOneError("Ollama base URL is empty")
+    if base.endswith("/v1/systemone"):
+        url = base
+    elif base.endswith("/v1"):
+        url = f"{base}/systemone"
+    else:
+        url = f"{base}/v1/systemone"
+
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not _is_loopback_host(
+        parsed.hostname
+    ):
+        raise SystemOneError(
+            "Ollama base URL must be a loopback address for local processing"
+        )
+    return url
+
+
+def call_ollama_systemone(
+    *,
+    model: str,
+    state: Any,
+    questions: dict[str, Any],
+    images: list[str] | None = None,
+    base_url: str | None = None,
+    timeout_seconds: float = 180.0,
+    http_post: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """POST a local Ollama System One decision request and return JSON body.
+
+    Images are sent as raw base64 strings in the top-level ``images`` field.
+    This function only targets the configured local Ollama endpoint.
+    """
+    if not model or not isinstance(model, str):
+        raise ValueError("model is required")
+    if not isinstance(questions, dict) or not questions:
+        raise ValueError("questions must be a non-empty mapping")
+
+    url = ollama_systemone_url(base_url)
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+    payload: dict[str, Any] = {
+        "model": model,
+        "state": state,
+        "questions": questions,
+    }
+    if images:
+        payload["images"] = images
+
+    if http_post is None:
+
+        def post(*args: Any, **kwargs: Any) -> Any:
+            # Local-only: do not route camera images through environment proxies.
+            return httpx.post(*args, trust_env=False, **kwargs)
+
+    else:
+        post = http_post
+    try:
+        response = post(
+            url,
+            headers=headers,
+            json=payload,
+            timeout=timeout_seconds,
+        )
+    except httpx.HTTPError as exc:
+        raise SystemOneError(f"Ollama System One request failed: {exc}") from exc
+
+    status_code = int(getattr(response, "status_code", 0))
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+
+    if status_code >= 400:
+        detail = ""
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict):
+                detail = str(error.get("message") or error.get("type") or "")
+            elif error:
+                detail = str(error)
+        if not detail:
+            detail = (getattr(response, "text", "") or "")[:500]
+        raise SystemOneError(
+            f"Ollama System One request failed with HTTP {status_code}: {detail}"
+        )
+
+    if not isinstance(body, dict):
+        raise SystemOneError("Ollama System One response was not a JSON object")
+    if not isinstance(body.get("answers"), dict):
+        raise SystemOneError("Ollama System One response is missing answers")
     return body
 
 

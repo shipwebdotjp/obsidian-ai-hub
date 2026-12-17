@@ -19,19 +19,24 @@ from obsidian_ai_hub.activity.camera_validation.camera import (
 )
 from obsidian_ai_hub.activity.camera_validation.capture import (
     capture_once,
+    frame_quality_metrics,
     read_frames,
     run_capture_session,
 )
 from obsidian_ai_hub.activity.camera_validation.cli import resolve_run_dir
 from obsidian_ai_hub.activity.camera_validation.phase0 import (
+    build_local_state_and_images,
     build_state_and_assets,
     render_gate0_report,
     run_model_check,
+    split_model_spec,
 )
 from obsidian_ai_hub.activity.camera_validation.systemone import (
     SystemOneError,
     build_image_asset,
+    call_ollama_systemone,
     call_systemone,
+    ollama_systemone_url,
     prepare_image_for_systemone,
     validate_answers,
 )
@@ -151,11 +156,11 @@ def test_capture_once_pairs_screen_and_camera_and_cleans_temp_screens(tmp_path):
     assert not list((run_dir / ".tmp").rglob("*.png"))
 
 
-def test_capture_once_locked_skips_screen_evidence_but_keeps_camera(tmp_path):
+def test_capture_once_skips_entirely_while_locked(tmp_path):
     clock = FakeClock(datetime(2026, 12, 17, 10, 5, tzinfo=JST))
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("screen/clipboard should not be read while locked")
+        raise AssertionError("screen/camera/clipboard must not be read while locked")
 
     entry = capture_once(
         frame_id="2026-12-17T10:05",
@@ -167,27 +172,26 @@ def test_capture_once_locked_skips_screen_evidence_but_keeps_camera(tmp_path):
         screen_count_provider=forbidden,
         screen_capture_fn=forbidden,
         ocr_fn=forbidden,
-        camera_capture_fn=lambda index, path, **kw: write_jpeg(path),
+        camera_capture_fn=forbidden,
         clipboard_provider=forbidden,
     )
 
+    assert entry["skipped"] is True
+    assert entry["skip_reason"] == "screen_locked"
     assert entry["screen_locked"] is True
-    assert entry["camera_ok"] is True
-    assert entry["screen_capture_ok"] is False
-    assert entry["pairing_skew_seconds"] is None
-    assert entry["app_name"] is None
-    assert entry["ocr_text"] == ""
-    assert entry["clipboard_text"] is None
+    assert entry["camera_ok"] is False
+    assert entry["camera_image"] is None
+    assert not (tmp_path / "run").exists()
 
 
-def test_capture_once_fails_closed_when_lock_state_is_unknown(tmp_path):
+def test_capture_once_skips_when_lock_state_is_unknown(tmp_path):
     clock = FakeClock(datetime(2026, 12, 17, 10, 6, tzinfo=JST))
 
     def lock_provider():
         raise RuntimeError("session unavailable")
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("screen/clipboard should not be read when lock is unknown")
+        raise AssertionError("screen/camera/clipboard must not be read when lock is unknown")
 
     entry = capture_once(
         frame_id="2026-12-17T10:06",
@@ -199,12 +203,12 @@ def test_capture_once_fails_closed_when_lock_state_is_unknown(tmp_path):
         screen_count_provider=forbidden,
         screen_capture_fn=forbidden,
         ocr_fn=forbidden,
-        camera_capture_fn=lambda index, path, **kw: write_jpeg(path),
+        camera_capture_fn=forbidden,
         clipboard_provider=forbidden,
     )
-    assert entry["screen_locked"] is True
-    assert entry["camera_ok"] is True
-    assert entry["screen_capture_ok"] is False
+    assert entry["skipped"] is True
+    assert entry["skip_reason"] == "lock_state_unknown"
+    assert entry["camera_ok"] is False
     assert any("lock_state_failed" in error for error in entry["errors"])
 
 
@@ -221,7 +225,9 @@ def test_capture_once_marks_corrupt_camera_frame_as_failed_without_metadata_path
         run_dir=tmp_path / "run",
         device=CameraDevice(3, "iPhone SE"),
         now_provider=clock.now,
-        lock_provider=lambda: True,
+        lock_provider=lambda: False,
+        window_info_provider=lambda: {"app_name": "Code", "window_title": "x"},
+        screen_count_provider=lambda: 0,
         camera_capture_fn=corrupt_camera_capture,
     )
     assert entry["camera_ok"] is False
@@ -298,7 +304,15 @@ def test_run_capture_session_writes_frames_and_summary(tmp_path):
     def fake_capture_once(**kwargs):
         frame_id = kwargs["frame_id"]
         captured_ids.append(frame_id)
-        locked = frame_id.endswith("09:10")
+        if frame_id.endswith("09:10"):
+            return {
+                "frame_id": frame_id,
+                "captured_at": clock.now().isoformat(timespec="seconds"),
+                "skipped": True,
+                "skip_reason": "screen_locked",
+                "screen_locked": True,
+                "errors": [],
+            }
         frame = write_jpeg(
             run_dir / "frames" / frame_id.split("T")[0] / f"{frame_id}.jpg"
         )
@@ -308,13 +322,15 @@ def test_run_capture_session_writes_frames_and_summary(tmp_path):
             or clock.now().isoformat(timespec="seconds"),
             "camera_ok": True,
             "camera_image": frame.relative_to(run_dir).as_posix(),
-            "screen_locked": locked,
-            "screen_capture_ok": not locked,
-            "pairing_skew_seconds": None if locked else 0.5,
+            "screen_locked": False,
+            "screen_capture_ok": True,
+            "pairing_skew_seconds": 0.5,
             "luminance_mean": 120.0,
             "luminance_stddev": 40.0,
+            "sharpness": 1500.0,
             "dim": False,
             "low_contrast": False,
+            "low_sharpness": False,
             "errors": [],
             "device_name": "iPhone SE",
             "device_index": 3,
@@ -336,13 +352,15 @@ def test_run_capture_session_writes_frames_and_summary(tmp_path):
         "2026-12-17T09:05",
         "2026-12-17T09:10",
     ]
-    assert len(read_frames(run_dir)) == 3
-    assert summary["frames_total"] == 3
-    assert summary["frames_locked"] == 1
-    assert summary["locked_capture"]["verified"] is True
+    assert len(read_frames(run_dir)) == 2
+    assert summary["frames_total"] == 2
+    assert summary["skipped"]["count"] == 1
+    assert summary["skipped"]["locked_count"] == 1
+    assert summary["skipped"]["by_reason"] == {"screen_locked": 1}
     assert summary["pairing_skew_seconds"]["median"] == 0.5
     saved = json.loads((run_dir / "metadata" / "capture_summary.json").read_text())
-    assert saved["frames_total"] == 3
+    assert saved["frames_total"] == 2
+    assert saved["skipped"]["locked_count"] == 1
 
     with pytest.raises(FileExistsError):
         run_capture_session(
@@ -388,6 +406,54 @@ def test_run_capture_session_records_unexpected_frame_error_and_continues(tmp_pa
     assert summary["frames_total"] == 2
     assert summary["failure_count"] == 1
     assert summary["camera_ok_count"] == 1
+
+
+def test_frame_quality_metrics_flags_low_sharpness(tmp_path):
+    uniform = tmp_path / "uniform.jpg"
+    Image.new("RGB", (320, 240), (120, 120, 120)).save(uniform, "JPEG")
+    checker = tmp_path / "checker.png"
+    image = Image.new("L", (320, 240))
+    pixels = [
+        255 if ((x // 4) + (y // 4)) % 2 == 0 else 0
+        for y in range(240)
+        for x in range(320)
+    ]
+    image.putdata(pixels)
+    image.save(checker, "PNG")
+
+    uniform_metrics = frame_quality_metrics(uniform)
+    checker_metrics = frame_quality_metrics(checker)
+    assert checker_metrics["sharpness"] > uniform_metrics["sharpness"]
+    assert uniform_metrics["low_sharpness"] is True
+    assert checker_metrics["low_sharpness"] is False
+
+
+def test_capture_session_preserves_skip_errors_for_unknown_lock_state(tmp_path):
+    clock = FakeClock(datetime(2026, 12, 17, 11, 15, tzinfo=JST))
+
+    def skipped_capture_once(**kwargs):
+        return {
+            "frame_id": kwargs["frame_id"],
+            "captured_at": clock.now().isoformat(timespec="seconds"),
+            "skipped": True,
+            "skip_reason": "lock_state_unknown",
+            "errors": ["lock_state_failed: session unavailable"],
+        }
+
+    summary = run_capture_session(
+        run_dir=tmp_path / "run",
+        device=CameraDevice(3, "iPhone SE"),
+        run_label="locked-error",
+        interval_seconds=300,
+        duration_seconds=300,
+        now_provider=clock.now,
+        sleep_fn=clock.advance,
+        capture_once_fn=skipped_capture_once,
+    )
+    assert summary["frames_total"] == 0
+    assert summary["skipped"]["by_reason"] == {"lock_state_unknown": 1}
+    assert summary["skipped"]["errors"][0]["reason"] == "lock_state_unknown"
+    assert "lock_state_failed" in summary["skipped"]["errors"][0]["errors"][0]
 
 
 def test_capture_summary_counts_nonfatal_frame_warnings(tmp_path):
@@ -507,6 +573,105 @@ def test_call_systemone_text_only_has_no_image_header_or_assets():
     headers, payload = calls[0]
     assert "TypeSafe-Danger-Zone-Images" not in headers
     assert "assets" not in payload
+
+
+def test_call_ollama_systemone_sends_images_to_local_endpoint():
+    calls = []
+
+    def fake_post(url, headers, json, timeout):
+        calls.append((url, headers, json))
+        return FakeResponse(
+            200,
+            {
+                "model": "d3:4b",
+                "answers": {"ok": {"type": "noul", "noul": 0.8}},
+                "usage": {"input_tokens": 20, "output_tokens": 0},
+            },
+        )
+
+    assert (
+        ollama_systemone_url("http://localhost:11434/")
+        == "http://localhost:11434/v1/systemone"
+    )
+    assert (
+        ollama_systemone_url("http://localhost:11434/v1")
+        == "http://localhost:11434/v1/systemone"
+    )
+    with pytest.raises(SystemOneError):
+        ollama_systemone_url("   ")
+    with pytest.raises(SystemOneError):
+        ollama_systemone_url("http://example.com:11434")
+
+    body = call_ollama_systemone(
+        model="d3:4b",
+        state={"screen": {}},
+        questions={"ok": {"type": "noul", "instructions": "?"}},
+        images=["base64-jpeg"],
+        base_url="http://localhost:11434",
+        http_post=fake_post,
+    )
+    assert body["answers"]["ok"]["noul"] == 0.8
+    url, headers, payload = calls[0]
+    assert url == "http://localhost:11434/v1/systemone"
+    assert "Authorization" not in headers
+    assert headers["User-Agent"] == "obsidian-ai-hub/1.0"
+    assert payload["images"] == ["base64-jpeg"]
+    assert payload["model"] == "d3:4b"
+
+
+def test_call_ollama_systemone_reports_http_error():
+    def fake_post(url, headers, json, timeout):
+        return FakeResponse(404, {"error": "model 'missing' not found"})
+
+    with pytest.raises(SystemOneError) as excinfo:
+        call_ollama_systemone(
+            model="missing",
+            state="x",
+            questions={"ok": {"type": "noul", "instructions": "?"}},
+            http_post=fake_post,
+        )
+    assert "HTTP 404" in str(excinfo.value)
+
+
+def test_call_ollama_systemone_disables_env_proxies_for_default_transport(monkeypatch):
+    calls = []
+
+    def fake_httpx_post(url, headers, json, timeout, trust_env):
+        calls.append(trust_env)
+        return FakeResponse(
+            200,
+            {
+                "model": "d3:4b",
+                "answers": {"ok": {"type": "noul", "noul": 0.5}},
+                "usage": {"input_tokens": 1, "output_tokens": 0},
+            },
+        )
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.activity.camera_validation.systemone.httpx.post",
+        fake_httpx_post,
+    )
+    call_ollama_systemone(
+        model="d3:4b",
+        state="x",
+        questions={"ok": {"type": "noul", "instructions": "?"}},
+        base_url="http://127.0.0.1:11434",
+    )
+    assert calls == [False]
+
+
+def test_call_ollama_systemone_rejects_non_loopback_before_posting():
+    def forbidden_post(*args, **kwargs):
+        raise AssertionError("must not POST to non-loopback host")
+
+    with pytest.raises(SystemOneError):
+        call_ollama_systemone(
+            model="d3:4b",
+            state="x",
+            questions={"ok": {"type": "noul", "instructions": "?"}},
+            base_url="http://192.168.1.10:11434",
+            http_post=forbidden_post,
+        )
 
 
 def test_call_systemone_reports_http_error_without_credentials():
@@ -662,6 +827,43 @@ def test_build_state_and_assets_separates_screen_and_camera_inputs(tmp_path):
         build_state_and_assets(entry, condition="unknown", prepared_image_path=prepared)
 
 
+def test_build_local_state_and_images_uses_top_level_images(tmp_path):
+    entry = {
+        "captured_at": "2026-12-17T10:00:00+09:00",
+        "screen_locked": False,
+        "app_name": "Code",
+        "window_title": "main.py",
+        "ocr_text": "print(1)",
+        "clipboard_text": "clip",
+    }
+    prepared = write_jpeg(tmp_path / "prepared.jpg")
+    state, images = build_local_state_and_images(
+        entry, condition="screen_text_only", prepared_image_path=prepared
+    )
+    assert "screen" in state and images == []
+
+    state, images = build_local_state_and_images(
+        entry, condition="both", prepared_image_path=prepared
+    )
+    assert isinstance(state, dict)
+    assert "screen" in state and "camera_note" in state
+    assert len(images) == 1
+    assert base64.b64decode(images[0]) == prepared.read_bytes()
+
+    with pytest.raises(ValueError):
+        build_local_state_and_images(
+            entry, condition="camera_only", prepared_image_path=None
+        )
+
+
+def test_split_model_spec_distinguishes_local_ollama_models():
+    assert split_model_spec("ollama:d3:4b") == ("ollama", "d3:4b")
+    assert split_model_spec("OLLAMA:d3:4b") == ("ollama", "d3:4b")
+    assert split_model_spec("jev-1.14") == ("opencode_go", "jev-1.14")
+    with pytest.raises(ValueError):
+        split_model_spec("ollama:")
+
+
 def test_run_model_check_persists_results_and_continues_after_model_error(tmp_path):
     run_dir = tmp_path / "run"
     frames_dir = run_dir / "frames" / "2026-12-17"
@@ -733,7 +935,7 @@ def test_run_model_check_persists_results_and_continues_after_model_error(tmp_pa
         models=("good-model", "bad-model"),
         max_frames=1,
         categories=CATEGORIES,
-        caller=fake_caller,
+        opencode_caller=fake_caller,
         now_provider=clock.now,
     )
 
@@ -794,13 +996,70 @@ def test_run_model_check_screen_only_condition_sends_no_image(tmp_path):
         max_frames=1,
         condition="screen_text_only",
         categories=CATEGORIES,
-        caller=fake_caller,
+        opencode_caller=fake_caller,
     )
     assert results[0]["valid"] is True
+    assert results[0]["provider"] == "opencode_go"
     assert calls[0]["assets"] is None
     assert isinstance(calls[0]["state"], dict)
     assert "screen" in calls[0]["state"]
     assert "camera_note" not in calls[0]["state"]
+
+
+def test_run_model_check_dispatches_local_ollama_without_remote_call(tmp_path):
+    run_dir = tmp_path / "run"
+    write_jpeg(run_dir / "frames" / "2026-12-17" / "2026-12-17T10:00.jpg")
+    metadata_dir = run_dir / "metadata"
+    metadata_dir.mkdir(parents=True)
+    frame = {
+        "frame_id": "2026-12-17T10:00",
+        "captured_at": "2026-12-17T10:00:00+09:00",
+        "camera_ok": True,
+        "camera_image": "frames/2026-12-17/2026-12-17T10:00.jpg",
+        "screen_locked": False,
+        "app_name": "Code",
+        "window_title": "main.py",
+        "ocr_text": "",
+        "clipboard_text": "",
+    }
+    (metadata_dir / "frames.jsonl").write_text(json.dumps(frame) + "\n")
+    local_calls = []
+
+    def forbidden_remote(**kwargs):
+        raise AssertionError("remote caller must not be used for ollama model")
+
+    def fake_local(**kwargs):
+        local_calls.append(kwargs)
+        return {
+            "model": "d3:4b",
+            "answers": {
+                "primary_category": {
+                    "type": "choice",
+                    "choice": "c01",
+                    "confidence": 0.7,
+                    "probabilities": {"c01": 0.7, "c02": 0.0, "unknown": 0.3},
+                },
+                "at_desk": {"type": "noul", "noul": 0.9},
+            },
+            "usage": {"input_tokens": 800, "output_tokens": 0},
+        }
+
+    results = run_model_check(
+        run_dir,
+        models=("ollama:d3:4b",),
+        max_frames=1,
+        categories=CATEGORIES,
+        opencode_caller=forbidden_remote,
+        ollama_caller=fake_local,
+    )
+    assert results[0]["ok"] is True and results[0]["valid"] is True
+    assert results[0]["provider"] == "ollama"
+    assert results[0]["model"] == "ollama:d3:4b"
+    assert results[0]["list_cost_usd"] is None
+    assert local_calls[0]["model"] == "d3:4b"
+    assert isinstance(local_calls[0]["state"], dict)
+    assert len(local_calls[0]["images"]) == 1
+    assert base64.b64decode(local_calls[0]["images"][0]).startswith(b"\xff\xd8")
 
 
 def test_render_gate0_report_writes_report_from_run_artifacts(tmp_path):
@@ -885,6 +1144,40 @@ def test_render_gate0_report_writes_report_from_run_artifacts(tmp_path):
     assert "iPhone SE" in content
     assert "good-model" in content
     assert "2026-12-17T10:00" in content
+
+
+def test_cli_capture_consumes_current_summary_shape(monkeypatch, tmp_path):
+    import obsidian_ai_hub.activity.camera_validation.cli as cli
+    from obsidian_ai_hub.activity.camera_validation.capture import summarize_capture
+
+    clock = FakeClock(datetime(2026, 12, 17, 12, 0, tzinfo=JST))
+    summary = summarize_capture(
+        [],
+        run_label="r",
+        started_at=clock.now(),
+        ended_at=clock.now(),
+        device=CameraDevice(3, "iPhone SE"),
+        interval_seconds=300,
+        duration_seconds=300,
+        warmup_frames=0,
+    )
+    monkeypatch.setattr(cli, "list_cameras", lambda: [CameraDevice(3, "iPhone SE")])
+    monkeypatch.setattr(cli, "run_capture_session", lambda **kwargs: summary)
+    monkeypatch.setattr(
+        cli, "render_gate0_report", lambda run_dir: run_dir / "gate0.md"
+    )
+    rc = cli.main(
+        [
+            "capture",
+            "--output-root",
+            str(tmp_path),
+            "--run-label",
+            "r",
+            "--duration-seconds",
+            "60",
+        ]
+    )
+    assert rc == 0
 
 
 def test_resolve_run_dir_rejects_path_traversal(tmp_path):
