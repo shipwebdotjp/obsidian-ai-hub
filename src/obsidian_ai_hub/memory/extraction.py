@@ -54,6 +54,7 @@ def _week_bounds(
 MEMORY_SOURCE_HEADERS = (
     "## 💡 今日の気づき・振り返り",
     "## 📝メモ",
+    "## 🗣️ 日次インタビュー",
 )
 
 

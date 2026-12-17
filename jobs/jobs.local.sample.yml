@@ -72,6 +72,16 @@
     minute: 30
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub summary review-draft'
 
+# Daily 21:00 daily interview. Questions are optional; nothing is created
+# when there are no useful questions.
+- id: daily_interview
+  enabled: false
+  schedule:
+    type: daily
+    hour: 21
+    minute: 0
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub daily interview'
+
 # Enable to create long-term-memory candidates from the most recently completed week.
 - id: memory_extract_monday_early
   enabled: false

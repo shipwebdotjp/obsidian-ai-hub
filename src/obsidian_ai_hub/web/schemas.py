@@ -1534,6 +1534,7 @@ class HitlRun(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     display_type: Optional[str] = None
+    completion_mode: str = "required"
     display_title: Optional[str] = None
 
 
@@ -1549,6 +1550,31 @@ class HitlRunListResponse(BaseModel):
 class SubmitAnswerRequest(BaseModel):
     answer: Any
     comment: Optional[str] = None
+
+
+class HitlBatchAnswer(BaseModel):
+    question_key: str
+    answer: Any
+    comment: Optional[str] = None
+
+
+class HitlBatchAnswersRequest(BaseModel):
+    answers: list[HitlBatchAnswer] = Field(default_factory=list)
+
+
+class HitlCompleteAnswer(BaseModel):
+    question_key: str
+    answer: Optional[str] = Field(default=None, max_length=300)
+    comment: Optional[str] = Field(default=None, max_length=300)
+
+
+class HitlCompleteRunRequest(BaseModel):
+    answers: list[HitlCompleteAnswer] = Field(default_factory=list)
+
+
+class HitlCompleteRunResponse(BaseModel):
+    success: bool
+    status: str
 
 
 class PlannerCategory(BaseModel):

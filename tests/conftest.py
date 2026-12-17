@@ -158,6 +158,7 @@ def _patch_register_run_and_questions(monkeypatch):
         title=None,
         description=None,
         display_type=None,
+        completion_mode=None,
     ):
         import sqlite3
         import logging
@@ -183,6 +184,7 @@ def _patch_register_run_and_questions(monkeypatch):
             title=title,
             description=description,
             display_type=display_type,
+            completion_mode=completion_mode,
         )
 
     monkeypatch.setattr(hitl_service, "register_run_and_questions", wrapped_register)

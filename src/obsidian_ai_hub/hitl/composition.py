@@ -39,6 +39,10 @@ HANDLER_TARGETS: Dict[str, Tuple[str, str]] = {
         "obsidian_ai_hub.coach.weekly_checkin",
         "apply_weekly_checkin",
     ),
+    "daily_interview.apply_answers": (
+        "obsidian_ai_hub.daily_interview.handler",
+        "apply_answers",
+    ),
     "calendar.add_approved_event": (
         "obsidian_ai_hub.calendar.hitl",
         "add_approved_calendar_event",

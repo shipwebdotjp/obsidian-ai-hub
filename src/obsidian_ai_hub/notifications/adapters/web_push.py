@@ -51,7 +51,7 @@ def send_web_push_result(
         {
             "title": event.title,
             "body": event.body,
-            "relative_link": event.relative_link,
+            "relative_link": event.click_relative_link(),
             "event_type": event.event_type,
             "category": event.category,
         },

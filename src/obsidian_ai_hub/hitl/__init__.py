@@ -7,8 +7,11 @@ from obsidian_ai_hub.hitl.store import (
     get_all_questions_for_run,
 )
 from obsidian_ai_hub.hitl.service import (
+    HitlRunConflict,
     register_run_and_questions,
     submit_answer,
+    submit_answers,
+    complete_run,
     cancel_run,
     claim_run,
     update_checkpoint,
@@ -27,8 +30,11 @@ __all__ = [
     "get_question",
     "get_questions_by_set",
     "get_all_questions_for_run",
+    "HitlRunConflict",
     "register_run_and_questions",
     "submit_answer",
+    "submit_answers",
+    "complete_run",
     "cancel_run",
     "claim_run",
     "update_checkpoint",

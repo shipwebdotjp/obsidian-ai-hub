@@ -34,6 +34,7 @@ const PAGE_TITLE_ENTRIES: PageTitleEntry[] = [
   { pattern: ROUTES.AGENTS, title: "AIエージェント" },
   { pattern: ROUTES.CODING, title: "コーディング" },
   { pattern: ROUTES.HITL, title: "確認待ち" },
+  { pattern: ROUTES.DAILY_INTERVIEW, title: "振り返り" },
   { pattern: ROUTES.VAULT_SEARCH, title: "Vault 検索" },
   { pattern: ROUTES.SUMMARY_DASHBOARD, title: "サマリダッシュボード" },
   { pattern: ROUTES.HEALTHCARE, title: "ヘルスケア" },

@@ -5,9 +5,15 @@ import {
   listHitlRuns,
   getHitlRun,
   submitHitlAnswer,
+  submitHitlAnswers,
   cancelHitlRun,
 } from "../../api/client";
-import type { HitlRun, HitlRunDetail, HitlQuestion } from "../../api/types";
+import type {
+  HitlBatchAnswer,
+  HitlRun,
+  HitlRunDetail,
+  HitlQuestion,
+} from "../../api/types";
 import { WaitingRunQuestionCard, toQuestionItems } from "../../components/InConversationQuestionCard";
 import WeeklyCheckinCard from "./WeeklyCheckinCard";
 import PaginationBar from "../../components/PaginationBar";
@@ -15,6 +21,7 @@ import SplitHandle from "../../components/SplitHandle";
 import { usePagination } from "../../hooks/usePagination";
 import { usePaneResize } from "../../hooks/usePaneResize";
 import { formatDateTime, formatYmdWithDow } from "../../utils/date";
+import { HITL_DISPLAY_TYPE_DAILY_INTERVIEW } from "../../constants/routes";
 
 interface MaintEvidence {
   path: string;
@@ -189,6 +196,7 @@ export default function HitlPage() {
   const [error, setError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<string | null>(null); // question_id or runId if cancelling
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, any>>({});
   const [comments, setComments] = useState<Record<string, string>>({});
@@ -210,6 +218,7 @@ export default function HitlPage() {
         status: statusFilter === "all" ? undefined : statusFilter,
         limit,
         offset,
+        exclude_display_type: HITL_DISPLAY_TYPE_DAILY_INTERVIEW,
       });
       if (controller.signal.aborted) return;
       setRuns(res.items);
@@ -326,21 +335,39 @@ export default function HitlPage() {
     setStatusFilter(value);
   };
 
+  const isAnswerEmpty = (value: unknown): boolean => {
+    if (value === undefined || value === null) return true;
+    if (typeof value === "string") return value.trim() === "";
+    return false;
+  };
+
+  const validateQuestionAnswer = (
+    q: HitlQuestion,
+    ansValue: unknown,
+    commentVal: string | null,
+  ): string | null => {
+    if (q.is_required && isAnswerEmpty(ansValue)) {
+      return `${q.display_text} の回答は必須です。`;
+    }
+    const maintCtx = asMemoryMaintenanceContext(q.context);
+    if (
+      maintCtx &&
+      ansValue === "feedback" &&
+      (!commentVal || !commentVal.trim())
+    ) {
+      return "フィードバックして再提案を選択した場合は、コメントを入力してください。";
+    }
+    return null;
+  };
+
   const handleSubmitAnswer = async (q: HitlQuestion) => {
-    if (!selectedRun) return;
+    if (!selectedRun || submitting || batchSubmitting) return;
     const ansValue = answers[q.question_key];
     const commentVal = comments[q.question_key] || null;
 
-    // Simple validation
-    if (q.is_required && (ansValue === undefined || ansValue === "")) {
-      setDetailError(`${q.display_text} の回答は必須です。`);
-      return;
-    }
-
-    // Custom validation for memory maintenance feedback
-    const maintCtx = asMemoryMaintenanceContext(q.context);
-    if (maintCtx && ansValue === "feedback" && (!commentVal || !commentVal.trim())) {
-      setDetailError("フィードバックして再提案を選択した場合は、コメントを入力してください。");
+    const validationError = validateQuestionAnswer(q, ansValue, commentVal);
+    if (validationError) {
+      setDetailError(validationError);
       return;
     }
 
@@ -361,8 +388,54 @@ export default function HitlPage() {
     }
   };
 
+  const handleSubmitAllAnswers = async () => {
+    if (!selectedRun || submitting || batchSubmitting) return;
+    const pendingQuestions = selectedRun.questions.filter(
+      (q) => q.status === "pending",
+    );
+    const payload: HitlBatchAnswer[] = [];
+
+    for (const q of pendingQuestions) {
+      const ansValue = answers[q.question_key];
+      const commentVal = comments[q.question_key] || null;
+      const validationError = validateQuestionAnswer(q, ansValue, commentVal);
+      if (validationError) {
+        setDetailError(validationError);
+        setSuccessMessage(null);
+        return;
+      }
+      if (!q.is_required && isAnswerEmpty(ansValue)) {
+        continue;
+      }
+      payload.push({
+        question_key: q.question_key,
+        answer: ansValue,
+        comment: commentVal,
+      });
+    }
+
+    if (payload.length === 0) {
+      setDetailError("送信する回答がありません。");
+      return;
+    }
+
+    setBatchSubmitting(true);
+    setDetailError(null);
+    setSuccessMessage(null);
+    try {
+      await submitHitlAnswers(selectedRun.run_id, payload);
+      setSuccessMessage("回答を正常に送信しました。");
+      await loadDetail(selectedRun.run_id, true);
+      await reloadRuns();
+    } catch (e) {
+      setDetailError(getApiErrorMessage(e, "回答の送信に失敗しました"));
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
   const handleCancelRun = async () => {
-    if (!selectedRun) return;
+    if (!selectedRun || submitting || batchSubmitting) return;
     if (!window.confirm("この確認タスクの実行全体をキャンセルしますか？")) return;
 
     setSubmitting(selectedRun.run_id);
@@ -567,7 +640,11 @@ export default function HitlPage() {
         )}
 
         {detailError && (
-          <div className="mb-4 rounded border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+          <div
+            role="alert"
+            data-testid="hitl-detail-error"
+            className="mb-4 rounded border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700"
+          >
             {detailError}
           </div>
         )}
@@ -627,7 +704,7 @@ export default function HitlPage() {
                 <button
                   type="button"
                   onClick={handleCancelRun}
-                  disabled={!!submitting}
+                  disabled={!!submitting || batchSubmitting}
                   className="rounded bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {submitting === selectedRun.run_id ? "キャンセル中…" : "実行全体をキャンセル"}
@@ -1211,7 +1288,7 @@ export default function HitlPage() {
                               <button
                                 type="button"
                                 onClick={() => handleSubmitAnswer(q)}
-                                disabled={submitting === q.question_id}
+                                disabled={!!submitting || batchSubmitting}
                                 className="rounded bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                               >
                                 {submitting === q.question_id ? "送信中…" : "回答を送信"}
@@ -1249,6 +1326,19 @@ export default function HitlPage() {
                   );
                 })}
               </div>
+              {selectedRun.questions.filter((q) => q.status === "pending").length > 1 && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="hitl-submit-all-answers"
+                    onClick={() => void handleSubmitAllAnswers()}
+                    disabled={!!submitting || batchSubmitting}
+                    className="rounded bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                  >
+                    {batchSubmitting ? "一括送信中…" : "回答を一括送信"}
+                  </button>
+                </div>
+              )}
             </div>
             )}
 

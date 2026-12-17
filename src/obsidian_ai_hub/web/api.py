@@ -4,6 +4,7 @@ from obsidian_ai_hub.web.routes import (
     agents,
     coach,
     coding,
+    daily_interviews,
     dashboard,
     execution_logs,
     healthcare,
@@ -57,6 +58,7 @@ router.include_router(scheduler_jobs.router)
 router.include_router(execution_logs.router)
 router.include_router(task_agent.router)
 router.include_router(hitl.router)
+router.include_router(daily_interviews.router)
 router.include_router(planner.router)
 router.include_router(todo.router)
 router.include_router(healthcare.router)

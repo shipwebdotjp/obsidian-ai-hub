@@ -5,8 +5,10 @@ import {
   buildQuery,
   cancelHitlRun,
   clearToken,
+  completeHitlRun,
   deleteMemory,
   getMemory,
+  getTodayDailyInterview,
   getToken,
   health,
   listMemories,
@@ -15,6 +17,7 @@ import {
   setToken,
   startAgentRun,
   submitHitlAnswer,
+  submitHitlAnswers,
   updateSummary,
   generateSummary,
   withQuery,
@@ -203,6 +206,21 @@ describe("api/client", () => {
       });
     });
 
+    it("submitHitlAnswers POSTs answers to the batch path", async () => {
+      fetchMock.mockResolvedValue(
+        makeResponse({ body: { success: true } }),
+      );
+      const answers = [
+        { question_key: "q1", answer: true, comment: null },
+        { question_key: "q2", answer: "b", comment: "memo" },
+      ];
+      await submitHitlAnswers("run-1", answers);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe("/api/v1/hitl/runs/run-1/answers/batch");
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(init.body as string)).toEqual({ answers });
+    });
+
     it("cancelHitlRun POSTs without a body and does not set Content-Type", async () => {
       fetchMock.mockResolvedValue(
         makeResponse({ body: { success: true } }),
@@ -212,6 +230,29 @@ describe("api/client", () => {
       expect(url).toBe("/api/v1/hitl/runs/run-1/cancel");
       expect(init.method).toBe("POST");
       expect(new Headers(init.headers).get("Content-Type")).toBeNull();
+    });
+
+    it("completeHitlRun POSTs answers to the complete path", async () => {
+      fetchMock.mockResolvedValue(
+        makeResponse({ body: { success: true, status: "ready_to_resume" } }),
+      );
+      const answers = [
+        { question_key: "q1", answer: "c1", comment: "memo" },
+        { question_key: "q2", answer: "free text" },
+      ];
+      await completeHitlRun("run-1", answers);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe("/api/v1/hitl/runs/run-1/complete");
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(init.body as string)).toEqual({ answers });
+    });
+
+    it("getTodayDailyInterview GETs the today path", async () => {
+      fetchMock.mockResolvedValue(makeResponse({ body: { run: null } }));
+      await getTodayDailyInterview();
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe("/api/v1/daily-interviews/today");
+      expect(init.method ?? "GET").toBe("GET");
     });
 
     it("deleteMemory uses DELETE on /api/v1/memories/:id", async () => {

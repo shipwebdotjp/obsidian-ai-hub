@@ -27,7 +27,7 @@ def _click_url(event: NotificationEvent) -> Optional[str]:
     base_url = config.OBSIDIAN_AI_HUB_WEB_URL.rstrip("/")
     if not base_url:
         return None
-    relative_link = event.relative_link
+    relative_link = event.click_relative_link()
     if relative_link.startswith("/"):
         return f"{base_url}{relative_link}"
     return f"{base_url}/{relative_link}"

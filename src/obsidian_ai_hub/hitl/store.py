@@ -27,6 +27,7 @@ RUN_COLUMNS = [
     "title",
     "description",
     "display_type",
+    "completion_mode",
 ]
 
 QUESTION_COLUMNS = [
@@ -119,6 +120,9 @@ def upsert_run(run: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -
 
     now = get_current_iso()
     run_record = dict(run)
+    if not run_record.get("completion_mode"):
+        existing_mode = existing.get("completion_mode") if existing is not None else None
+        run_record["completion_mode"] = existing_mode or "required"
     run_record["updated_at"] = now
 
     if existing is None:
@@ -146,18 +150,27 @@ def list_runs(
     limit: int = 50,
     offset: int = 0,
     conn: Optional[sqlite3.Connection] = None,
+    display_type: Optional[str] = None,
+    exclude_display_type: Optional[str] = None,
 ) -> tuple[List[Dict[str, Any]], int]:
     """Fetch a paginated list of HITL runs and the total count."""
-    sql = "SELECT * FROM hitl_runs"
-    count_sql = "SELECT COUNT(*) FROM hitl_runs"
-    params = []
+    conditions: List[str] = []
+    params: List[Any] = []
 
     if status:
-        sql += " WHERE status = ?"
-        count_sql += " WHERE status = ?"
+        conditions.append("status = ?")
         params.append(status)
+    if display_type:
+        conditions.append("display_type = ?")
+        params.append(display_type)
+    if exclude_display_type:
+        conditions.append("(display_type IS NULL OR display_type != ?)")
+        params.append(exclude_display_type)
 
-    sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    where_sql = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    sql = f"SELECT * FROM hitl_runs{where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    count_sql = f"SELECT COUNT(*) FROM hitl_runs{where_sql}"
+
     query_params = list(params) + [limit, offset]
 
     with auto_connection(conn) as (active_conn, _):

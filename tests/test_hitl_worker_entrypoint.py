@@ -18,6 +18,7 @@ EXPECTED_HANDLERS = {
     "memory.apply_maintenance_proposals",
     "memory.apply_interview_answers",
     "coach.apply_weekly_checkin",
+    "daily_interview.apply_answers",
     "calendar.add_approved_event",
     "reminders.add_approved_reminder",
     "todo.apply_approved_change",

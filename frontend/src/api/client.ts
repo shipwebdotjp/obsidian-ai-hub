@@ -709,20 +709,28 @@ export function apiPut<T>(path: string, body: any): Promise<T> {
 // --- HITL client functions ---
 
 import type {
+  HitlBatchAnswer,
+  HitlCompleteAnswer,
+  HitlCompleteRunResponse,
   HitlRunDetail,
   HitlRunListResponse,
+  TodayDailyInterviewResponse,
 } from "./types";
+
+export const NOTIFICATION_ID_PATTERN = /^ntf_[A-Za-z0-9_-]+$/;
 
 export function listHitlRuns(params: {
   status?: string;
   limit?: number;
   offset?: number;
+  exclude_display_type?: string;
 }): Promise<HitlRunListResponse> {
   return request<HitlRunListResponse>(
     withQuery("/api/v1/hitl/runs", {
       status: params.status,
       limit: params.limit,
       offset: params.offset,
+      exclude_display_type: params.exclude_display_type,
     }),
   );
 }
@@ -746,10 +754,42 @@ export function submitHitlAnswer(
   );
 }
 
+export function submitHitlAnswers(
+  runId: string,
+  answers: HitlBatchAnswer[],
+): Promise<{ success: boolean }> {
+  return request<{ success: boolean }>(
+    `/api/v1/hitl/runs/${encodeURIComponent(runId)}/answers/batch`,
+    {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    },
+  );
+}
+
 export function cancelHitlRun(runId: string): Promise<{ success: boolean }> {
   return request<{ success: boolean }>(
     `/api/v1/hitl/runs/${encodeURIComponent(runId)}/cancel`,
     { method: "POST" },
+  );
+}
+
+export function completeHitlRun(
+  runId: string,
+  answers: HitlCompleteAnswer[],
+): Promise<HitlCompleteRunResponse> {
+  return request<HitlCompleteRunResponse>(
+    `/api/v1/hitl/runs/${encodeURIComponent(runId)}/complete`,
+    {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    },
+  );
+}
+
+export function getTodayDailyInterview(): Promise<TodayDailyInterviewResponse> {
+  return request<TodayDailyInterviewResponse>(
+    "/api/v1/daily-interviews/today",
   );
 }
 

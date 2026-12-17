@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelLeftOpen } from "lucide-react";
 import { getApiErrorMessage } from "./utils/error";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./components/Sidebar";
 import TokenPrompt from "./components/TokenPrompt";
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
@@ -14,6 +14,7 @@ import AgentHandoffPage from "./features/agents/AgentHandoffPage";
 import NewAgentChatPage from "./features/agents/NewAgentChatPage";
 import CodingPage from "./features/coding/CodingPage";
 import HitlPage from "./features/hitl/HitlPage";
+import DailyInterviewPage from "./features/daily-interview/DailyInterviewPage";
 import TaskAgentPage from "./features/task-agent/TaskAgentPage";
 import WorkflowsPage from "./features/workflows/WorkflowsPage";
 import WorkflowDetailPage from "./features/workflows/WorkflowDetailPage";
@@ -45,6 +46,8 @@ import {
   getToken,
   getUnreadNotificationCount,
   listMemories,
+  markNotificationAsRead,
+  NOTIFICATION_ID_PATTERN,
 } from "./api/client";
 import { ROUTES } from "./constants/routes";
 
@@ -66,6 +69,7 @@ export default function App() {
   const [desktopNavOpen, setDesktopNavOpen] = useState(readDesktopNavOpen);
   const [unreadCount, setUnreadCount] = useState<number | null>(null);
   const location = useLocation();
+  const navigate = useNavigate();
   const reopenNavRef = useRef<HTMLButtonElement>(null);
   const desktopCloseRef = useRef<HTMLButtonElement>(null);
   const focusReopenRef = useRef(false);
@@ -112,6 +116,40 @@ export default function App() {
       // Keep the current badge value; auth gating happens above.
     }
   }, []);
+
+  useEffect(() => {
+    if (!authed) return;
+    const searchParams = new URLSearchParams(location.search);
+    if (!searchParams.has("notification_id")) return;
+
+    const notificationId = searchParams.get("notification_id");
+    searchParams.delete("notification_id");
+    const remainingQuery = searchParams.toString();
+    navigate(
+      {
+        pathname: location.pathname,
+        search: remainingQuery ? `?${remainingQuery}` : "",
+        hash: location.hash,
+      },
+      { replace: true },
+    );
+
+    if (!notificationId || !NOTIFICATION_ID_PATTERN.test(notificationId)) {
+      return;
+    }
+    void markNotificationAsRead(notificationId)
+      .then(() => refreshUnreadCount())
+      .catch(() => {
+        // Opening the target screen must not fail if marking read fails.
+      });
+  }, [
+    authed,
+    location.pathname,
+    location.search,
+    location.hash,
+    navigate,
+    refreshUnreadCount,
+  ]);
 
   useEffect(() => {
     if (!authed) return;
@@ -288,6 +326,7 @@ export default function App() {
           <Route path={ROUTES.AGENT_NEW} element={<NewAgentChatPage />} />
           <Route path={ROUTES.CODING} element={<CodingPage />} />
           <Route path={ROUTES.HITL} element={<HitlPage />} />
+          <Route path={ROUTES.DAILY_INTERVIEW} element={<DailyInterviewPage />} />
           <Route path={ROUTES.TASK_AGENT} element={<TaskAgentPage />} />
           <Route path={ROUTES.WORKFLOWS} element={<WorkflowsPage />} />
           <Route path={ROUTES.MEDIA} element={<MediaGalleryPage />} />

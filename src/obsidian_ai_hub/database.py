@@ -868,6 +868,9 @@ def get_db_connection() -> sqlite3.Connection:
 
         notebook_migrations.run_migration_v100(conn)
 
+    if current_version <= 100:
+        run_migration_v101(conn)
+
     return conn
 
 
@@ -4612,3 +4615,30 @@ def run_migration_v97(conn: sqlite3.Connection) -> None:
         raise
     finally:
         conn.execute("PRAGMA foreign_keys = ON;")
+
+
+def run_migration_v101(conn: sqlite3.Connection) -> None:
+    """Add ``hitl_runs.completion_mode`` (v101).
+
+    Existing rows default to ``required`` so all existing HITL flows keep the
+    automatic-resume behavior. ``explicit`` runs stay ``pending_user`` until
+    they are explicitly completed, cancelled, or expired.
+    """
+    columns = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(hitl_runs);").fetchall()
+    }
+    # Minimal test fixtures can start at a pre-notebook version without the
+    # HITL tables; there is nothing to alter in that case.
+    if columns and "completion_mode" not in columns:
+        try:
+            conn.execute(
+                "ALTER TABLE hitl_runs ADD COLUMN completion_mode TEXT NOT NULL "
+                "DEFAULT 'required' CHECK (completion_mode IN ('required', 'explicit'));"
+            )
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+            conn.rollback()
+    conn.execute("PRAGMA user_version = 101;")
+    conn.commit()

@@ -11,6 +11,7 @@ import {
   getUnreadNotificationCount,
   listMemories,
   listTaskAgentCapabilities,
+  markNotificationAsRead,
 } from "./api/client";
 
 // Mock the API client
@@ -22,6 +23,8 @@ vi.mock("./api/client", () => ({
   listTaskAgentCapabilities: vi.fn(),
   updateTaskAgentCapability: vi.fn(),
   getUnreadNotificationCount: vi.fn().mockResolvedValue({ unread_count: 0 }),
+  markNotificationAsRead: vi.fn().mockResolvedValue({}),
+  NOTIFICATION_ID_PATTERN: /^ntf_[A-Za-z0-9_-]+$/,
   AUTH_EXPIRED_EVENT: "auth:expired",
   ApiError: class ApiError extends Error {
     status: number;
@@ -468,6 +471,25 @@ describe("App", () => {
     });
     const badge = await screen.findByTestId("hitl-pending-badge");
     expect(badge).toHaveTextContent("3");
+  });
+
+  it("marks a notification as read when opened from a notification deep link", async () => {
+    mockHealth.mockResolvedValue({ status: "ok", auth_required: false });
+    const mockMarkRead = vi.mocked(markNotificationAsRead);
+    mockMarkRead.mockResolvedValue({} as any);
+
+    render(
+      <MemoryRouter
+        initialEntries={["/hitl?run_id=hrun-1&notification_id=ntf_abc123"]}
+      >
+        <App />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockMarkRead).toHaveBeenCalledWith("ntf_abc123");
+    });
+    expect(screen.getByTestId("page-hitl")).toBeInTheDocument();
   });
 
   it("refetches the unread notification count when navigating between routes", async () => {

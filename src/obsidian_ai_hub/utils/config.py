@@ -52,6 +52,7 @@ _APP_ENV_VARS = [
     "EMBEDDING_DOCUMENT_PREFIX",
     "HUGGINGFACE_API_KEY",
     "MAKE_TODAY_TARGET_PROMPT_PATH",
+    "DAILY_INTERVIEW_PROMPT_PATH",
     "REVIEW_DRAFT_PROMPT_PATH",
     "SUMMARIZE_DAY_PROMPT_PATH",
     "SUMMARIZE_WEEK_PROMPT_PATH",
@@ -898,6 +899,35 @@ MAKE_TODAY_TARGET_PROMPT_PATH = _optional_path(
 if MAKE_TODAY_TARGET_PROMPT_PATH is None:
     MAKE_TODAY_TARGET_PROMPT_PATH = (
         BASE_DIR / "config" / "prompts" / "make_today_target.md"
+    )
+
+# Daily interview questions fall back to the make_today_target LLM when not
+# explicitly configured under daily_interview.
+_DAILY_INTERVIEW_PROVIDER_RAW = _config_value("daily_interview", "provider")
+DAILY_INTERVIEW_PROVIDER = (
+    str(_DAILY_INTERVIEW_PROVIDER_RAW).strip()
+    if _DAILY_INTERVIEW_PROVIDER_RAW not in (None, "")
+    else MAKE_TODAY_TARGET_PROVIDER
+)
+_DAILY_INTERVIEW_MODEL_RAW = _config_value("daily_interview", "model")
+DAILY_INTERVIEW_MODEL = (
+    str(_DAILY_INTERVIEW_MODEL_RAW).strip()
+    if _DAILY_INTERVIEW_MODEL_RAW not in (None, "")
+    else MAKE_TODAY_TARGET_MODEL
+)
+try:
+    DAILY_INTERVIEW_MAX_QUESTIONS = int(
+        _config_value("daily_interview", "max_questions", default=3)
+    )
+except (TypeError, ValueError):
+    DAILY_INTERVIEW_MAX_QUESTIONS = 3
+DAILY_INTERVIEW_MAX_QUESTIONS = max(1, min(3, DAILY_INTERVIEW_MAX_QUESTIONS))
+DAILY_INTERVIEW_PROMPT_PATH = _optional_path(
+    "DAILY_INTERVIEW_PROMPT_PATH", "daily_interview", "prompt_path"
+)
+if DAILY_INTERVIEW_PROMPT_PATH is None:
+    DAILY_INTERVIEW_PROMPT_PATH = (
+        BASE_DIR / "config" / "prompts" / "daily_interview_questions.md"
     )
 
 # Weekly review drafts use the same LLM as the existing daily/weekly summaries

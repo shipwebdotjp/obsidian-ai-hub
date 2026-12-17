@@ -181,6 +181,31 @@ def append_to_subheader_locked(
         _atomic_write(daily_file, updated)
 
 
+def append_block_once(
+    daily_file: Path,
+    header: str,
+    marker: str,
+    lines: list[str],
+) -> bool:
+    """Append a marker-guarded block under a header at most once.
+
+    Waits up to 10 seconds for the per-note lock, then reads, checks for
+    *marker*, and atomically replaces the note only when the marker is
+    absent. A missing daily note is created from the configured template
+    first. Returns True when the block was written, False when *marker*
+    already exists.
+    """
+    daily_file.parent.mkdir(parents=True, exist_ok=True)
+    with _daily_note_lock(daily_file, timeout_seconds=10.0):
+        _ensure_daily_note_locked(daily_file, ensure_from_template=True)
+        content = daily_file.read_text(encoding="utf-8")
+        if marker in content:
+            return False
+        updated = extracter.append_to_subheader(content, header, [marker, *lines])
+        _atomic_write(daily_file, updated)
+        return True
+
+
 def append_memo_to_daily_note(daily_file: Path, new_lines: list[str]) -> None:
     """Append lines to the daily note's memo section under lock."""
     append_to_subheader_locked(daily_file, MEMO_HEADER, new_lines)

@@ -21,6 +21,7 @@ describe("resolvePageTitle", () => {
       "/agents",
       "/coding",
       "/hitl",
+      "/daily-interview",
       "/vault-search",
       "/summary-dashboard",
       "/healthcare",

@@ -9,6 +9,7 @@ vi.mock("../../api/client", () => ({
   listHitlRuns: vi.fn(),
   getHitlRun: vi.fn(),
   submitHitlAnswer: vi.fn(),
+  submitHitlAnswers: vi.fn(),
   cancelHitlRun: vi.fn(),
   ApiError: class ApiError extends Error {
     status: number;
@@ -30,12 +31,13 @@ vi.mock("../../utils/date", async () => {
   };
 });
 
-import { listHitlRuns, getHitlRun, submitHitlAnswer, cancelHitlRun, ApiError } from "../../api/client";
+import { listHitlRuns, getHitlRun, submitHitlAnswer, submitHitlAnswers, cancelHitlRun, ApiError } from "../../api/client";
 import { formatDateTime, formatYmdWithDow } from "../../utils/date";
 
 const mockListHitlRuns = vi.mocked(listHitlRuns);
 const mockGetHitlRun = vi.mocked(getHitlRun);
 const mockSubmitHitlAnswer = vi.mocked(submitHitlAnswer);
+const mockSubmitHitlAnswers = vi.mocked(submitHitlAnswers);
 const mockCancelHitlRun = vi.mocked(cancelHitlRun);
 const mockFormatDateTime = vi.mocked(formatDateTime);
 const mockFormatYmdWithDow = vi.mocked(formatYmdWithDow);
@@ -164,6 +166,7 @@ describe("HitlPage", () => {
         status: "pending_user",
         limit: 50,
         offset: 0,
+        exclude_display_type: "daily_interview",
       });
     });
 
@@ -189,6 +192,7 @@ describe("HitlPage", () => {
         status: undefined,
         limit: 50,
         offset: 0,
+        exclude_display_type: "daily_interview",
       });
     });
   });
@@ -515,6 +519,114 @@ describe("HitlPage", () => {
       expect(mockGetHitlRun).toHaveBeenCalledTimes(2);
     });
     expect(mockGetHitlRun).toHaveBeenLastCalledWith("hrun-1");
+  });
+
+  it("submits all pending standard answers in one batch request", async () => {
+    mockGetHitlRun.mockResolvedValue({
+      run_id: "hrun-bulk",
+      handler: "dummy_handler",
+      status: "pending_user",
+      title: "複数質問",
+      display_title: "複数質問",
+      display_type: "進捗確認",
+      created_at: "2026-07-20T12:00:00Z",
+      questions: [
+        {
+          question_id: "q-b1",
+          question_key: "q1",
+          question_type: "select",
+          display_text: "質問1",
+          choices: ["a", "b"],
+          is_required: 1,
+          status: "pending",
+        },
+        {
+          question_id: "q-b2",
+          question_key: "q2",
+          question_type: "text",
+          display_text: "質問2",
+          is_required: 1,
+          status: "pending",
+        },
+        {
+          question_id: "q-b3",
+          question_key: "q3",
+          question_type: "text",
+          display_text: "任意質問",
+          is_required: 0,
+          status: "pending",
+        },
+      ],
+    } as any);
+    mockSubmitHitlAnswers.mockResolvedValue({ success: true });
+
+    renderPage(["/hitl?run_id=hrun-bulk"]);
+
+    await waitFor(() => {
+      expect(screen.getByText("質問1")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("a"));
+    fireEvent.change(screen.getAllByPlaceholderText("回答を入力してください…")[0], {
+      target: { value: "回答テキスト" },
+    });
+    fireEvent.click(screen.getByTestId("hitl-submit-all-answers"));
+
+    await waitFor(() => {
+      expect(mockSubmitHitlAnswers).toHaveBeenCalledWith("hrun-bulk", [
+        { question_key: "q1", answer: "a", comment: null },
+        { question_key: "q2", answer: "回答テキスト", comment: null },
+      ]);
+    });
+    expect(mockSubmitHitlAnswer).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(mockGetHitlRun).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("validates all required questions before bulk submit", async () => {
+    mockGetHitlRun.mockResolvedValue({
+      run_id: "hrun-bulk-required",
+      handler: "dummy_handler",
+      status: "pending_user",
+      title: "必須確認",
+      display_title: "必須確認",
+      display_type: "進捗確認",
+      created_at: "2026-07-20T12:00:00Z",
+      questions: [
+        {
+          question_id: "q-r1",
+          question_key: "q1",
+          question_type: "select",
+          display_text: "質問1",
+          choices: ["a", "b"],
+          is_required: 1,
+          status: "pending",
+        },
+        {
+          question_id: "q-r2",
+          question_key: "q2",
+          question_type: "text",
+          display_text: "質問2",
+          is_required: 1,
+          status: "pending",
+        },
+      ],
+    } as any);
+
+    renderPage(["/hitl?run_id=hrun-bulk-required"]);
+
+    await waitFor(() => {
+      expect(screen.getByText("質問1")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("a"));
+    fireEvent.click(screen.getByTestId("hitl-submit-all-answers"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("hitl-detail-error")).toBeInTheDocument();
+    });
+    expect(mockSubmitHitlAnswers).not.toHaveBeenCalled();
   });
 
   it("preserves drafts of other pending questions when one answer is submitted", async () => {

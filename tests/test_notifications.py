@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -929,3 +930,144 @@ def test_reminder_setting_round_trip(tmp_path, monkeypatch):
     stored = get_notification_settings()
     assert stored["web_push_reminder"] is True
     assert stored["web_push_action_required"] is False
+
+
+def test_notification_event_click_link_includes_notification_id_and_keeps_stored_link():
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl?run_id=abc#top",
+        category="action_required",
+        title="title",
+        body="",
+        notification_id="ntf_click01",
+    )
+
+    assert (
+        event.click_relative_link()
+        == "/hitl?run_id=abc&notification_id=ntf_click01#top"
+    )
+    assert event.relative_link == "/hitl?run_id=abc#top"
+    assert (
+        "https://hub.example.com/hitl?run_id=abc&notification_id=ntf_click01#top"
+        in event.format_line_text("https://hub.example.com")
+    )
+
+
+def test_publisher_delivery_link_uses_created_notification_id(monkeypatch):
+    update_notification_settings(ntfy_enabled=True, ntfy_action_required=True)
+    captured = {}
+
+    def fake_send(event):
+        captured["event"] = event
+        return "sent"
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.publisher.send_ntfy_result",
+        fake_send,
+    )
+    result = publish_notification_result(
+        NotificationEvent(
+            event_type="hitl",
+            target_id="hitl_publish_link",
+            relative_link="/hitl?run_id=abc",
+            category="action_required",
+            title="title",
+            body="",
+        )
+    )
+
+    assert result.delivered is True
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT notification_id, relative_link FROM notification_inbox "
+            "WHERE target_id = 'hitl_publish_link';"
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert row is not None
+    assert row["relative_link"] == "/hitl?run_id=abc"
+    assert captured["event"].notification_id == row["notification_id"]
+    assert captured["event"].click_relative_link() == (
+        f"/hitl?run_id=abc&notification_id={row['notification_id']}"
+    )
+
+
+def test_ntfy_adapter_uses_click_link_with_notification_id(monkeypatch):
+    monkeypatch.setattr(config, "NTFY_TOPIC", "test_topic")
+    monkeypatch.setattr(config, "NTFY_URL", "https://ntfy.example.com")
+    monkeypatch.setattr(config, "NTFY_TOKEN", "")
+    monkeypatch.setattr(config, "OBSIDIAN_AI_HUB_WEB_URL", "https://hub.example.com")
+
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+    def fake_post(url, **kwargs):
+        captured.update(kwargs)
+        return FakeResponse()
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.adapters.ntfy.httpx.post",
+        fake_post,
+    )
+
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl?run_id=abc",
+        category="action_required",
+        title="title",
+        body="",
+        notification_id="ntf_click02",
+    )
+
+    assert send_ntfy_result(event) == "sent"
+    expected = "https://hub.example.com/hitl?run_id=abc&notification_id=ntf_click02"
+    assert captured["json"]["click"] == expected
+    assert expected in captured["json"]["message"]
+
+
+def test_web_push_payload_uses_click_link_with_notification_id(monkeypatch):
+    monkeypatch.setattr(config, "WEB_PUSH_VAPID_PUBLIC_KEY", "pub")
+    monkeypatch.setattr(config, "WEB_PUSH_VAPID_PRIVATE_KEY", "priv")
+    monkeypatch.setattr(config, "WEB_PUSH_VAPID_SUBJECT", "mailto:test@example.com")
+    captured = {}
+
+    def fake_webpush(subscription_info, **kwargs):
+        captured["payload"] = json.loads(kwargs["data"])
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.notifications.adapters.web_push.webpush",
+        fake_webpush,
+    )
+
+    from obsidian_ai_hub.notifications.adapters.web_push import send_web_push_result
+
+    event = NotificationEvent(
+        event_type="hitl",
+        target_id="hitl_1",
+        relative_link="/hitl?run_id=abc",
+        category="action_required",
+        title="title",
+        body="",
+        notification_id="ntf_click03",
+    )
+    result = send_web_push_result(
+        event,
+        [
+            {
+                "endpoint": "https://push.example.com/sub1",
+                "p256dh": "key",
+                "auth": "auth",
+            }
+        ],
+    )
+
+    assert result["success_count"] == 1
+    assert captured["payload"]["relative_link"] == (
+        "/hitl?run_id=abc&notification_id=ntf_click03"
+    )

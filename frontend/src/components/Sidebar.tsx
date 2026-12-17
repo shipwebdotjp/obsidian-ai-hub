@@ -2,7 +2,7 @@ import { useEffect, useState, type RefObject } from "react";
 import { PanelLeftClose } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 import { listHitlRuns } from "../api/client";
-import { ROUTES } from "../constants/routes";
+import { HITL_DISPLAY_TYPE_DAILY_INTERVIEW, ROUTES } from "../constants/routes";
 
 interface SidebarProps {
   open: boolean;
@@ -62,7 +62,11 @@ export default function Sidebar({
 
   useEffect(() => {
     let cancelled = false;
-    listHitlRuns({ status: "pending_user", limit: 1 })
+    listHitlRuns({
+      status: "pending_user",
+      limit: 1,
+      exclude_display_type: HITL_DISPLAY_TYPE_DAILY_INTERVIEW,
+    })
       .then((res) => {
         if (!cancelled) setPendingCount(res.total);
       })
@@ -117,6 +121,13 @@ export default function Sidebar({
               </span>
             )}
           </span>
+        </NavLink>
+        <NavLink
+          to={ROUTES.DAILY_INTERVIEW}
+          className={linkClass}
+          onClick={onClose}
+        >
+          振り返り
         </NavLink>
         <NavLink to={ROUTES.NOTIFICATIONS} className={linkClass} onClick={onClose}>
           <span className="flex items-center justify-between">

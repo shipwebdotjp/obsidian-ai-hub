@@ -232,7 +232,10 @@ def process_expired_questions(conn: sqlite3.Connection) -> None:
 
     # Find all active/pending runs
     cursor = conn.cursor()
-    cursor.execute("SELECT run_id, active_question_set_id, status FROM hitl_runs WHERE status IN ('pending_user', 'ready_to_resume')")
+    cursor.execute(
+        "SELECT run_id, active_question_set_id, status, completion_mode "
+        "FROM hitl_runs WHERE status IN ('pending_user', 'ready_to_resume')"
+    )
     runs = [dict(row) for row in cursor.fetchall()]
 
     for run in runs:
@@ -295,11 +298,21 @@ def process_expired_questions(conn: sqlite3.Connection) -> None:
                     )
                 # Re-evaluate the run status after skipping optional questions
                 all_qs = get_questions_by_set(run_id, active_set_id, conn)
-                pending_required = [
-                    q for q in all_qs
-                    if q["is_required"] == 1 and q["status"] == "pending"
-                ]
-                new_status = "ready_to_resume" if len(pending_required) == 0 else "pending_user"
+                if run.get("completion_mode") == "explicit":
+                    pending_questions_after = [
+                        q for q in all_qs if q["status"] == "pending"
+                    ]
+                    new_status = (
+                        "ready_to_resume"
+                        if len(pending_questions_after) == 0
+                        else "pending_user"
+                    )
+                else:
+                    pending_required = [
+                        q for q in all_qs
+                        if q["is_required"] == 1 and q["status"] == "pending"
+                    ]
+                    new_status = "ready_to_resume" if len(pending_required) == 0 else "pending_user"
                 cursor.execute(
                     "UPDATE hitl_runs SET status = ?, updated_at = ? WHERE run_id = ?",
                     (new_status, now_str, run_id)

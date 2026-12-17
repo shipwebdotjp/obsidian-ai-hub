@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from obsidian_ai_hub.notifications.adapters.line import send_line_push_result
 from obsidian_ai_hub.notifications.adapters.ntfy import send_ntfy_result
@@ -58,8 +58,9 @@ def publish_notification_result(event: NotificationEvent) -> NotificationPublish
     notification_id: str | None = None
     try:
         notification_id = create_inbox_notification(event)
+        delivery_event = replace(event, notification_id=notification_id)
         settings = get_notification_settings()
-        category = event.category
+        category = delivery_event.category
 
         line_accepted = False
         line_enabled_for_category = settings["line_enabled"] and settings[f"line_{category}"]
@@ -73,7 +74,7 @@ def publish_notification_result(event: NotificationEvent) -> NotificationPublish
             )
         else:
             update_notification_channel_delivery(notification_id, channel="line", status="in_progress")
-            line_result = send_line_push_result(event)
+            line_result = send_line_push_result(delivery_event)
             line_status, line_reason = {
                 "sent": ("accepted", None),
                 "not_configured": ("skipped", "configuration_missing"),
@@ -106,7 +107,7 @@ def publish_notification_result(event: NotificationEvent) -> NotificationPublish
                 update_notification_channel_delivery(
                     notification_id, channel="web_push", status="in_progress"
                 )
-                result = send_web_push_result(event, subscriptions)
+                result = send_web_push_result(delivery_event, subscriptions)
                 status, reason = {
                     "sent": ("accepted", None),
                     "partial_success": ("partial_accepted", "some_targets_failed"),
@@ -136,7 +137,7 @@ def publish_notification_result(event: NotificationEvent) -> NotificationPublish
             )
         else:
             update_notification_channel_delivery(notification_id, channel="ntfy", status="in_progress")
-            ntfy_result = send_ntfy_result(event)
+            ntfy_result = send_ntfy_result(delivery_event)
             ntfy_status, ntfy_reason = {
                 "sent": ("accepted", None),
                 "not_configured": ("skipped", "configuration_missing"),

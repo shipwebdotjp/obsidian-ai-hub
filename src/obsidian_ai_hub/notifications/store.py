@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import urlparse
 
 from obsidian_ai_hub.database import get_db_connection
@@ -519,3 +520,37 @@ def mark_notification_as_read(notification_id: str) -> Optional[Dict[str, Any]]:
         return get_inbox_notification(notification_id)
     finally:
         conn.close()
+
+
+def mark_target_notifications_as_read(
+    target_id: str,
+    *,
+    event_types: Sequence[str],
+    conn: Optional[sqlite3.Connection] = None,
+) -> int:
+    """Mark unread notifications bound to one target as read.
+
+    Already-read notifications keep their original ``read_at`` timestamp. When
+    ``conn`` is supplied the update participates in the caller's transaction;
+    otherwise it is committed on its own connection.
+    """
+    close_conn = conn is None
+    if conn is None:
+        conn = get_db_connection()
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        placeholders = ", ".join("?" for _ in event_types)
+        cursor = conn.execute(
+            f"""
+            UPDATE notification_inbox
+            SET read_at = ?
+            WHERE target_id = ? AND event_type IN ({placeholders}) AND read_at IS NULL;
+            """,
+            (now, target_id, *event_types),
+        )
+        if close_conn:
+            conn.commit()
+        return cursor.rowcount
+    finally:
+        if close_conn:
+            conn.close()

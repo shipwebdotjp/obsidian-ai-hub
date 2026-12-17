@@ -864,6 +864,7 @@ export interface HitlRun {
   title: string | null;
   description: string | null;
   display_type: string | null;
+  completion_mode?: string;
   display_title: string | null;
 }
 
@@ -874,6 +875,27 @@ export interface HitlRunDetail extends HitlRun {
 export interface HitlRunListResponse {
   items: HitlRun[];
   total: number;
+}
+
+export interface HitlBatchAnswer {
+  question_key: string;
+  answer: unknown;
+  comment?: string | null;
+}
+
+export interface HitlCompleteAnswer {
+  question_key: string;
+  answer: string;
+  comment?: string;
+}
+
+export interface HitlCompleteRunResponse {
+  success: boolean;
+  status: string;
+}
+
+export interface TodayDailyInterviewResponse {
+  run: HitlRunDetail | null;
 }
 
 export interface PlannerAppleEvent {

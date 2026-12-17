@@ -42,11 +42,20 @@ def list_hitl_runs(
     status: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    display_type: Optional[str] = None,
+    exclude_display_type: Optional[str] = None,
 ) -> tuple[list[dict], int]:
     from obsidian_ai_hub.hitl import store as hitl_store
     conn = get_db_connection()
     try:
-        runs, total = hitl_store.list_runs(status=status, limit=limit, offset=offset, conn=conn)
+        runs, total = hitl_store.list_runs(
+            status=status,
+            limit=limit,
+            offset=offset,
+            conn=conn,
+            display_type=display_type,
+            exclude_display_type=exclude_display_type,
+        )
         for r in runs:
             r["display_title"] = resolve_display_title(r, conn=conn)
         return runs, total
@@ -85,6 +94,21 @@ def submit_hitl_answer(run_id: str, question_key: str, answer: Any) -> None:
         raise ValueError(f"No active question set for run {run_id}")
 
     hitl_service.submit_answer(run_id, active_set_id, question_key, answer)
+
+
+def submit_hitl_answers(run_id: str, answers: list[dict]) -> None:
+    from obsidian_ai_hub.hitl import service as hitl_service
+    from obsidian_ai_hub.hitl import store as hitl_store
+
+    run = hitl_store.get_run(run_id)
+    if run is None:
+        raise FileNotFoundError(f"Run {run_id} not found")
+    hitl_service.submit_answers(run_id, answers)
+
+
+def complete_hitl_run(run_id: str, answers: list[dict]) -> None:
+    from obsidian_ai_hub.hitl import service as hitl_service
+    hitl_service.complete_run(run_id, answers)
 
 
 def cancel_hitl_run(run_id: str) -> None:

@@ -41,6 +41,7 @@ from obsidian_ai_hub.web.services.hitl import (
     list_hitl_runs,
     resolve_display_title,
     submit_hitl_answer,
+    submit_hitl_answers,
 )
 from obsidian_ai_hub.web.services.memory import (
     REVIEW_ACTIONS,

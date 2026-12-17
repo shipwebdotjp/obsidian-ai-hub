@@ -22,10 +22,19 @@ from obsidian_ai_hub.hitl.store import (
 
 logger = logging.getLogger(__name__)
 
+# Notification event types whose inbox row points at a HITL run_id. Answering
+# or cancelling the run resolves the corresponding notification too.
+_HITL_LINKED_NOTIFICATION_EVENT_TYPES = ("hitl", "research_suggestion", "daily_interview")
+
+
+class HitlRunConflict(RuntimeError):
+    """Raised when a HITL Run's state does not allow the requested transition."""
+
+
 def _notify_hitl_if_needed(run_id: str, question_set_id: str, run: dict[str, Any]) -> None:
     if run.get("status") != "pending_user":
         return
-    if run.get("display_type") == "in_conversation_question":
+    if run.get("display_type") in ("in_conversation_question", "daily_interview"):
         return
 
     now = get_current_iso()
@@ -85,6 +94,16 @@ def _notify_hitl_if_needed(run_id: str, question_set_id: str, run: dict[str, Any
         logger.warning("Failed to publish HITL notification for run %s: %s", run_id, exc)
 
 
+def _mark_linked_notifications_read(run_id: str, conn: sqlite3.Connection) -> None:
+    from obsidian_ai_hub.notifications.store import mark_target_notifications_as_read
+
+    mark_target_notifications_as_read(
+        run_id,
+        event_types=_HITL_LINKED_NOTIFICATION_EVENT_TYPES,
+        conn=conn,
+    )
+
+
 def get_current_iso() -> str:
     """Get the current JST time in ISO-8601 format."""
     jst = timezone(timedelta(hours=9))
@@ -101,11 +120,15 @@ def register_run_and_questions(
     title: Optional[str] = None,
     description: Optional[str] = None,
     display_type: Optional[str] = None,
+    completion_mode: Optional[str] = None,
 ) -> None:
     """
     Register or update a Run and insert or update its active question set of questions.
     Ensures all operations occur within a single transaction and are completely idempotent.
     """
+    if completion_mode is not None and completion_mode not in ("required", "explicit"):
+        raise ValueError("completion_mode must be 'required' or 'explicit'")
+
     # Pre-validate expires_at ISO 8601 format on all questions before opening transaction
     for q_data in questions_data:
         expires_at = q_data.get("expires_at")
@@ -154,6 +177,7 @@ def register_run_and_questions(
                     "title": title.strip(),
                     "description": description.strip() if description and description.strip() else None,
                     "display_type": display_type.strip(),
+                    "completion_mode": completion_mode or "required",
                 }
             else:
                 # Existing Run update:
@@ -163,6 +187,9 @@ def register_run_and_questions(
                     if not display_type.strip():
                         raise ValueError("display_type cannot be set to empty/blank string on existing HITL Run")
                     run["display_type"] = display_type.strip()
+
+                if completion_mode is not None:
+                    run["completion_mode"] = completion_mode
 
                 if title is not None:
                     if not title.strip():
@@ -280,7 +307,9 @@ def register_run_and_questions(
                 q for q in all_questions
                 if q["is_required"] == 1 and q["status"] == "pending"
             ]
-            if len(pending_required) == 0:
+            if run.get("completion_mode") == "explicit":
+                run["status"] = "pending_user"
+            elif len(pending_required) == 0:
                 run["status"] = "ready_to_resume"
             else:
                 run["status"] = "pending_user"
@@ -437,6 +466,25 @@ def settle_run_outcome(
             conn.close()
 
 
+def _validate_answer_value(question: Dict[str, Any], answer_value: Any) -> None:
+    """Validate an answer value against a question's choices, if any."""
+    choices = question.get("choices")
+    if choices is not None:
+        if isinstance(choices, list) and len(choices) > 0:
+            is_structured = [isinstance(c, dict) for c in choices]
+            if all(is_structured):
+                valid_values = [c["value"] for c in choices]
+                if answer_value not in valid_values:
+                    raise ValueError(
+                        f"Answer '{answer_value}' is not a valid choice value. Valid choice values: {valid_values}"
+                    )
+            else:
+                if answer_value not in choices:
+                    raise ValueError(
+                        f"Answer '{answer_value}' is not a valid choice. Valid choices: {choices}"
+                    )
+
+
 def submit_answer(
     run_id: str,
     question_set_id: str,
@@ -494,21 +542,7 @@ def submit_answer(
                         raise ValueError("フィードバックして再提案を選択した場合は、コメントを入力してください。")
 
             # Validate answer value against choices if specified
-            choices = question.get("choices")
-            if choices is not None:
-                if isinstance(choices, list) and len(choices) > 0:
-                    is_structured = [isinstance(c, dict) for c in choices]
-                    if all(is_structured):
-                        valid_values = [c["value"] for c in choices]
-                        if answer_value not in valid_values:
-                            raise ValueError(
-                                f"Answer '{answer_value}' is not a valid choice value. Valid choice values: {valid_values}"
-                            )
-                    else:
-                        if answer_value not in choices:
-                            raise ValueError(
-                                f"Answer '{answer_value}' is not a valid choice. Valid choices: {choices}"
-                            )
+            _validate_answer_value(question, answer_value)
 
             # Update question conditionally only if it is still pending
             now = get_current_iso()
@@ -532,13 +566,286 @@ def submit_answer(
                     if q["is_required"] == 1 and q["status"] == "pending"
                 ]
 
-                if len(pending_required) == 0:
+                if run.get("completion_mode") == "explicit":
+                    has_pending = any(
+                        q["status"] == "pending" for q in all_questions
+                    )
+                    run["status"] = "pending_user" if has_pending else "ready_to_resume"
+                elif len(pending_required) == 0:
                     run["status"] = "ready_to_resume"
                 else:
                     run["status"] = "pending_user"
 
                 run["updated_at"] = now
                 upsert_run(run, conn)
+
+            _mark_linked_notifications_read(run_id, conn)
+    finally:
+        if close_conn:
+            conn.close()
+
+
+def _answer_is_empty(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    return False
+
+
+def submit_answers(
+    run_id: str,
+    answers: List[Dict[str, Any]],
+    conn: Optional[sqlite3.Connection] = None,
+) -> None:
+    """Atomically submit multiple answers for the active question set.
+
+    Every entry is validated before any question is updated. Required pending
+    questions must be included with a non-empty answer, so a partially filled
+    bulk submission leaves the run untouched.
+    """
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
+
+    try:
+        with conn:
+            run = get_run(run_id, conn)
+            if run is None:
+                raise FileNotFoundError(f"Run {run_id} not found")
+
+            active_set_id = run.get("active_question_set_id")
+            if not active_set_id:
+                raise ValueError(f"No active question set for run {run_id}")
+            if not isinstance(answers, list) or not answers:
+                raise ValueError("answers must contain at least one answer")
+
+            questions = get_questions_by_set(run_id, active_set_id, conn)
+            questions_by_key = {q["question_key"]: q for q in questions}
+
+            seen_keys = set()
+            prepared: List[tuple[Dict[str, Any], Dict[str, Any]]] = []
+            for entry in answers:
+                if not isinstance(entry, dict):
+                    raise ValueError("Each answer must be an object")
+                question_key = entry.get("question_key")
+                if not question_key:
+                    raise ValueError("question_key is required")
+                if question_key in seen_keys:
+                    raise ValueError(f"Duplicate question_key: {question_key}")
+                seen_keys.add(question_key)
+
+                question = questions_by_key.get(question_key)
+                if question is None:
+                    raise ValueError(f"Unknown question_key: {question_key}")
+                if question["status"] != "pending":
+                    raise ValueError(
+                        f"Question {question_key} is already finalized "
+                        f"(status: {question['status']})"
+                    )
+
+                raw_answer = entry.get("answer")
+                comment = entry.get("comment")
+                if isinstance(raw_answer, dict):
+                    if comment is None:
+                        comment = raw_answer.get("comment")
+                    answer_value = raw_answer.get("value")
+                else:
+                    answer_value = raw_answer
+
+                if question.get("is_required") == 1 and _answer_is_empty(answer_value):
+                    raise ValueError(
+                        f"Required question {question_key} must be answered"
+                    )
+
+                maint_ctx = question.get("context_json")
+                if maint_ctx and isinstance(maint_ctx, dict) and maint_ctx.get("type") == "memory_maintenance":
+                    if answer_value == "feedback":
+                        if not comment or not comment.strip():
+                            raise ValueError("フィードバックして再提案を選択した場合は、コメントを入力してください。")
+
+                _validate_answer_value(question, answer_value)
+                prepared.append(
+                    (question, {"value": answer_value, "comment": comment})
+                )
+
+            for question in questions:
+                if question["status"] != "pending":
+                    continue
+                if question.get("is_required") == 1 and question["question_key"] not in seen_keys:
+                    raise ValueError(
+                        f"Required question {question['question_key']} must be answered"
+                    )
+
+            now = get_current_iso()
+            for question, answer_payload in prepared:
+                success = update_pending_question_answer(
+                    question["question_id"],
+                    answer=answer_payload,
+                    answered_at=now,
+                    conn=conn,
+                )
+                if not success:
+                    raise ValueError(
+                        f"Conflict detected: Question {question['question_key']} "
+                        "is already finalized"
+                    )
+
+            all_questions = get_questions_by_set(run_id, active_set_id, conn)
+            pending_required = [
+                q for q in all_questions
+                if q.get("is_required") == 1 and q["status"] == "pending"
+            ]
+            if run.get("completion_mode") == "explicit":
+                has_pending = any(
+                    q["status"] == "pending" for q in all_questions
+                )
+                run["status"] = "pending_user" if has_pending else "ready_to_resume"
+            elif len(pending_required) == 0:
+                run["status"] = "ready_to_resume"
+            else:
+                run["status"] = "pending_user"
+            run["updated_at"] = now
+            upsert_run(run, conn)
+
+            _mark_linked_notifications_read(run_id, conn)
+    finally:
+        if close_conn:
+            conn.close()
+
+
+def complete_run(
+    run_id: str,
+    answers: List[Dict[str, Any]],
+    conn: Optional[sqlite3.Connection] = None,
+) -> None:
+    """
+    Atomically complete an explicit-mode Run from a batch of answers.
+
+    Only ``pending_user`` Runs with ``completion_mode == 'explicit'`` are
+    accepted. Every entry targets a pending question in the active set; all
+    remaining pending questions become ``skipped`` and the Run transitions to
+    ``ready_to_resume``. Validation failures leave no partial changes.
+    """
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
+
+    try:
+        with conn:
+            run = get_run(run_id, conn)
+            if run is None:
+                raise FileNotFoundError(f"Run {run_id} not found")
+            if run.get("completion_mode") != "explicit":
+                raise HitlRunConflict(
+                    f"Run {run_id} is not in explicit completion mode"
+                )
+            if run.get("status") != "pending_user":
+                raise HitlRunConflict(
+                    f"Run {run_id} is not pending_user (status: {run.get('status')})"
+                )
+
+            active_set_id = run.get("active_question_set_id")
+            if not active_set_id:
+                raise HitlRunConflict(f"Run {run_id} has no active question set")
+
+            if not isinstance(answers, list) or not answers:
+                raise ValueError("answers must contain at least one answer")
+
+            questions = get_questions_by_set(run_id, active_set_id, conn)
+            questions_by_key = {q["question_key"]: q for q in questions}
+
+            seen_keys = set()
+            submitted: List[tuple[Dict[str, Any], Dict[str, Any]]] = []
+            for entry in answers:
+                if not isinstance(entry, dict):
+                    raise ValueError("Each answer must be an object")
+                question_key = entry.get("question_key")
+                if not question_key:
+                    raise ValueError("question_key is required")
+                if question_key in seen_keys:
+                    raise ValueError(f"Duplicate question_key: {question_key}")
+                seen_keys.add(question_key)
+
+                question = questions_by_key.get(question_key)
+                if question is None:
+                    raise ValueError(f"Unknown question_key: {question_key}")
+                if question["status"] != "pending":
+                    raise ValueError(
+                        f"Question {question_key} is already finalized "
+                        f"(status: {question['status']})"
+                    )
+                expires_at = question.get("expires_at")
+                if expires_at:
+                    try:
+                        expires_dt = datetime.fromisoformat(str(expires_at))
+                    except ValueError:
+                        expires_dt = None
+                    if expires_dt is not None:
+                        if expires_dt.tzinfo is None:
+                            expires_dt = expires_dt.replace(
+                                tzinfo=timezone(timedelta(hours=9))
+                            )
+                        if expires_dt <= datetime.now(
+                            timezone(timedelta(hours=9))
+                        ):
+                            raise ValueError(
+                                f"Question {question_key} has expired"
+                            )
+
+                raw_answer = entry.get("answer")
+                comment = entry.get("comment")
+                if isinstance(raw_answer, dict):
+                    if comment is None:
+                        comment = raw_answer.get("comment")
+                    answer_value = raw_answer.get("value")
+                else:
+                    answer_value = raw_answer
+                if answer_value is None:
+                    raise ValueError(
+                        f"Answer for question {question_key} is required"
+                    )
+
+                _validate_answer_value(question, answer_value)
+                submitted.append(
+                    (question, {"value": answer_value, "comment": comment})
+                )
+
+            now = get_current_iso()
+            answered_keys = set()
+            for question, answer_payload in submitted:
+                success = update_pending_question_answer(
+                    question["question_id"],
+                    answer=answer_payload,
+                    answered_at=now,
+                    conn=conn,
+                )
+                if not success:
+                    raise HitlRunConflict(
+                        f"Conflict detected: Question {question['question_key']} "
+                        "is no longer pending"
+                    )
+                answered_keys.add(question["question_key"])
+
+            for question in questions:
+                if question["question_key"] in answered_keys:
+                    continue
+                if question["status"] == "pending":
+                    update_question_status_and_answer(
+                        question["question_id"],
+                        status="skipped",
+                        answer=None,
+                        answered_at=now,
+                        conn=conn,
+                    )
+
+            run["status"] = "ready_to_resume"
+            run["updated_at"] = now
+            upsert_run(run, conn)
+
+            _mark_linked_notifications_read(run_id, conn)
     finally:
         if close_conn:
             conn.close()
@@ -602,6 +909,8 @@ def cancel_run(
                             )
                 except Exception as exc:
                     logger.warning(f"Failed to sync cancellation to associated run: {exc}")
+
+            _mark_linked_notifications_read(run_id, conn)
     finally:
         if close_conn:
             conn.close()
