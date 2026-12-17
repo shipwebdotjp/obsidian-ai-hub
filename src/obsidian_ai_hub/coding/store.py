@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import uuid
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -865,6 +865,99 @@ def list_daily_session_overviews(target_date: date) -> List[Dict[str, Any]]:
         return overviews
     finally:
         conn.close()
+
+
+def _parse_session_ts(value: object) -> datetime | None:
+    """Parse a stored session timestamp (naive values are JST for coding)."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=JST)
+    return parsed
+
+
+def list_sessions_in_window(
+    start_at: datetime,
+    end_at: datetime,
+    *,
+    conn=None,
+    limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Return sessions whose [created_at, updated_at] overlaps the window.
+
+    Metadata only: session messages are never read here. Timestamps are
+    returned as the raw stored strings; naive values follow this store's
+    existing convention (JST), so callers normalize with that default.
+    """
+    if start_at.tzinfo is None:
+        start_at = start_at.replace(tzinfo=JST)
+    if end_at.tzinfo is None:
+        end_at = end_at.replace(tzinfo=JST)
+    if end_at < start_at:
+        raise ValueError("end_at must not be before start_at")
+    if limit is not None and limit <= 0:
+        return []
+
+    # Coarse SQL bound in this table's native JST string format (widened by
+    # two days to tolerate legacy offset/naive rows) prunes session history;
+    # the exact overlap check below still decides membership in Python.
+    start_bound = (
+        start_at.astimezone(JST) - timedelta(days=2)
+    ).isoformat(timespec="seconds")
+    end_bound = (
+        end_at.astimezone(JST) + timedelta(days=2)
+    ).isoformat(timespec="seconds")
+
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
+    try:
+        rows = conn.execute(
+            """
+            SELECT coding_sessions.session_id, coding_sessions.project_id,
+                   coding_sessions.backend,
+                   coding_sessions.title AS session_title,
+                   coding_sessions.created_at, coding_sessions.updated_at,
+                   projects.display_name AS project_name
+            FROM coding_sessions
+            INNER JOIN projects ON projects.project_id = coding_sessions.project_id
+            WHERE coding_sessions.created_at <= ?
+              AND COALESCE(coding_sessions.updated_at, coding_sessions.created_at) >= ?
+            ORDER BY coding_sessions.created_at ASC
+            """,
+            (end_bound, start_bound),
+        ).fetchall()
+    finally:
+        if close_conn:
+            conn.close()
+
+    sessions = []
+    for row in rows:
+        created = _parse_session_ts(row["created_at"])
+        updated = _parse_session_ts(row["updated_at"]) or created
+        if created is None or updated is None:
+            continue
+        if created > end_at or updated < start_at:
+            continue
+        sessions.append(
+            {
+                "session_id": row["session_id"],
+                "project_id": row["project_id"],
+                "project_name": row["project_name"],
+                "session_title": row["session_title"],
+                "backend": row["backend"],
+                "started_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+        )
+        if limit is not None and len(sessions) >= limit:
+            break
+    return sessions
 
 
 def update_session_title(session_id: str, title: str) -> None:

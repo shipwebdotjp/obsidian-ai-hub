@@ -1140,6 +1140,91 @@ def list_daily_session_overviews(target_date: date) -> list[dict[str, Any]]:
         return overviews
 
 
+def _parse_session_ts(value: object) -> datetime | None:
+    """Parse a stored session timestamp (naive values are UTC for agents)."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def list_sessions_in_window(
+    start_at: datetime,
+    end_at: datetime,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    limit: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Return sessions whose [created_at, updated_at] overlaps the window.
+
+    Metadata only: session messages are never read here. Timestamps are
+    returned as the raw stored strings; naive values follow this store's
+    existing convention (UTC), so callers normalize with that default.
+    """
+    if start_at.tzinfo is None:
+        start_at = start_at.replace(tzinfo=timezone.utc)
+    if end_at.tzinfo is None:
+        end_at = end_at.replace(tzinfo=timezone.utc)
+    if end_at < start_at:
+        raise ValueError("end_at must not be before start_at")
+    if limit is not None and limit <= 0:
+        return []
+
+    # Coarse SQL bound in this table's native UTC string format (widened by
+    # two days to tolerate legacy offset/naive rows) prunes session history;
+    # the exact overlap check below still decides membership in Python.
+    start_bound = (
+        start_at.astimezone(timezone.utc) - timedelta(days=2)
+    ).isoformat(timespec="seconds")
+    end_bound = (
+        end_at.astimezone(timezone.utc) + timedelta(days=2)
+    ).isoformat(timespec="seconds")
+
+    with auto_connection(conn) as (active_conn, _):
+        rows = active_conn.execute(
+            """
+            SELECT agent_sessions.session_id, agent_sessions.agent_id,
+                   agent_sessions.title AS session_title,
+                   agent_sessions.created_at, agent_sessions.updated_at,
+                   agents.name AS agent_name
+            FROM agent_sessions
+            INNER JOIN agents ON agents.agent_id = agent_sessions.agent_id
+            WHERE COALESCE(agent_sessions.is_ephemeral, 0) = 0
+              AND agent_sessions.created_at <= ?
+              AND COALESCE(agent_sessions.updated_at, agent_sessions.created_at) >= ?
+            ORDER BY agent_sessions.created_at ASC
+            """,
+            (end_bound, start_bound),
+        ).fetchall()
+
+    sessions = []
+    for row in rows:
+        created = _parse_session_ts(row["created_at"])
+        updated = _parse_session_ts(row["updated_at"]) or created
+        if created is None or updated is None:
+            continue
+        if created > end_at or updated < start_at:
+            continue
+        sessions.append(
+            {
+                "session_id": row["session_id"],
+                "agent_id": row["agent_id"],
+                "agent_name": row["agent_name"],
+                "session_title": row["session_title"],
+                "started_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+        )
+        if limit is not None and len(sessions) >= limit:
+            break
+    return sessions
+
+
 _SESSION_SEARCH_LIMIT = 100
 _SESSION_SEARCH_SNIPPET_RADIUS = 72
 

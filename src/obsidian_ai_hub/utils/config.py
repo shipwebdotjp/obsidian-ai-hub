@@ -687,6 +687,12 @@ def vault_index_lock_path(vault_id: str) -> Path:
     return base / vault_id / "index.lock"
 
 
+def daily_note_lock_path(lock_key: str) -> Path:
+    """Return the lock file serializing appends to one daily note."""
+    base = vault_index_base_dir()
+    return base / "daily-notes" / f"{lock_key}.lock"
+
+
 def resolve_vault_descriptor(vault_id: str | None = None) -> VaultDescriptor:
     """Resolve a Vault descriptor from the registry.
 

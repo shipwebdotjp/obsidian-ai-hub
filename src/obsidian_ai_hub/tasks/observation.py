@@ -38,6 +38,7 @@ _DETAIL_LIMITS: dict[str, int] = {
     "research_context_snapshot": MAX_DETAIL_LIMIT,
     "research_theme_history_search": MAX_DETAIL_LIMIT,
     "activity_search": MAX_DETAIL_LIMIT,
+    "context_timeline": MAX_DETAIL_LIMIT,
     "periodic_note_read": MAX_DETAIL_LIMIT,
     "agent_conversation_search": 4000,
     "coding_history_search": 4000,

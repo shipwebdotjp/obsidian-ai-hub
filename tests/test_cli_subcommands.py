@@ -65,3 +65,26 @@ def test_wants_json_covers_agent_output():
 def test_health_import_rejects_non_positive_batch_size():
     with pytest.raises(SystemExit):
         parse(["health", "import", "--batch-size", "0"])
+
+
+def test_context_subcommands_parse():
+    day = parse(["context", "day", "--date", "2026-12-17", "--json"])
+    assert day.context_command == "day"
+    assert day.date == "2026-12-17"
+    assert day.json is True
+    assert callable(day.handler)
+
+    around = parse(
+        [
+            "context",
+            "around",
+            "--at",
+            "2026-12-17T14:32:00+09:00",
+            "--before-minutes",
+            "30",
+        ]
+    )
+    assert around.context_command == "around"
+    assert around.at == "2026-12-17T14:32:00+09:00"
+    assert around.before_minutes == 30
+    assert around.lookahead_minutes == 120

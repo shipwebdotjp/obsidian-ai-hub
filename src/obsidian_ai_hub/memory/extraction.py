@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 from obsidian_ai_hub.utils import config, extracter, prompt, reader
+from obsidian_ai_hub.utils.daily_note_context import strip_context_lines
 from obsidian_ai_hub.utils.embeddings import get_embedder
 from obsidian_ai_hub.utils.topics import TOPIC_ENUM, normalize_topics
 
@@ -58,6 +59,7 @@ MEMORY_SOURCE_HEADERS = (
 
 def _extract_memory_source_content(note_content: str) -> str:
     """Return only the daily-note sections relevant to memory extraction."""
+    note_content = strip_context_lines(note_content)
     sections = []
     for header in MEMORY_SOURCE_HEADERS:
         content = extracter.get_subheader_view(note_content, header)

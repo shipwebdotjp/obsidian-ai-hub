@@ -14,7 +14,8 @@ only an explicit future matter, deadline, or unfinished item may become a
 candidate; past activity and completion reports must not be turned into
 speculative next work. Machine written sections (today's schedule / tasks
 written from Apple by ``write_today_schedule``, weather, location) and habit
-trackers remain excluded. Checked (``[x]``) tasks are never citable, and a
+trackers remain excluded, as do machine-generated memo context lines
+(``aihub-context`` marker; see ``utils.daily_note_context``). Checked (``[x]``) tasks are never citable, and a
 completed spelling of a task suppresses the same wording from older notes so
 a finished item does not resurrect. A missing daily note yields no lines; the
 template fallback in ``utils.reader`` is deliberately not used.
@@ -28,6 +29,8 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+
+from obsidian_ai_hub.utils.daily_note_context import strip_context_lines
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +148,7 @@ def _extract_lines_with_meta(text: str) -> list[tuple[str, str, bool]]:
     lines are returned with their cleaned wording so callers can suppress the
     same wording from older notes, but they must never become evidence.
     """
-    body = _strip_code_fences(_strip_frontmatter(text))
+    body = strip_context_lines(_strip_code_fences(_strip_frontmatter(text)))
 
     triples: list[tuple[str, str, bool]] = []
     current_section: str | None = None

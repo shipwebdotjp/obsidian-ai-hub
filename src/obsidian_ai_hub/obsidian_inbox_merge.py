@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlparse
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import whisper
@@ -22,6 +22,7 @@ from obsidian_ai_hub.stt import vad
 from obsidian_ai_hub.stt.engine import transcribe_local_file
 from obsidian_ai_hub.utils import (
     config,
+    daily_note_writer,
     extracter,
     llm_client,
     prompt,
@@ -192,8 +193,8 @@ def process_web_clips(urls: list[str], daily_file: Path, hour_str: str) -> None:
         all_entries.append(entry)
 
     if all_entries:
-        extracter.append_to_subheader_file(
-            daily_file.as_posix(), "## 📝メモ", all_entries
+        daily_note_writer.append_to_subheader_locked(
+            daily_file, "## 📝メモ", all_entries
         )
 
 
@@ -367,6 +368,7 @@ def merge_content_into_daily_note(
     content: str,
     daily_file: Path,
     hour_str: str,
+    captured_at: datetime | None = None,
 ) -> str:
     urls = extract_urls(content)
     if urls:
@@ -383,12 +385,20 @@ def merge_content_into_daily_note(
                 location_name = value
                 break
         content_to_merge = f"- {hour_str} {location_name}"
-        extracter.append_to_subheader_file(
-            daily_file.as_posix(), subheader, [content_to_merge]
+        daily_note_writer.append_to_subheader_locked(
+            daily_file, subheader, [content_to_merge]
         )
         return "location"
 
     classification = classify_inbox_content(content)
+    context_line: str | None = None
+    if captured_at is not None:
+        # Resolve the background before any side effect below: a context
+        # lookup failure must leave the inbox file for a later retry
+        # instead of partially routing this memo.
+        from obsidian_ai_hub.day_context.capture import build_context_line
+
+        context_line = build_context_line(captured_at)
     if classification.category == "research":
         add_research_theme.append_research_theme(content)
     elif classification.category == "calendar" and classification.calendar_event:
@@ -430,33 +440,16 @@ def merge_content_into_daily_note(
         except Exception:
             logger.exception("Failed to submit inbox task to task agent")
 
-    subheader = "## 📝メモ"
     content_to_merge = f"- {hour_str} [{classification.category}] {content}"
-    extracter.append_to_subheader_file(
-        daily_file.as_posix(), subheader, [content_to_merge]
-    )
+    memo_lines = [content_to_merge]
+    if context_line:
+        memo_lines.append(f"  - {context_line}")
+    daily_note_writer.append_memo_to_daily_note(daily_file, memo_lines)
     return classification.category
 
 
 # 最終更新からの猶予秒数: per-minute バッチが保存と同時刻で走った場合の安全策
 INBOX_FRESH_GRACE_SECONDS = 5
-
-
-def _ensure_daily_note(daily_file: Path) -> bool:
-    """
-    daily_file が無ければテンプレートから作成する。
-    失敗時は False を返す（呼び出し側はファイルを削除せず残す）。
-    """
-    if daily_file.exists():
-        return True
-    logger.info("Creating new daily note from template")
-    try:
-        template_content = config.TEMPLATE_PATH.read_text(encoding="utf-8")
-    except Exception:
-        logger.exception("Error reading template")
-        return False
-    daily_file.write_text(template_content, encoding="utf-8")
-    return True
 
 
 def _read_inbox_content(inbox_file: Path, ext: str) -> str | None:
@@ -530,36 +523,20 @@ def _read_inbox_content(inbox_file: Path, ext: str) -> str | None:
     return None
 
 
-def _resolve_daily_target(inbox_file: Path) -> tuple[Path, str] | None:
+def _resolve_daily_target(inbox_file: Path) -> tuple[Path, str, datetime] | None:
     """
-    ファイルの birthtime から daily_file パスと hour_str を決定する。
-    失敗時は None。
+    ファイルの作成時刻から daily_file パス・hour_str・captured_at を決める。
+    失敗時は None。captured_at は補正前の実際の作成時刻（文脈検索用）。
     """
     try:
-        stat_info = inbox_file.stat()
-        try:
-            dt = datetime.fromtimestamp(stat_info.st_birthtime)
-        except (AttributeError, OSError):
-            dt = datetime.fromtimestamp(stat_info.st_mtime)
+        captured_at = daily_note_writer.captured_at_from_file(inbox_file)
+        daily_file, hour_str, captured_at = daily_note_writer.resolve_daily_note_target(
+            captured_at
+        )
     except OSError:
-        logger.exception("Error stating inbox file")
+        logger.exception("Error resolving daily note target")
         return None
-
-    if dt.hour < 9:
-        dt = dt - timedelta(days=1)
-
-    year = dt.strftime("%Y")
-    month = dt.strftime("%m")
-    day_str = dt.strftime("%Y-%m-%d")
-    hour_str = dt.strftime("%H:%M")
-
-    daily_dir = config.DAILY_PATH / year / month
-    try:
-        daily_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        logger.exception("Failed to create daily note directory")
-        return None
-    return daily_dir / f"{day_str}.md", hour_str
+    return daily_file, hour_str, captured_at
 
 
 def process_inbox_file(inbox_file: Path, now: datetime | None = None) -> str:
@@ -627,9 +604,22 @@ def process_inbox_file(inbox_file: Path, now: datetime | None = None) -> str:
     resolved = _resolve_daily_target(inbox_file)
     if resolved is None:
         return "failed"
-    daily_file, hour_str = resolved
+    daily_file, hour_str, captured_at = resolved
 
-    if not _ensure_daily_note(daily_file):
+    # Precondition before any classification side effect: the daily note
+    # must be creatable now, otherwise a later retry would re-apply side
+    # effects (research theme, approvals, task submission) before failing
+    # at the append again.
+    try:
+        daily_note_writer.ensure_daily_note(daily_file)
+    except daily_note_writer.DailyNoteBusy:
+        logger.warning(
+            "Daily note is busy; deferring inbox file to next round: %s",
+            inbox_file.name,
+        )
+        return "skipped"
+    except OSError:
+        logger.exception("Failed to create daily note from template")
         return "failed"
 
     # ファイル内容を読み込み（音声は tmp_path を返す）
@@ -650,7 +640,15 @@ def process_inbox_file(inbox_file: Path, now: datetime | None = None) -> str:
                 logger.exception("Failed to clean up audio temp file")
 
     try:
-        branch = merge_content_into_daily_note(content, daily_file, hour_str)
+        branch = merge_content_into_daily_note(
+            content, daily_file, hour_str, captured_at=captured_at
+        )
+    except daily_note_writer.DailyNoteBusy:
+        logger.warning(
+            "Daily note is busy; deferring inbox file to next round: %s",
+            inbox_file.name,
+        )
+        return "skipped"
     except Exception:
         logger.exception("Failed to merge inbox content into daily note")
         return "failed"

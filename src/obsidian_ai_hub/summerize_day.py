@@ -9,6 +9,7 @@ from obsidian_ai_hub.research import db as research_db
 from obsidian_ai_hub.summary.day_context import load_daily_session_overviews
 from obsidian_ai_hub.summary import store as summary_store
 from obsidian_ai_hub.utils import config, reader, extracter, llm_client, prompt
+from obsidian_ai_hub.utils.daily_note_context import strip_context_lines
 from obsidian_ai_hub.utils.topics import (
     TOPIC_ENUM,
     normalize_keywords,
@@ -134,7 +135,7 @@ def get_daily_structured_record(
                 "KEYWORD_RANKINGS": json.dumps(
                     top_keywords, ensure_ascii=False, indent=2
                 ),
-                "DAILY_NOTE_CONTENT": daily_content,
+                "DAILY_NOTE_CONTENT": strip_context_lines(daily_content),
                 "TOPIC_CANDIDATES": json.dumps(TOPIC_ENUM, ensure_ascii=False),
                 "APPROVED_RESEARCH_THEMES": json.dumps(
                     approved_themes, ensure_ascii=False, indent=2
@@ -446,7 +447,7 @@ def summarize_day(target_date: datetime) -> dict:
     """
     logger.info("Summarizing day: %s", target_date.date())
 
-    daily_content = reader.get_daily_note_content(target_date)
+    daily_content = strip_context_lines(reader.get_daily_note_content(target_date))
 
     # 1. ログのロード
     logs = load_conversation_logs(config.AI_LOG_PATH, target_date)

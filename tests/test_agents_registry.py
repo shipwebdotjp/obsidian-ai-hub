@@ -41,6 +41,7 @@ def test_list_available_tools():
         "research_context_snapshot",
         "research_theme_history_search",
         "activity_search",
+        "context_timeline",
         "line_search",
         "line_message_context",
         "planner_add_time_entry",
@@ -762,3 +763,51 @@ def test_run_shell_timeout():
             assert res["stdout"] == "partial stdout"
             assert res["stderr"] == "partial stderr"
             mock_killpg.assert_called_once_with(12345, signal.SIGKILL)
+
+
+def test_context_timeline_tool_returns_day_events(test_memory_db_path):
+    from obsidian_ai_hub import memory
+    from obsidian_ai_hub.activity import store as activity_store
+
+    conn = memory.get_db_connection()
+    try:
+        activity_store.add_activity(
+            conn=conn,
+            activity_date="2026-12-17",
+            occurred_at="2026-12-17T10:00:00",
+            app_name="Code",
+            summary="設計資料を読む",
+            category="設計",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    resolved = registry.resolve_tools(["context_timeline"])
+    assert len(resolved) == 1
+    res = json.loads(resolved[0].invoke({"date": "2026-12-17"}))
+
+    assert res["date"] == "2026-12-17"
+    assert any(
+        event["source"] == "activity" and event["kind"] == "actual"
+        for event in res["events"]
+    )
+
+
+def test_context_timeline_input_validation():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        registry.ContextTimelineInput(
+            date="2026-12-17", around="2026-12-17T14:32:00+09:00"
+        )
+    with pytest.raises(ValidationError):
+        registry.ContextTimelineInput(before_minutes=241)
+    with pytest.raises(ValidationError):
+        registry.ContextTimelineInput(max_items=0)
+    with pytest.raises(ValidationError):
+        registry.ContextTimelineInput(unknown_key="x")
+
+    # Blank optional strings from tool-call payloads normalize to None.
+    assert registry.ContextTimelineInput(date="2026-12-17", around="").around is None
+    assert registry.ContextTimelineInput(around="  ").date is None

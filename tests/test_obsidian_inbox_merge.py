@@ -370,3 +370,71 @@ def test_merge_content_task_submit_failure_keeps_existing_behavior(
     assert _count_task_agent_tasks() == 0
     merged = daily_file.read_text(encoding="utf-8")
     assert "- 08:30 [task] xxxを実行して" in merged
+
+
+def test_merge_content_attaches_context_line_from_captured_at(
+    tmp_path: Path, test_memory_db_path
+):
+    from datetime import datetime, timedelta, timezone
+
+    from obsidian_ai_hub import memory
+    from obsidian_ai_hub.activity import store as activity_store
+
+    conn = memory.get_db_connection()
+    try:
+        activity_store.add_activity(
+            conn=conn,
+            activity_date="2026-12-17",
+            occurred_at="2026-12-17T14:15:00",
+            app_name="Code",
+            summary="設計資料を読む",
+            category="設計",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    daily_file = tmp_path / "2026-12-17.md"
+    daily_file.write_text("# Daily\n## 📝メモ\n", encoding="utf-8")
+    captured_at = datetime(2026, 12, 17, 14, 32, tzinfo=timezone(timedelta(hours=9)))
+
+    with patch.object(
+        obsidian_inbox_merge.llm_client,
+        "generate_llm_response",
+        return_value='{"category":"memo"}',
+    ):
+        result = obsidian_inbox_merge.merge_content_into_daily_note(
+            "音声と画面の組み合わせが大事かも",
+            daily_file,
+            "14:32",
+            captured_at=captured_at,
+        )
+
+    assert result == "memo"
+    merged = daily_file.read_text(encoding="utf-8")
+    assert "音声と画面の組み合わせが大事かも" in merged
+    assert "<!-- aihub-context --> 背景(AI):" in merged
+    assert "14:15" in merged
+
+
+def test_merge_content_location_branch_has_no_context_line(
+    tmp_path: Path, test_memory_db_path
+):
+    from datetime import datetime, timedelta, timezone
+
+    daily_file = tmp_path / "2026-12-17.md"
+    daily_file.write_text("# Daily\n## 📝メモ\n## 📍今日の移動\n", encoding="utf-8")
+    captured_at = datetime(2026, 12, 17, 7, 45, tzinfo=timezone(timedelta(hours=9)))
+
+    with patch.object(
+        obsidian_inbox_merge.config, "LOCATION_MAP", {"home": "Home"}, create=True
+    ):
+        result = obsidian_inbox_merge.merge_content_into_daily_note(
+            "---\nlocation: home\n---\nmoving",
+            daily_file,
+            "07:45",
+            captured_at=captured_at,
+        )
+
+    assert result == "location"
+    assert "aihub-context" not in daily_file.read_text(encoding="utf-8")

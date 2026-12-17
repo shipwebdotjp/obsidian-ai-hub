@@ -170,7 +170,7 @@ def test_youtube_urls_skip_tavily_and_pass_video_fields_to_webclip(tmp_path: Pat
             return_value="- link",
         ) as clip,
         patch.object(
-            obsidian_inbox_merge.extracter, "append_to_subheader_file"
+            obsidian_inbox_merge.daily_note_writer, "append_to_subheader_locked"
         ) as append,
     ):
         obsidian_inbox_merge.process_web_clips(

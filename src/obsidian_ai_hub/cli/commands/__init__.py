@@ -11,6 +11,7 @@ from obsidian_ai_hub.cli.commands import (
     agent,
     backup,
     coding,
+    context,
     daily,
     gmail,
     health,
@@ -50,4 +51,5 @@ COMMAND_MODULES = (
     task,
     workflow,
     ops,
+    context,
 )
