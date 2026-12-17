@@ -1,7 +1,8 @@
 # デスクカメラ画像によるActivity判定 小規模検証計画
 
-- 状態: 計画中（2026-12-17 合意）
+- 状態: Phase 0 実装済み（2026-12-17）。Phase 1 以降は未着手
 - 位置づけ: 本番の活動判定へ接続する前のシャドー検証。本体の `activity_logs`・プランナー候補・既存の定期処理には触れない
+- Phase 0 の実行手順: [phase0.md](phase0.md)
 - 関連: [Activity pilot](../activity-pilot/README.md)、[不可逆変更の設計・実装品質ガイド](../development-quality-playbook.md)
 
 ## 目的
@@ -39,7 +40,7 @@
 - 使用端末: 使っていない iPhone SE 2。同一Apple ID・Bluetooth/Wi-Fi等で Mac の Continuity Camera として認識される必要がある。
 - Mac は昼間スリープせず、画面は10分でロックされる現行運用を使う。
 - **未確認**: 画面ロック中にバックグラウンドのプロセスが Continuity Camera を開いて撮影できるか。できればロック中も撮影し、できなければ今回の検証はロック解除中のみに限定する。
-- **未確認**: OpenCode Go の `jev-1.14` と `gpt-6-luna-decision` の画像入力対応、JSON出力の安定性、入力サイズ制限、価格、データ保持条件。モデルIDは実際の一覧で確認して記録する。画像入力に対応しないモデルは検証から外すか、代替候補を記録して差し替える。
+- **未確認（Phase 0 で実測）**: OpenCode Go の `jev-1.14` と `gpt-6-luna-decision` の応答時間・実利用トークン・画質依存の挙動。モデル一覧と API 仕様の確認では、両モデルは chat completion ではなく System One の決定モデル（`https://opencode.ai/inference/go/systemone/v1/systemone`）で、画像入力を含む `state` と型付き `questions` を送る形式だった。画像は `assets` に base64 で置き、`TypeSafe-Danger-Zone-Images: true` ヘッダーが必要。モデルIDは実際の一覧で確認して記録する。画像入力に対応しないモデルは検証から外すか、代替候補を記録して差し替える。
 - 正確なモデル名・価格・保持条件は推測で固定せず、Phase 0 の結果をレポートに記録する。
 
 ## 検証デザイン
