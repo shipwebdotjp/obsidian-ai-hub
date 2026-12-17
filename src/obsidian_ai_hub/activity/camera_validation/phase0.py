@@ -515,7 +515,12 @@ def render_gate0_report(run_dir: Path, *, output_path: Path | None = None) -> Pa
         capture_lines = [
             f"- カメラ: [{device.get('index')}] {device.get('name')}",
             f"- 取得開始: {capture.get('started_at')} / 終了: {capture.get('ended_at')}",
-            f"- 間隔: {capture.get('interval_seconds')} 秒 / 予定時間: {capture.get('duration_seconds')} 秒 / warmup: {capture.get('warmup_frames')}",
+            f"- 間隔: {capture.get('interval_seconds')} 秒 / 予定時間: {capture.get('duration_seconds')} 秒 / warmup: {capture.get('warmup_frames')}"
+            + (
+                f"（セッション数: {capture.get('sessions_count')}、最新セッションの設定）"
+                if capture.get("sessions_count")
+                else ""
+            ),
         ]
         if "skipped" in capture:
             skipped = capture.get("skipped") or {}

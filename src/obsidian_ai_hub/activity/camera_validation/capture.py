@@ -490,8 +490,13 @@ def run_capture_session(
     sleep_fn: Callable[[float], None] = time.sleep,
     capture_once_fn: Callable[..., dict[str, Any]] = capture_once,
     capture_kwargs: dict[str, Any] | None = None,
+    resume: bool = False,
 ) -> dict[str, Any]:
-    """Run a fixed-interval capture session and return its summary."""
+    """Run a fixed-interval capture session and return its summary.
+
+    With ``resume=True``, existing frames/skip records in the run directory are
+    kept and new frames are appended, so multiple days can share one run label.
+    """
     if interval_seconds <= 0:
         raise ValueError("interval_seconds must be positive")
     if duration_seconds <= 0:
@@ -503,22 +508,41 @@ def run_capture_session(
     metadata_dir = run_dir / "metadata"
     metadata_dir.mkdir(parents=True, exist_ok=True)
     frames_path = metadata_dir / "frames.jsonl"
-    if frames_path.exists():
+    skips_path = metadata_dir / "skips.jsonl"
+    sessions_path = metadata_dir / "sessions.jsonl"
+    if (
+        frames_path.exists() or skips_path.exists() or sessions_path.exists()
+    ) and not resume:
         raise FileExistsError(
-            f"{frames_path} already exists; choose a new run label to avoid mixing runs"
+            f"{metadata_dir} already contains capture records; "
+            "choose a new run label or pass --resume"
         )
 
+    existing_entries = read_frames(run_dir) if frames_path.exists() else []
+    existing_skips = _read_skip_records(skips_path) if skips_path.exists() else []
+    existing_sessions = (
+        _read_jsonl_records(sessions_path, "session")
+        if sessions_path.exists()
+        else []
+    )
+
     extra_capture_kwargs = dict(capture_kwargs or {})
-    started_at = now_provider()
-    end_at = started_at + timedelta(seconds=duration_seconds)
+    session_started_at = now_provider()
+    started_at = session_started_at
+    session_end_at = started_at + timedelta(seconds=duration_seconds)
+    end_at = session_end_at
     next_at = started_at
-    entries: list[dict[str, Any]] = []
-    skipped_by_reason: dict[str, int] = {}
-    skipped_errors: list[dict[str, Any]] = []
-    used_ids: set[str] = set()
+    entries: list[dict[str, Any]] = list(existing_entries)
+    new_skips: list[dict[str, Any]] = []
+    used_ids: set[str] = {
+        str(record.get("frame_id"))
+        for record in (*existing_entries, *existing_skips)
+        if record.get("frame_id")
+    }
+    session_captured_count = 0
 
     while next_at < end_at:
-        if max_frames is not None and len(entries) >= max_frames:
+        if max_frames is not None and session_captured_count >= max_frames:
             break
         current = now_provider()
         wait_seconds = (next_at - current).total_seconds()
@@ -551,22 +575,22 @@ def run_capture_session(
             }
         if entry.get("skipped"):
             reason = str(entry.get("skip_reason") or "unknown")
-            skipped_by_reason[reason] = skipped_by_reason.get(reason, 0) + 1
             entry_errors = [str(error) for error in (entry.get("errors") or [])]
-            if entry_errors:
-                skipped_errors.append(
-                    {
-                        "frame_id": frame_id,
-                        "reason": reason,
-                        "errors": entry_errors,
-                    }
-                )
+            skip_record = {
+                "frame_id": frame_id,
+                "captured_at": entry.get("captured_at")
+                or actual_now.isoformat(timespec="seconds"),
+                "reason": reason,
+                "errors": entry_errors,
+            }
+            new_skips.append(skip_record)
+            _append_jsonl(skips_path, skip_record)
             logger.info("skipped frame %s reason=%s", frame_id, reason)
             next_at = next_at + timedelta(seconds=interval_seconds)
             continue
         entries.append(entry)
-        with frames_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        session_captured_count += 1
+        _append_jsonl(frames_path, entry)
         logger.info(
             "captured frame %s camera_ok=%s screen_locked=%s",
             frame_id,
@@ -576,11 +600,43 @@ def run_capture_session(
         next_at = next_at + timedelta(seconds=interval_seconds)
 
     ended_at = now_provider()
+    session_record = {
+        "started_at": _safe_iso(session_started_at),
+        "ended_at": _safe_iso(ended_at),
+        "interval_seconds": interval_seconds,
+        "duration_seconds": duration_seconds,
+        "warmup_frames": warmup_frames,
+        "captured_count": session_captured_count,
+        "skipped_count": len(new_skips),
+    }
+    _append_jsonl(sessions_path, session_record)
+    sessions_count = len(existing_sessions) + 1
+
+    all_skips = existing_skips + new_skips
+    skipped_by_reason: dict[str, int] = {}
+    skipped_errors: list[dict[str, Any]] = []
+    for skip_record in all_skips:
+        reason = str(skip_record.get("reason") or "unknown")
+        skipped_by_reason[reason] = skipped_by_reason.get(reason, 0) + 1
+        errors = [str(error) for error in (skip_record.get("errors") or [])]
+        if errors:
+            skipped_errors.append(
+                {
+                    "frame_id": skip_record.get("frame_id"),
+                    "reason": reason,
+                    "errors": errors,
+                }
+            )
+
+    summary_started_at = _earliest_record_time(
+        entries, all_skips, fallback=started_at
+    )
+    summary_ended_at = ended_at
     summary = summarize_capture(
         entries,
         run_label=run_label,
-        started_at=started_at,
-        ended_at=ended_at,
+        started_at=summary_started_at,
+        ended_at=summary_ended_at,
         device=device,
         interval_seconds=interval_seconds,
         duration_seconds=duration_seconds,
@@ -588,6 +644,8 @@ def run_capture_session(
         skipped_by_reason=skipped_by_reason,
         skipped_errors=skipped_errors,
     )
+    summary["sessions_count"] = sessions_count
+    summary["latest_session"] = session_record
     summary_path = metadata_dir / "capture_summary.json"
     summary_path.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -595,19 +653,67 @@ def run_capture_session(
     return summary
 
 
-def read_frames(run_dir: Path) -> list[dict[str, Any]]:
-    frames_path = Path(run_dir) / "metadata" / "frames.jsonl"
-    if not frames_path.exists():
+def _read_jsonl_records(path: Path, label: str) -> list[dict[str, Any]]:
+    if not path.exists():
         return []
     rows: list[dict[str, Any]] = []
-    for line in frames_path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
-            logger.warning("Skipping malformed frame record: %r", line[:200])
+            logger.warning("Skipping malformed %s record: %r", label, line[:200])
             continue
         if isinstance(row, dict):
             rows.append(row)
     return rows
+
+
+def _read_skip_records(path: Path) -> list[dict[str, Any]]:
+    return _read_jsonl_records(path, "skip")
+
+
+def read_frames(run_dir: Path) -> list[dict[str, Any]]:
+    return _read_jsonl_records(Path(run_dir) / "metadata" / "frames.jsonl", "frame")
+
+
+def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    """Append one JSONL record, repairing a missing trailing newline first."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prefix = ""
+    if path.exists() and path.stat().st_size > 0:
+        with path.open("rb") as handle:
+            handle.seek(-1, 2)
+            if handle.read(1) != b"\n":
+                prefix = "\n"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(prefix + json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _earliest_record_time(
+    entries: list[dict[str, Any]],
+    skips: list[dict[str, Any]],
+    *,
+    fallback: datetime,
+) -> datetime:
+    times: list[datetime] = []
+    for entry in (*entries, *skips):
+        value = entry.get("captured_at")
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        if fallback.tzinfo is None:
+            parsed = parsed.replace(tzinfo=None)
+        elif parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=fallback.tzinfo)
+        else:
+            parsed = parsed.astimezone(fallback.tzinfo)
+        times.append(parsed)
+    if not times:
+        return fallback
+    times.append(fallback)
+    return min(times)

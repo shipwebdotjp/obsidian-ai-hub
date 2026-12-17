@@ -20,7 +20,18 @@ from obsidian_ai_hub.activity.camera_validation.capture import (
     DEFAULT_INTERVAL_SECONDS,
     DEFAULT_OUTPUT_ROOT,
     now_aware,
+    read_frames,
     run_capture_session,
+)
+from obsidian_ai_hub.activity.camera_validation.labels import (
+    DEFAULT_BLOCK_MINUTES,
+    build_label_template,
+    build_review_blocks,
+    normalize_and_validate_labels,
+    render_label_page_html,
+    save_labels,
+    validate_date_string,
+    validation_categories,
 )
 from obsidian_ai_hub.activity.camera_validation.phase0 import (
     DEFAULT_CONDITION,
@@ -99,6 +110,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             duration_seconds=args.duration_seconds,
             max_frames=args.max_frames,
             warmup_frames=args.warmup_frames,
+            resume=args.resume,
         )
     except (FileExistsError, ValueError, CameraError) as exc:
         print(str(exc), file=sys.stderr)
@@ -113,6 +125,8 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         f"locked_skipped={skipped.get('locked_count', 0)})"
     )
     print(f"Summary: {run_dir / 'metadata' / 'capture_summary.json'}")
+    if args.no_report:
+        return 0
     try:
         report_path = render_gate0_report(run_dir)
     except OSError as exc:
@@ -186,10 +200,131 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_label_page(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+        date = validate_date_string(args.date)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    if args.block_minutes <= 0 or args.block_minutes > 24 * 60:
+        print("--block-minutes must be between 1 and 1440", file=sys.stderr)
+        return 2
+
+    frames = read_frames(run_dir)
+    try:
+        blocks = build_review_blocks(
+            frames, date, block_minutes=args.block_minutes
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not blocks:
+        print(f"No frames found for {date} in {run_dir}", file=sys.stderr)
+        return 1
+
+    categories = validation_categories()
+    labels_path = run_dir / "labels" / f"{date}.json"
+    if labels_path.exists():
+        try:
+            initial_labels = normalize_and_validate_labels(
+                json.loads(labels_path.read_text(encoding="utf-8")),
+                date=date,
+                frames=frames,
+                categories=categories,
+                block_minutes=args.block_minutes,
+            )
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(
+                f"Existing labels {labels_path} are unusable ({exc}); "
+                "starting from an empty template",
+                file=sys.stderr,
+            )
+            try:
+                initial_labels = build_label_template(
+                    frames, date, block_minutes=args.block_minutes
+                )
+            except ValueError as template_exc:
+                print(str(template_exc), file=sys.stderr)
+                return 2
+    else:
+        try:
+            initial_labels = build_label_template(
+                frames, date, block_minutes=args.block_minutes
+            )
+        except ValueError as template_exc:
+            print(str(template_exc), file=sys.stderr)
+            return 2
+
+    page_path = run_dir / "labels" / f"{date}.review.html"
+    html = render_label_page_html(
+        run_label=args.run_label,
+        date=date,
+        blocks=blocks,
+        categories=categories,
+        initial_labels=initial_labels,
+        page_dir=page_path.parent,
+        run_dir=run_dir,
+    )
+    try:
+        page_path.parent.mkdir(parents=True, exist_ok=True)
+        page_path.write_text(html, encoding="utf-8")
+    except OSError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Review page: {page_path}")
+    print(f"Blocks: {len(blocks)} / Frames: {sum(len(b['frames']) for b in blocks)}")
+    return 0
+
+
+def _cmd_import_labels(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+        date = validate_date_string(args.date)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+
+    source_path = Path(args.file).expanduser()
+    if not source_path.exists():
+        print(f"Labels file does not exist: {source_path}", file=sys.stderr)
+        return 1
+    try:
+        document = json.loads(source_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Failed to read labels JSON: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        labels_path, _normalized, progress = save_labels(
+            run_dir,
+            date,
+            document,
+            categories=validation_categories(),
+            block_minutes=None,
+        )
+    except (ValueError, FileExistsError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    print(
+        f"Saved labels: {labels_path} "
+        f"(blocks={progress['blocks_total']}, complete={progress['blocks_complete']}, "
+        f"incomplete={progress['blocks_incomplete']})"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m obsidian_ai_hub.activity.camera_validation",
-        description="Desk-camera activity validation (Phase 0 gate tools)",
+        description="Desk-camera activity validation (Phase 0/1 tools)",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -214,6 +349,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     capture_parser.add_argument("--max-frames", type=int, default=None)
     capture_parser.add_argument("--warmup-frames", type=int, default=0)
+    capture_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Keep existing frames/skips in the run dir and append this session",
+    )
+    capture_parser.add_argument(
+        "--no-report",
+        action="store_true",
+        help="Do not render gate0.md after capture",
+    )
     capture_parser.set_defaults(func=_cmd_capture)
 
     model_parser = subparsers.add_parser(
@@ -240,6 +385,28 @@ def build_parser() -> argparse.ArgumentParser:
     report_parser.add_argument("--run-label", required=True)
     report_parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
     report_parser.set_defaults(func=_cmd_report)
+
+    label_page_parser = subparsers.add_parser(
+        "label-page", help="Generate an end-of-day labeling HTML page for a date"
+    )
+    label_page_parser.add_argument("--run-label", required=True)
+    label_page_parser.add_argument("--date", required=True)
+    label_page_parser.add_argument(
+        "--block-minutes", type=int, default=DEFAULT_BLOCK_MINUTES
+    )
+    label_page_parser.add_argument(
+        "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
+    )
+    label_page_parser.set_defaults(func=_cmd_label_page)
+
+    import_parser = subparsers.add_parser(
+        "import-labels", help="Validate and save downloaded label JSON"
+    )
+    import_parser.add_argument("--run-label", required=True)
+    import_parser.add_argument("--date", required=True)
+    import_parser.add_argument("--file", required=True)
+    import_parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
+    import_parser.set_defaults(func=_cmd_import_labels)
 
     return parser
 
