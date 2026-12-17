@@ -59,7 +59,8 @@ Scheduler Job からの公開 Workflow 起動（`job_runner` 経由、発火枠�
 JSON / YAML export / import（import は常に新規 draft を作成）。
 
 **対象外**: 並列 Node / fork / AND join、Loop ネスト、任意の循環 Edge、任意コード Node、
-Agent Node ごとの prompt/model/tool 上書き、$ref/oneOf/再帰を含む JSON Schema、Workflow 独自の
+Agent Node ごとの system prompt / model / 許可ツール上書き（タスク指示文 `instruction` は
+§3.2 / §9.1 の範囲で指定可能）、$ref/oneOf/再帰を含む JSON Schema、Workflow 独自の
 長期 Artifact ストア、専用 worker、完了通知外部入口、zip / 一括 import / export、
 Template の版管理、既存 draft の置換 import、
 Workflow ごとの同時実行数制御、承認待ち Run の抑止・自動失効、非秘密の環境設定参照。
@@ -180,6 +181,7 @@ ui_position_json TEXT
 ```json
 {
   "agent_id": "agent_abc123",
+  "instruction": {"$ref": "run.inputs.instruction"},
   "inputs": {
     "task": {"$ref": "run.inputs.task"},
     "context": {"$ref": "nodes.cap_xxx.output.results"}
@@ -196,8 +198,13 @@ ui_position_json TEXT
 ```
 
 - `agent_id` は既存 `agents` テーブルの ID。
+- `instruction` は任意のタスク指示文。文字列リテラル、または実行時に文字列へ解決される
+  型付き参照（`$ref`、必要なら `pipe` 付き）を指定できる。`$expr` は指定できない。
+  参照先は structured 値に限り、narrative は渡せない。省略または空文字なら付加しない。
+  解決できない・解決結果が文字列でない場合、Agent 子 Run を作成せず Node を失敗させる。
 - `output_schema` は JSON Schema サブセット。
-- Node ごとの prompt/model/tool 上書きは v1 では行わない。
+- Agent Node ごとの system prompt / model / 許可ツールの上書きは行わない。実行時点の最新 Agent
+  設定が常に使われ、`instruction` は Agent へのタスク指示（送信メッセージ先頭）だけを担う。
 
 #### loop
 
@@ -296,6 +303,8 @@ Node 間のデータ連携は文字列テンプレート展開ではなく、以
 - `loop.state.<field_path>` — Loop Node 子グラフ内でのみ利用可能な反復状態。
 
 参照は静的検証で解決可能性を確認し、実行直前に値を解決してから Pydantic / JSON Schema で検証する。
+Agent Node の `instruction` も同じ型付き参照を受け付けるが、structured 値かつ解決結果が
+文字列であることを検証する（narrative は渡せない）。
 
 Capability 出力には出力契約クラス（`structured` / `receipt` / `mixed` / `opaque`）の
 参照境界と、値の種別（`value_kind`: `structured` / `receipt` / `narrative`）による taint-aware データフロー制限がある。
@@ -736,7 +745,11 @@ Run 作成時、`inputs_schema` の object property に `default` があり入�
 
 ### 9.1 実行フロー
 
-- Node 入力を `output_schema` を含むプロトコル指示と組み立てる。
+- Node 入力を `output_schema` を含むプロトコル指示と組み立てる。任意の `instruction` は
+  解決済み文字列をメッセージ先頭に置き、`inputs` の JSON とは分離する。
+- `instruction` は Agent 子 Run を作成する前に解決・型検証する。参照未解決・pipe 失敗・
+  文字列以外の解決結果は Node を `failed` にし、Agent セッション・子 Run を作成しない
+  （error Edge があればそちらへ進む）。
 - 選択された `agent_id` の最新設定（system prompt、model、許可ツール）で Agent 子 Run を作成する。
 - 子 Run ID を、作成直後・待機前に `workflow_run_nodes.child_kind = 'agent'` /
   `child_run_id` として保存する。タイムアウト・クラッシュ・取消・出力検証失敗でも参照を失わない。
@@ -1219,7 +1232,8 @@ one_shot_jobs（v58 で再構築）
 - 認証: 既存 Bearer トークン必須。localhost/tailnet 個人用途を継続。
 - Capability 信頼境界: Adapter 実装は既存のまま。Workflow は `InvocationContext` 経由で
   `activation_id` を渡すだけで、Capability 内部の権限は Capability 側に委ねる。
-- Agent 権限: 実行時点の最新 Agent 設定を使う。承認 UI で利用者に明示する。
+- Agent 権限: 実行時点の最新 Agent 設定を使う。承認 UI で利用者に明示する。Agent Node の
+  `instruction` はタスク指示文であり、system prompt / model / 許可ツール / 承認境界を変更しない。
 - 任意コード実行: v1 では追加しない。将来追加する場合は別 ADR + 品質ゲート必須。
 - LLM Node の外部送信: Revision に固定した `system_prompt`、解決済み `inputs`、
   `output_schema` のみを送る。API キーは Revision / Run に保存せず、provider 資格情報は実行時に
@@ -1234,7 +1248,9 @@ one_shot_jobs（v58 で再構築）
 2. Capability Node、Agent Node、Loop Node、Terminal Node、Loop Result Node を使える。
    加えて単発 LLM Node とテキスト組立 Node を使える。
 3. Capability / Agent 入力は schema 単一正本から生成されたフォームで入力できる。
-4. Agent Node の出力 schema を UI で定義・テンプレートから複製できる。
+4. Agent Node の出力 schema を UI で定義・テンプレートから複製できる。Agent Node には任意の
+   タスク指示文 `instruction` を文字列または `run.inputs.*` などの型付き参照で設定でき、
+   Run 作成時の入力として実行時に渡せる。
 5. 型付き参照（`run.inputs.*`、`nodes.<node_id>.output.*`、`loop.state.*`）で Node 間を連携できる。
 6. Loop Node が上限付きで反復し、反復状態を型付きで管理できる。
 7. `plan_required` Capability / Agent を含む Run は、Workflow の `skip_approval` が
@@ -1329,6 +1345,10 @@ one_shot_jobs（v58 で再構築）
 34. Run 入力 default: `inputs_schema` の object property の `default` は、入力にキーが無いとき
     補完してから検証・保存される。ネストした object にも適用し、明示値と `$ref` / `$expr` は
     上書きしない。
+35. Agent Node の `instruction`: 文字列または文字列に解決される structured 参照を指定でき、
+    Run 入力の値が Agent 子 Run のメッセージ先頭へ渡る。narrative 参照、非文字列、`$expr`、
+    解決不能な参照は検証または実行前検証で拒否され、Agent セッション・子 Run を作成しない。
+    Agent の system prompt / model / 許可ツールは変更しない。
 
 ## 20. MVP 対象外、将来拡張、未決事項、リスク
 
@@ -1338,7 +1358,7 @@ one_shot_jobs（v58 で再構築）
 - Loop ネスト
 - 任意の循環 Edge
 - 任意コード Node
-- Agent Node ごとの prompt/model/tool 上書き
+- Agent Node ごとの system prompt / model / 許可ツール上書き（タスク指示文 `instruction` は実装済み）
 - 単発 LLM Node へのツール binding・会話連結・画像 / ファイル添付（`llm` は JSON-only 単発）
 - $ref / oneOf / 再帰を含む JSON Schema
 - Workflow 独自の長期 Artifact ストア
@@ -1355,7 +1375,7 @@ one_shot_jobs（v58 で再構築）
 2. `$expr` への `pipe` 適用、`kind` の追加（算術・文字列・条件）、出力フォーマット指定。
 3. `pipe` 演算子の追加（regex、jsonpath、map、型変換、`filter` の複合条件）と pipe 途中の型推論。
 4. `text_template` の構造化出力・テンプレート部品化（include/macros）・sandbox 強化。
-5. Loop ネスト、Agent Node ごとの軽微な上書き、完了通知（軽量 outbox）。
+5. Loop ネスト、Agent Node ごとの system prompt / model / 許可ツール上書き、完了通知（軽量 outbox）。
 
 ### 20.3 未決事項
 

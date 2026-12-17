@@ -62,6 +62,8 @@ Agent の `context` に渡すのではなく、`nodes.<id>.output.recent_activit
 `receipt.report_truncated` が真になります。
 
 Agent Node と単発 LLM Node は `output_schema` を宣言するため、そのプロパティを型付きで参照できます。
+Agent Node の `instruction` にも文字列へ解決される structured の型付き参照を渡せます
+（`run.inputs.*` に束縛すれば Run 引数として実行時に指定できます。自由文 `narrative` は渡せません）。
 
 ## 解決のタイミング
 

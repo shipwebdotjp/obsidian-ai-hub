@@ -32,8 +32,9 @@ Capability に型付きで受け渡すフローは、線形モデルでは表現
 - **通常の Edge は循環不可**。反復は **Loop Node** が所有する非循環子グラフで表現する。
   Loop Node は反復状態 `loop.state`、継続条件、最大回数を持ち、ネストは v1 では禁止する。
 - **Agent Node** は既存 `agents` テーブルの `agent_id` を選ぶだけ。Node ごとの
-  prompt/model/tool 上書きはしない。実行時は選択 Agent の最新設定を使い、設定指紋を監査用に
-  記録する。Workflow の承認境界は Capability Policy と選択 Agent ID のみ固定する。
+  system prompt/model/tool 上書きはしない（タスク指示文は後述 Amendment で `instruction` に対応）。
+  実行時は選択 Agent の最新設定を使い、設定指紋を監査用に記録する。Workflow の承認境界は
+  Capability Policy と選択 Agent ID のみ固定する。
 - Node 間のデータ連携は **型付き参照**(`run.inputs.*`、`nodes.<node_id>.output.*`、
   `loop.state.*`)のみとし、文字列テンプレート展開は採用しない。
 - **冪等実行境界**: Capability Adapter の実行契約に `InvocationContext` を追加し、
@@ -73,7 +74,7 @@ Capability に型付きで受け渡すフローは、線形モデルでは表現
 
 - **線形 Step モデルを維持する**: 計画→レビュー→改稿の反復を前進分岐 + 同一 Step 反復で無理に表現すると、Reviewer 出力を Planner 入力に戻す構造が曖昧になり、データフローも追いにくい。不採用。
 - **一般 DAG + 自由な循環 Edge を許可する**: 無限ループ・停止不能 Run のリスクが高く、個人用途での運用負荷が大きい。反復は Loop Node に閉じることで、終了条件・上限・状態が局所化される。不採用。
-- **Agent Node ごとに prompt/model を上書き可能にする**: Agent 設定の正本を `agents` テーブルに保つため、Node ごとの上書きは v1 では導入しない。必要なら将来、Node レベルの override 承認を含む ADR で検討。
+- **Agent Node ごとに system prompt/model/tool を上書き可能にする**: Agent 設定の正本を `agents` テーブルに保つため、Node ごとの上書きは v1 では導入しない（タスク指示文 `instruction` は後述 Amendment の範囲で追加）。必要なら将来、Node レベルの override 承認を含む ADR で検討。
 - **Agent 設定を承認時点で固定する**: 既存 Task Agent と同じ安全性だが、Workflow は「利用者が選んだ流れを再現する」用途であり、Agent 改善を即活かす方が価値が高い。Agent 内部設定の変更は Workflow 承認範囲外の技術的権限とみなし、指紋監査で運用カバーする。不採用。
 - **activation_id を inputs JSON に注入する**: 既存 Pydantic schema が未知フィールドを拒否し得るため、実行契約を拡張して InvocationContext として渡す方を採用。不採用。
 
@@ -81,7 +82,7 @@ Capability に型付きで受け渡すフローは、線形モデルでは表現
 
 **範囲**: Workflow / Revision / Node / Edge / Loop 子グラフの保存・検証、Capability Node、Agent Node(JSON Schema サブセット、Agent 選択)、Loop Node(非ネスト)、terminal/loop_result Node、型付き inputs_schema、型付き参照、条件付き排他的分岐、OR 合流、承認(`waiting_approval`)、HITL wait(`waiting_hitl`)、`needs_attention`/`waiting_attention`、中断・明示再開・キャンセル、効果契約による動的完了判定、Event 監査、redaction・30 日保持、バックエンド API、後続フェーズで GUI / SSE を実装。
 
-**対象外(将来拡張)**: 並列 Node / fork / AND join、Loop ネスト、任意の循環 Edge、任意コード Node、Agent Node ごとの prompt/model/tool 上書き、$ref/oneOf/再帰を含む JSON Schema、Workflow 独自の長期 Artifact ストア、専用 worker、完了通知外部入口、定義のインポート/エクスポート。
+**対象外(将来拡張)**: 並列 Node / fork / AND join、Loop ネスト、任意の循環 Edge、任意コード Node、Agent Node ごとの system prompt/model/tool 上書き、$ref/oneOf/再帰を含む JSON Schema、Workflow 独自の長期 Artifact ストア、専用 worker、完了通知外部入口、定義のインポート/エクスポート。
 
 ## Consequences
 
@@ -107,7 +108,7 @@ Capability に型付きで受け渡すフローは、線形モデルでは表現
 ## 将来見直す条件
 
 - Loop ネストや並列 Node の実需要が発生した時。
-- Agent Node ごとの prompt/model/tool 上書きが必要になった時。
+- Agent Node ごとの system prompt/model/tool 上書きが必要になった時。
 - `needs_attention` の人間対応が頻発し、自動化または別の停止ポリシーが必要になった時。
 - 承認待ち Run の蓄積が運用負荷になり、抑止・期限・自動失効のいずれかが必要になった時。
 - Workflow ごとの同時実行数制御や動的な日時入力テンプレートの実需要が発生した時。
@@ -438,6 +439,53 @@ Run 詳細から実行ログを辿れなかった。既存 `llm_call_logs.run_id
 - 委譲先 Agent は独立した Run を持たないため、委譲内の呼び出しは委譲元 Run にまとまる。
 - `agent_run_id` は外部キーではないため、Agent Run の TTL 削除後にログ行だけが残り得る。
   既存の `run_id` と同じく、30 日のログ保持を正とする。
+
+## Amendment (Agent Node の任意タスク指示文 `instruction`)
+
+Status: Accepted (2026-12-17)。
+
+Agent Node は選択した Agent の system prompt・model・許可ツールを使う設計を維持しつつ、
+Node ごとのタスク指示文（「何をしてほしいか」）を `inputs` の処理対象データと分けて
+指定できなかった。Run ごとに指示文を変えたいという実需要があるため、型付き参照の枠組みに
+乗せて任意の `instruction` を追加する。
+
+### 決定
+
+- **Agent Node 設定に任意の `instruction` を追加する。** 文字列リテラル、または実行時に
+  文字列へ解決される型付き参照（`run.inputs.*` / `nodes.<id>.output.*` / `loop.state.*` 等、
+  必要なら `pipe` 付き）を指定できる。`$expr` は指定できない。省略・`null`・空文字は
+  指示文なしとして従来どおり動作する。
+- **structured のみを受け付ける。** `instruction` は `inputs` と同じ taint 境界に従い、
+  narrative（自由文レポート等）は参照できない。Node の `instruction` 参照は実行直前に
+  解決し、文字列でなければ Agent セッション・子 Run を作成せず Node を失敗させる。
+- **Agent の権限・設定正本は変更しない。** system prompt・model・許可ツール・Capability
+  承認境界は従来どおり `agents` テーブルと Agent ID が正本であり、`instruction` は
+  Agent へ送るタスク指示メッセージの先頭に付加するだけとする。承認要否・設定指紋の扱いも
+  変更しない。
+- **Run 単位の変更は既存の `inputs_schema` で行う。** Revision が入力項目を宣言し、Node の
+  `instruction` を `run.inputs.<field>` に束縛する。これにより Run 入力フォーム・スナップショット・
+  Rerun・Scheduler・Definition Package・監査の既存経路をそのまま使える。
+- **UI はエディタの Agent Node 設定に `instruction` 欄（リテラル / 参照切替）を追加する。**
+  実行入力フォームは `inputs_schema` から生成される既存の仕組みを再利用する。
+- **DB migration は不要。** Node config の JSON に任意キーが増えるだけで、既存の Agent Node・
+  テンプレート・Run の動作は変わらない。
+
+### 操作シナリオ契約
+
+| 段階 | 入力と正本 | 識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 定義 | Agent Node `instruction`（リテラルまたは型付き参照） | `node_id` | Revision graph snapshot | 静的検証 | 参照不備・非文字列・narrative・`$expr` は公開不可 | なし |
+| Run 作成 | `inputs_schema` の型付き入力 | `run_id` | Run inputs snapshot | Workflow worker | schema 不一致は Run を作らず拒否 | なし |
+| Node 開始 | 解決済み `instruction` と `inputs` | `activation_id` | `workflow_run_nodes` / Agent 子 Run | Agent 実行 | 解決不能・文字列以外は子 Run を作らず Node 失敗 | Agent 子 Run の LLM 送信・ツール実行 |
+| 再実行 | Run snapshot と新しい `inputs` | 新 `run_id` | 新 Run snapshot | Workflow worker | 同上 | 同上 |
+
+### 残余リスク
+
+- `instruction` は Agent へのユーザーメッセージ先頭に渡るため、Run 入力を編集できる利用者は
+  その Run のタスク指示を変えられる。これは既存の `inputs` を実行時に指定できることと同じ
+  権限範囲であり、Agent の system prompt・許可ツール・承認境界は変えない。
+- `instruction` の解決は Agent 子 Run 作成前だが、解決後の Agent 呼び出し途中の取消は既存の
+  非冪等 Node と同じ `needs_attention` 規則に従う。
 
 ## 関連文書
 

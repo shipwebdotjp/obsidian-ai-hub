@@ -16,7 +16,7 @@ title: 制約とトラブルシューティング
 | 通常 Edge の循環 | 不可 |
 | 並列 Node / fork / AND join | 不可（OR 合流のみ） |
 | 任意コード Node | 不可 |
-| Agent Node ごとの prompt / model / tool 上書き | 不可 |
+| Agent Node ごとの system prompt / model / 許可ツール上書き | 不可（タスク指示文 `instruction` は指定可能） |
 | Agent Node の子 Run 待機 | 1800 秒（30 分）まで。子 Run が `waiting_user` の間は待機を延長 |
 | Workflow 全体のタイムアウト | なし（各 Capability / 子 Run のタイムアウトに従う） |
 | テキスト組立のテンプレート本文 | UTF-8 で **16 KiB** |

@@ -151,6 +151,109 @@ describe("graphModel", () => {
     expect(issues.some((issue) => issue.code === "agent_id_required")).toBe(true);
   });
 
+  it("validates the optional agent instruction shape", () => {
+    const end = node("end", "terminal", { outcome: "success" });
+    const issuesFor = (instruction: unknown) =>
+      validateGraphShape(
+        [
+          node("agent", "agent", { agent_id: "a1", instruction }),
+          end,
+        ],
+        [edge("e1", "agent", "end")],
+        {
+          type: "object",
+          properties: {
+            instruction: { type: "string" },
+            count: { type: "integer" },
+          },
+        },
+      );
+    expect(issuesFor("plan only")).toEqual([]);
+    expect(issuesFor({ $ref: "run.inputs.instruction" })).toEqual([]);
+    expect(
+      issuesFor(3).some((issue) => issue.code === "agent_instruction"),
+    ).toBe(true);
+    expect(
+      issuesFor({ $ref: "" }).some(
+        (issue) => issue.code === "agent_instruction",
+      ),
+    ).toBe(true);
+    expect(
+      issuesFor({ $ref: "run.inputs.missing" }).some(
+        (issue) => issue.code === "reference_scope",
+      ),
+    ).toBe(true);
+    expect(
+      issuesFor({
+        $ref: "run.inputs.instruction",
+        pipe: [{ op: "not-an-op" }],
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      issuesFor({ $ref: "run.inputs.count" }).some(
+        (issue) => issue.code === "agent_instruction",
+      ),
+    ).toBe(true);
+    expect(
+      issuesFor({
+        $ref: "run.inputs.count",
+        pipe: [{ op: "default", args: { value: "x" } }],
+      }),
+    ).toEqual([]);
+  });
+
+  it("filters agent instruction reference candidates to strings", () => {
+    const agent = node("agent", "agent", { agent_id: "a1" });
+    const groups = buildReferenceGroups([agent], null, {
+      type: "object",
+      properties: {
+        instruction: { type: "string" },
+        mode: { type: "string", enum: ["a", "b"] },
+        count: { type: "integer" },
+      },
+    }, { acceptedKinds: ["structured"], acceptedTypes: ["string"] });
+    const paths = groups.flatMap((group) =>
+      group.fields.map((field) => field.path),
+    );
+    expect(paths).toContain("run.inputs.instruction");
+    expect(paths).toContain("run.inputs.mode");
+    expect(paths).not.toContain("run.inputs.count");
+  });
+
+  it("checks capability output types for agent instructions", () => {
+    const cap = node("cap", "capability", {
+      capability_key: "custom_cap",
+      inputs: {},
+      fail_on_output_mismatch: true,
+    });
+    const agent = node("agent", "agent", {
+      agent_id: "a1",
+      instruction: { $ref: "nodes.cap.output.count" },
+    });
+    const end = node("end", "terminal", { outcome: "success" });
+    const issues = validateGraphShape(
+      [cap, agent, end],
+      [edge("e1", "cap", "agent"), edge("e2", "agent", "end")],
+      { type: "object" },
+      undefined,
+      {
+        capabilityOutputSchemas: {
+          custom_cap: {
+            type: "object",
+            properties: { count: { type: "integer" } },
+            required: ["count"],
+          },
+        },
+      },
+    );
+    expect(
+      issues.some(
+        (issue) =>
+          issue.code === "agent_instruction" && issue.nodeId === "agent",
+      ),
+    ).toBe(true);
+  });
+
   it("validates reference scope and accepts indexed run inputs", () => {
     const nodes = [
       node("a", "capability", {

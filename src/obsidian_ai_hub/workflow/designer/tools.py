@@ -59,13 +59,13 @@ class RemoveNodeInput(BaseModel):
 
 class SetNodeConfigInput(BaseModel):
     node_id: str = Field(description="対象の Node ID")
-    node_config: dict[str, Any] = Field(description="設定する config オブジェクト")
+    node_config: dict[str, Any] = Field(description="設定する config オブジェクト（Agent Node の任意タスク指示文は instruction）")
 
 
 class BindFieldInput(BaseModel):
     node_id: str = Field(description="対象の Node ID")
     field_path: str = Field(
-        description="設定対象フィールドのドット指定パス（例: 'inputs.vault_path', 'inputs.prompt', 'template'）"
+        description="設定対象フィールドのドット指定パス（例: 'inputs.vault_path', 'inputs.prompt', 'instruction', 'template'）"
     )
     value: Any = Field(
         description="設定する値（リテラル、型付き参照 {'$ref': 'nodes.<id>.output.<field>'}、式 {'$expr': {...}}、pipe 付き参照 {'$ref': '...', 'pipe': [...]}）"

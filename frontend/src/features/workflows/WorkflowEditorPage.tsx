@@ -23,6 +23,7 @@ import { workflowDetailPath, workflowRunPath } from "../../constants/routes";
 import { getApiErrorMessage } from "../../utils/error";
 import { revisionStatusLabel } from "./revisionLabels";
 import ConditionEditor from "./ConditionEditor";
+import AgentInstructionEditor from "./AgentInstructionEditor";
 import InputsSchemaForm from "./InputsSchemaForm";
 import SchemaAuthoringForm from "./SchemaAuthoringForm";
 import StructuredValueEditor from "./StructuredValueEditor";
@@ -223,8 +224,19 @@ export default function WorkflowEditorPage() {
     return map;
   }, [capabilities]);
   const localIssues: GraphIssue[] = useMemo(
-    () => validateGraphShape(nodes, edges, inputsSchema, targetSchemas),
-    [nodes, edges, inputsSchema, targetSchemas],
+    () =>
+      validateGraphShape(nodes, edges, inputsSchema, targetSchemas, {
+        capabilityOutputSchemas,
+        capabilityOutputFieldContracts,
+      }),
+    [
+      nodes,
+      edges,
+      inputsSchema,
+      targetSchemas,
+      capabilityOutputSchemas,
+      capabilityOutputFieldContracts,
+    ],
   );
 
   const [textTemplateSamples, setTextTemplateSamples] = useState<
@@ -1022,6 +1034,36 @@ export default function WorkflowEditorPage() {
                       </option>
                     ))}
                   </select>
+                  <div className="space-y-1">
+                    <span className="block text-slate-700">
+                      instruction（任意）
+                    </span>
+                    <AgentInstructionEditor
+                      testIdPrefix="agent-instruction"
+                      value={selectedNode.config.instruction}
+                      onChange={(value) =>
+                        updateNodeConfig({ instruction: value })
+                      }
+                      referenceGroups={buildReferenceGroups(
+                        nodes,
+                        scopeOf(selectedNode),
+                        inputsSchema,
+                        {
+                          excludeNodeId: selectedNode.node_id,
+                          capabilityOutputSchemas,
+                          capabilityOutputFieldContracts,
+                          acceptedKinds: ["structured"],
+                          acceptedTypes: ["string"],
+                        },
+                      )}
+                    />
+                    <p className="text-[10px] leading-tight text-slate-500">
+                      実行時に Run 引数から渡すには、入力 Schema に項目（例:
+                      instruction）を作り、参照 run.inputs.instruction
+                      を選びます。system prompt・model・許可ツールは選択した
+                      Agent の設定が使われます。
+                    </p>
+                  </div>
                   <div className="space-y-1">
                     <span className="block text-slate-700">inputs</span>
                     <StructuredValueEditor

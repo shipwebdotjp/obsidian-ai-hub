@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 from obsidian_ai_hub.tasks.execution import (
     CANCEL_CERTAINTY_CANCELLED,
@@ -281,10 +281,16 @@ class DefaultNodeRunner:
         config = node.get("config") or {}
         agent_id = str(config.get("agent_id") or "")
         output_schema = config.get("output_schema")
+        instruction = config.get("instruction")
+        if instruction is not None and not isinstance(instruction, str):
+            return NodeOutcome(
+                status="failed",
+                error="Agent Node の instruction は文字列が必要です",
+            )
         agent = agent_store.get_agent(agent_id)
         if agent is None:
             return NodeOutcome(status="failed", error=f"Agent '{agent_id}' が存在しません")
-        content = self._build_agent_content(inputs, output_schema)
+        content = self._build_agent_content(inputs, output_schema, instruction)
         session = agent_store.create_session(
             agent_id, title=f"Workflow {context['run_id']}"[:60], source="workflow"
         )
@@ -448,14 +454,21 @@ class DefaultNodeRunner:
             )
 
     @staticmethod
-    def _build_agent_content(inputs: dict[str, Any], output_schema: Any) -> str:
+    def _build_agent_content(
+        inputs: dict[str, Any],
+        output_schema: Any,
+        instruction: Optional[str] = None,
+    ) -> str:
         schema_text = json.dumps(output_schema or {}, ensure_ascii=False)
-        return (
+        protocol = (
             "以下の入力に対して作業し、結果を JSON object のみで出力してください。\n"
             f"入力: {json.dumps(inputs, ensure_ascii=False)}\n"
             f"期待する JSON Schema: {schema_text}\n"
             "出力は JSON 以外のテキストを含めないでください。"
         )
+        if instruction:
+            return f"{instruction}\n\n{protocol}"
+        return protocol
 
     # --- llm ---------------------------------------------------------------
 

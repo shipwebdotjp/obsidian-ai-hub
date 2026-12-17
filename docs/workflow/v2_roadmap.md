@@ -71,7 +71,8 @@ Node** で意図的に採用しなかった拡張余地と、Workflow 全体の�
   再実行元で追えるようにする。運用課題。
 - **Agent Node の構造化出力の堅牢化** — JSON 不適合時の限定修復再試行、失敗表示の改善。
 - **Loop ネスト / 並列 fork / AND join** — 制御構造の再設計。安全境界と検証が重くなる。
-- **Agent Node ごとの prompt / model / tool 上書き** — 承認境界を含む ADR が必要。
+- **Agent Node ごとの system prompt / model / tool 上書き** — 承認境界を含む ADR が必要。
+  タスク指示文は任意の `instruction`（文字列または型付き参照）として実装済み。
 - **複雑な JSON Schema（`$ref` / `oneOf` / 再帰）** — 検証器と Editor の再設計。
 - **任意コード Node** — v1 では追加しない。追加時は別 ADR と不可逆操作の品質ゲートが必須。
 - **Workflow ごとの同時実行数制御・承認待ち Run の抑止/自動失効** — 運用ポリシー。

@@ -33,6 +33,7 @@ Status: Accepted。仕様は実装済みで、変更は specification.md と ADR
 | 「Amendment (会話型 Agent と単発 LLM Node の責務分離)」 | 会話を持たない単発 `llm` Node の追加 |
 | 「Amendment (Capability Node の strict 出力)」 | `fail_on_output_mismatch` による出力契約違反時の Node 失敗 |
 | 「Amendment (Gmail 下書き `gmail_create_draft` の receipt Capability 化)」 | Gmail 下書きの receipt Capability 昇格、narrative 制限、Request Key 安定化、needs_attention 停止規則 |
+| 「Amendment (Agent Node の任意タスク指示文 `instruction`)」 | Agent Node の任意タスク指示文を文字列または型付き参照で指定（Agent 設定・承認境界は不変） |
 
 ## 設計上の要点
 
@@ -43,6 +44,8 @@ Status: Accepted。仕様は実装済みで、変更は specification.md と ADR
 - Node 間のデータ連携は型付き参照（`run.inputs.*`、`nodes.<node_id>.output.*`、`loop.state.*`）のみ。
 - Capability Adapter には `InvocationContext`（`activation_id` 含む）を渡す。
 - Agent Node は既存 `agents` テーブルから選択し、実行時点の最新設定を使う。設定指紋は監査用に保存。
+  任意のタスク指示文 `instruction` は文字列または型付き参照で指定でき、`run.inputs.*` に
+  束縛すれば Run の引数として実行時に渡せる（system prompt・model・許可ツールは上書きしない）。
 - 単発 LLM Node（`llm`）は会話・ツールを持たず、承認対象外。入力と `output_schema` だけを送り、
   出力を JSON Schema で検証して型付きで渡す（[ADR amendment](adr/workflow-graph-and-agent-node.md#amendment-会話型-agent-と単発-llm-node-の責務分離)）。
 - 承認は Capability Policy + 選択 Agent ID の範囲で行う。Agent 内部設定の変更は再承認しない。

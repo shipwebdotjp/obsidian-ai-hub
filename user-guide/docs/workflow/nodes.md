@@ -69,6 +69,7 @@ HITL へ質問を登録し、人間が回答するまで Node を `waiting_hitl`
 ```json
 {
   "agent_id": "agent_abc123",
+  "instruction": {"$ref": "run.inputs.instruction"},
   "inputs": {
     "task": {"$ref": "run.inputs.task"},
     "context": {"$ref": "nodes.<capability_node_id>.output.results"}
@@ -84,7 +85,17 @@ HITL へ質問を登録し、人間が回答するまで Node を `waiting_hitl`
 }
 ```
 
-- `agent_id` は既存 Agent の ID。**Node ごとの prompt / model / tool 上書きはできません。**
+- `agent_id` は既存 Agent の ID。**system prompt / model / 許可ツールは選択した Agent の設定が使われ、
+  Node ごとに上書きはできません。**
+- `instruction`（任意）は Agent へのタスク指示文です。文字列リテラル、または
+  [型付き参照](data-flow.md)（`run.inputs.<field>`、`nodes.<id>.output.<field>`、`loop.state.*` 等。
+  必要なら `pipe` 付き）で指定します。`$expr` は指定できません。
+  - Run 作成時の引数として渡すには、入力 Schema に文字列項目（例: `instruction`）を作り、
+    `{"$ref": "run.inputs.instruction"}` を指定します。Run の入力フォームに表示されます。
+  - 参照先は structured の値に限ります（自由文 `narrative` は渡せません）。解決できない参照や
+    文字列以外の値は Agent 子 Run を作る前に Node を失敗させます。
+  - 省略・空文字なら従来どおり `inputs` だけが送られます。`instruction` は `inputs` の JSON とは
+    分けて送信メッセージの先頭に付きます。
 - `output_schema` は必須で、JSON Schema サブセット（`object` / `properties` / `required`、primitive、`enum`、配列）のみ許可されます。
 - 実行時は Agent の最新設定が使われ、開始時点の設定指紋が監査用に記録されます。
 - Agent の最終出力が `output_schema` に合わない場合、Node は失敗します。

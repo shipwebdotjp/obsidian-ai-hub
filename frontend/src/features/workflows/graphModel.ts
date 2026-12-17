@@ -395,10 +395,14 @@ export function capabilityMixedReferenceFields(
  */
 export function filterReferenceGroups(
   groups: ReferenceGroup[],
-  filter: { acceptedKinds?: string[]; conditionOnly?: boolean } = {},
+  filter: {
+    acceptedKinds?: string[];
+    acceptedTypes?: string[];
+    conditionOnly?: boolean;
+  } = {},
 ): ReferenceGroup[] {
-  const { acceptedKinds, conditionOnly } = filter;
-  if (!acceptedKinds && !conditionOnly) return groups;
+  const { acceptedKinds, acceptedTypes, conditionOnly } = filter;
+  if (!acceptedKinds && !acceptedTypes && !conditionOnly) return groups;
   return groups
     .map((group) => ({
       label: group.label,
@@ -411,8 +415,14 @@ export function filterReferenceGroups(
           return true;
         }
         if (acceptedKinds) {
-          if (field.kind === undefined) return true;
-          return acceptedKinds.includes(field.kind);
+          if (field.kind !== undefined && !acceptedKinds.includes(field.kind)) {
+            return false;
+          }
+        }
+        if (acceptedTypes) {
+          if (field.type !== undefined && !acceptedTypes.includes(field.type)) {
+            return false;
+          }
         }
         return true;
       }),
@@ -530,7 +540,7 @@ export function schemaReferenceFields(
     return fields;
   }
   if (field.enum) {
-    return [{ path: basePath, type: "enum", description }];
+    return [{ path: basePath, type: field.type ?? "enum", description }];
   }
   return [{ path: basePath, type: field.type ?? "object", description }];
 }
@@ -875,6 +885,7 @@ export function buildReferenceGroups(
       Record<string, MixedOutputFieldContract>
     >;
     acceptedKinds?: string[];
+    acceptedTypes?: string[];
     conditionOnly?: boolean;
   } = {},
 ): ReferenceGroup[] {
@@ -924,9 +935,10 @@ export function buildReferenceGroups(
     fields.push({ path: "loop.iteration", type: "integer" });
     groups.push({ label: "Loop 状態", fields });
   }
-  if (options.acceptedKinds || options.conditionOnly) {
+  if (options.acceptedKinds || options.acceptedTypes || options.conditionOnly) {
     return filterReferenceGroups(groups, {
       acceptedKinds: options.acceptedKinds,
+      acceptedTypes: options.acceptedTypes,
       conditionOnly: options.conditionOnly,
     });
   }
@@ -1026,6 +1038,13 @@ export function validateGraphShape(
   edges: WorkflowEdge[],
   inputsSchema: Record<string, unknown>,
   targetSchemas?: Record<string, WorkflowSchemaField>,
+  options: {
+    capabilityOutputSchemas?: Record<string, WorkflowSchemaField>;
+    capabilityOutputFieldContracts?: Record<
+      string,
+      Record<string, MixedOutputFieldContract>
+    >;
+  } = {},
 ): GraphIssue[] {
   const issues: GraphIssue[] = [];
   const byId = new Map(nodes.map((node) => [node.node_id, node]));
@@ -1082,6 +1101,36 @@ export function validateGraphShape(
         message: "agent_id が必要です",
         nodeId: node.node_id,
       });
+    }
+    if (
+      node.node_type === "agent" &&
+      config.instruction !== undefined &&
+      config.instruction !== null &&
+      typeof config.instruction !== "string"
+    ) {
+      const instructionPath = referencePath(config.instruction);
+      if (instructionPath === null || !instructionPath.trim()) {
+        issues.push({
+          code: "agent_instruction",
+          message: "agent.instruction は文字列または型付き参照が必要です",
+          nodeId: node.node_id,
+        });
+      } else if (referencePipe(config.instruction).length === 0) {
+        const declaredType =
+          referenceSchemaAt(nodes, instructionPath, inputsSchema, {
+            scopeId: scopeOf(node),
+            capabilityOutputSchemas: options.capabilityOutputSchemas,
+            capabilityOutputFieldContracts:
+              options.capabilityOutputFieldContracts,
+          })?.type ?? null;
+        if (declaredType !== null && declaredType !== "string") {
+          issues.push({
+            code: "agent_instruction",
+            message: `agent.instruction は string を返す参照が必要です（'${declaredType}'）`,
+            nodeId: node.node_id,
+          });
+        }
+      }
     }
     if (node.node_type === "llm") {
       const provider = String(config.provider ?? "");
@@ -1246,14 +1295,14 @@ export function validateGraphShape(
   for (const node of nodes) {
     const scope = scopeOf(node);
     const scopeIds = (scopes.get(scope) ?? []).map((n) => n.node_id);
+    const nodeConfig = node.config as Record<string, unknown>;
+    const instructionConfig =
+      node.node_type === "agent" ? nodeConfig.instruction : undefined;
     const references = [
-      ...collectReferences((node.config as Record<string, unknown>).inputs),
-      ...collectReferences(
-        (node.config as Record<string, unknown>).input_mapping,
-      ),
-      ...collectReferences(
-        (node.config as Record<string, unknown>).output_mapping,
-      ),
+      ...collectReferences(nodeConfig.inputs),
+      ...collectReferences(nodeConfig.input_mapping),
+      ...collectReferences(nodeConfig.output_mapping),
+      ...collectReferences(instructionConfig),
     ];
     for (const ref of references) {
       const issue = validateReference(ref, {
@@ -1264,9 +1313,10 @@ export function validateGraphShape(
       if (issue) issues.push({ ...issue, nodeId: node.node_id });
     }
     const pipes = [
-      ...collectPipes((node.config as Record<string, unknown>).inputs),
-      ...collectPipes((node.config as Record<string, unknown>).input_mapping),
-      ...collectPipes((node.config as Record<string, unknown>).output_mapping),
+      ...collectPipes(nodeConfig.inputs),
+      ...collectPipes(nodeConfig.input_mapping),
+      ...collectPipes(nodeConfig.output_mapping),
+      ...collectPipes(instructionConfig),
     ];
     for (const pipe of pipes) {
       for (const issue of validatePipe(pipe)) {

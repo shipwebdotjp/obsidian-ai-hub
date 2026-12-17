@@ -513,6 +513,12 @@ class GraphBuilder:
                     destination={"kind": "agent-input"},
                 )
             )
+            errors.extend(
+                self._check_and_apply_strict_references(
+                    config.get("instruction"),
+                    destination={"kind": "agent-input"},
+                )
+            )
             return errors
         if node_type == "text_template":
             errors.extend(

@@ -99,7 +99,7 @@ Node を選択すると、右パネルに対応する設定欄が表示されま
 | 種別 | 設定項目 |
 | --- | --- |
 | `capability` | `capability_key`（選択）、`target`（target を持つ Capability のみ。委譲先 Agent / 対象 Project を選択）、`inputs`（Capability の入力スキーマから生成。要承認は選択肢に表示）、`retry.max_attempts`、`fail_on_output_mismatch`（strict。指定できる Capability のみ） |
-| `agent` | `agent_id`（選択）、`inputs`（構造化エディタ。キーを追加し、各値は値か参照）、`output_schema`（スキーマ作成フォーム） |
+| `agent` | `agent_id`（選択）、`instruction`（任意。複数行の文字列か型付き参照を切替）、`inputs`（構造化エディタ。キーを追加し、各値は値か参照）、`output_schema`（スキーマ作成フォーム） |
 | `llm` | `provider`（選択）、`model`、`system_prompt`、`max_tokens`、`reasoning_effort`（対応 provider のみ）、`inputs`（構造化エディタ。各値は値か参照）、`input_flow_contracts`（narrative を受理する入力変数）、`output_schema`（スキーマ作成フォーム） |
 | `loop` | `state_schema`（スキーマ作成フォーム）、`input_mapping`（`state_schema` から生成。各値は値か参照）、`max_iterations`、`entry_node_id`、`continuation_condition`（条件エディタ） |
 | `loop_result` | `output_mapping`（親 Loop の `state_schema` から生成。各値は値か参照） |
@@ -115,6 +115,10 @@ Node を選択すると、右パネルに対応する設定欄が表示されま
   （target に型付き参照は使えません）。
 - `agent` の `inputs` はスキーマを持たない自由形式です。キーを追加し、各値は複数行対応の
   テキスト入力か **参照**（型付き参照）を選べます。`task` / `context` は入力候補として表示されます。
+  `instruction` は任意のタスク指示文で、複数行の文字列か **参照** を切り替えて編集できます。
+  Run 引数として実行時に変えたい場合は、入力 Schema に項目を作って `run.inputs.<名前>` を
+  参照し、**実行入力** フォームから値を渡します。system prompt・model・許可ツールは選択した
+  Agent の設定が使われます。
 - `llm` の `inputs` も自由形式です。`reasoning_effort` は provider が `openai` / `ollama` /
   `opencode_go` のときだけ表示され、それ以外へ切り替えると消えます。`output_schema` は必須で、
   この schema が後続 Node の出力参照候補になります。

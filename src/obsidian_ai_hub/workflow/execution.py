@@ -336,27 +336,21 @@ class WorkflowEngine:
             # A reference/pipe/date-expression failure fails this Node (so an
             # error Edge can route) before any external call (spec §3.7).
             error = f"入力の解決に失敗しました: {exc}"
-            workflow_store.upsert_run_node(
-                run_id=run_id,
-                node_id=node_id,
-                activation_id=activation_id,
-                attempt=1,
-                status="failed",
-                error_summary=error,
-                conn=self._conn,
+            return self._fail_node_before_run(
+                run_id, node_id, activation_id, error
             )
-            workflow_store.append_event(
-                run_id,
-                "node_failed",
-                {
-                    "node_id": node_id,
-                    "activation_id": activation_id,
-                    "attempt": 1,
-                    "error": error,
-                },
-                conn=self._conn,
+        try:
+            instruction = self._resolve_node_instruction(
+                config.get("instruction"),
+                loop_state=loop_state,
+                loop_input=loop_input,
+                loop_iteration=loop_iteration,
             )
-            return NodeOutcome(status="failed", error=error)
+        except (KeyError, ValueError) as exc:
+            error = f"指示文の解決に失敗しました: {exc}"
+            return self._fail_node_before_run(
+                run_id, node_id, activation_id, error
+            )
 
         resumed = self._resume_waiting_state(run_id, node, activation_id)
         if resumed is not None:
@@ -394,8 +388,18 @@ class WorkflowEngine:
                 conn=self._conn,
             )
             context = self._context(run_id, node, activation_id, attempt, iteration_context)
+            runner_node = node
+            if instruction is not None:
+                # Runners receive resolved values, not expression configs. The
+                # stored graph snapshot keeps the original reference.
+                runner_node = {
+                    **node,
+                    "config": {**config, "instruction": instruction},
+                }
             try:
-                outcome = self._runner.run(node=node, inputs=resolved, context=context)
+                outcome = self._runner.run(
+                    node=runner_node, inputs=resolved, context=context
+                )
             except Exception as exc:  # noqa: BLE001 - surfaced as node failure
                 logger.exception("Workflow node '%s' crashed", node_id)
                 outcome = NodeOutcome(status="failed", error=str(exc))
@@ -984,6 +988,58 @@ class WorkflowEngine:
             reference_time=self._reference_time,
         )
         return resolved if isinstance(resolved, dict) else {}
+
+    def _resolve_node_instruction(
+        self,
+        value: Any,
+        *,
+        loop_state: Optional[dict[str, Any]] = None,
+        loop_input: Optional[dict[str, Any]] = None,
+        loop_iteration: Optional[int] = None,
+    ) -> Optional[str]:
+        if value is None:
+            return None
+        resolved = resolve_value(
+            value,
+            run_inputs=self._run_inputs,
+            node_outputs=self._node_outputs,
+            loop_state=loop_state,
+            loop_input=loop_input,
+            loop_iteration=loop_iteration,
+            reference_time=self._reference_time,
+        )
+        if not isinstance(resolved, str):
+            raise ValueError("instruction は文字列に解決される必要があります")
+        return resolved
+
+    def _fail_node_before_run(
+        self,
+        run_id: str,
+        node_id: str,
+        activation_id: str,
+        error: str,
+    ) -> NodeOutcome:
+        workflow_store.upsert_run_node(
+            run_id=run_id,
+            node_id=node_id,
+            activation_id=activation_id,
+            attempt=1,
+            status="failed",
+            error_summary=error,
+            conn=self._conn,
+        )
+        workflow_store.append_event(
+            run_id,
+            "node_failed",
+            {
+                "node_id": node_id,
+                "activation_id": activation_id,
+                "attempt": 1,
+                "error": error,
+            },
+            conn=self._conn,
+        )
+        return NodeOutcome(status="failed", error=error)
 
     def _evaluate(self, condition: dict[str, Any]) -> bool:
         return evaluate_condition(

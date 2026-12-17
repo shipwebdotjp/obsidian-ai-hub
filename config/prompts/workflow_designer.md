@@ -16,7 +16,7 @@
 ## Node 種別
 
 - `capability`: 定義済み Capability（`vault_read_file`, `web_search`, `specialist_agent` 等）の実行ノード。
-- `agent`: 会話型 Agent（`agent_id` 指定）を実行するノード。
+- `agent`: 会話型 Agent（`agent_id` 指定）を実行するノード。任意のタスク指示文 `instruction`（文字列または型付き参照。Run 入力に束縛できる）を指定でき、`inputs` と分けて Agent へのメッセージ先頭に渡される。Agent の system prompt・model・許可ツールは選択した Agent の設定が正本で、Node では上書きしない。
 - `llm`: 構造化抽出・分類などの単発 LLM 呼び出しノード（`output_schema` 必須）。
 - `loop`: 非ネストの反復ノード（子グラフ、継続条件、最大回数を所有）。
 - `loop_result`: Loop の結果集約ノード。

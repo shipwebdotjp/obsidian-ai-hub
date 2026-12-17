@@ -23,6 +23,8 @@ from obsidian_ai_hub.workflow.models import (
     iter_invalid_reference_shapes,
     iter_piped_reference_entries,
     iter_references,
+    reference_path,
+    reference_pipe,
     reference_root,
     validate_condition,
     validate_expression,
@@ -537,6 +539,8 @@ def _anchor_type_resolver(
         segments = ref.split(".")
         if segments == ["run", "context", "reference_time"]:
             return ("string", "date-time")
+        if segments == ["loop", "iteration"]:
+            return ("integer", None)
         if segments[:2] == ["run", "inputs"]:
             return _schema_field_type(inputs_schema, segments[2:])
         if segments[:2] == ["loop", "state"]:
@@ -920,6 +924,38 @@ def _validate_agent_node(
                 output_schema, path=f"Node '{node_id}'.output_schema"
             )
         )
+    instruction = config.get("instruction")
+    if instruction is not None:
+        instruction_path = f"Node '{node_id}'.instruction"
+        errors.extend(
+            _value_reference_errors(
+                instruction,
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                inputs_schema=inputs_schema,
+                nodes=nodes,
+                path=instruction_path,
+                accepted_value_kinds=["structured"],
+            )
+        )
+        if not isinstance(instruction, str):
+            ref = reference_path(instruction)
+            if ref is None:
+                errors.append(
+                    f"{instruction_path}: 文字列または型付き参照が必要です"
+                )
+            elif not reference_pipe(instruction) and nodes is not None:
+                resolver = _anchor_type_resolver(nodes, inputs_schema, scope_id)
+                declared = resolver(ref)
+                if (
+                    declared is not None
+                    and declared[0] is not None
+                    and declared[0] != "string"
+                ):
+                    errors.append(
+                        f"{instruction_path}: string を返す参照が必要です"
+                        f"（'{declared[0]}'）"
+                    )
     inputs = config.get("inputs", {})
     if not isinstance(inputs, dict):
         errors.append(f"Node '{node_id}': inputs は object が必要です")
