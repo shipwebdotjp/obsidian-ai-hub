@@ -163,7 +163,7 @@ def _default_ocr(path: Path) -> list[list[Any]]:
     return img2text.image_to_text(str(path))
 
 
-def _unique_frame_id(now: datetime, existing_ids: set[str]) -> str:
+def unique_frame_id(now: datetime, existing_ids: set[str]) -> str:
     base = now.strftime("%Y-%m-%dT%H:%M")
     if base not in existing_ids:
         return base
@@ -549,7 +549,7 @@ def run_capture_session(
         if wait_seconds > 0:
             sleep_fn(wait_seconds)
         actual_now = now_provider()
-        frame_id = _unique_frame_id(actual_now, used_ids)
+        frame_id = unique_frame_id(actual_now, used_ids)
         used_ids.add(frame_id)
         try:
             entry = capture_once_fn(

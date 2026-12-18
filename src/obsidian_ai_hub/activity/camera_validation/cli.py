@@ -50,6 +50,14 @@ from obsidian_ai_hub.activity.camera_validation.phase0 import (
     render_gate0_report,
     run_model_check,
 )
+from obsidian_ai_hub.activity.camera_validation.targeted_capture import (
+    DEFAULT_FRAMES_PER_SCENE,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DEFAULT_WARMUP_FRAMES,
+    TargetedCaptureController,
+    create_server,
+)
 
 RUN_LABEL_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 
@@ -477,6 +485,71 @@ def _cmd_facts_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_targeted_capture(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not 0 <= args.port <= 65535:
+        print("--port must be between 0 and 65535", file=sys.stderr)
+        return 2
+    if args.frames_per_scene <= 0:
+        print("--frames-per-scene must be positive", file=sys.stderr)
+        return 2
+    if args.warmup_frames < 0:
+        print("--warmup-frames must be non-negative", file=sys.stderr)
+        return 2
+    try:
+        devices = list_cameras()
+        device = select_camera(
+            devices,
+            index=args.camera_index,
+            query=args.camera,
+        )
+    except CameraError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    try:
+        controller = TargetedCaptureController(
+            run_dir=run_dir,
+            device=device,
+            run_label=args.run_label,
+            frames_per_scene=args.frames_per_scene,
+            warmup_frames=args.warmup_frames,
+            resume=args.resume,
+        )
+        server = create_server(controller, host=args.host, port=args.port)
+    except (FileExistsError, ValueError, OSError, OverflowError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    host, port = server.server_address[:2]
+    url = f"http://{host}:{port}/"
+    print(f"Camera: [{device.index}] {device.name}")
+    print(f"Run dir: {run_dir}")
+    print(f"Open in browser: {url}")
+    print("Press Ctrl+C to stop.")
+    if not args.no_open:
+        import webbrowser
+
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        server.server_close()
+    state = controller.state()
+    print(
+        f"Captured {state['total_captured']} / {state['total_required']} "
+        f"frames. State: {run_dir / 'metadata' / 'targeted_capture.json'}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m obsidian_ai_hub.activity.camera_validation",
@@ -614,6 +687,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
     )
     facts_report_parser.set_defaults(func=_cmd_facts_report)
+
+    targeted_parser = subparsers.add_parser(
+        "targeted-capture",
+        help="Open a local guided UI for Stage 2-2 targeted scene capture",
+    )
+    targeted_parser.add_argument("--run-label", required=True)
+    targeted_parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
+    targeted_parser.add_argument("--camera", default=DEFAULT_CAMERA_QUERY)
+    targeted_parser.add_argument("--camera-index", type=int, default=None)
+    targeted_parser.add_argument(
+        "--frames-per-scene", type=int, default=DEFAULT_FRAMES_PER_SCENE
+    )
+    targeted_parser.add_argument(
+        "--warmup-frames", type=int, default=DEFAULT_WARMUP_FRAMES
+    )
+    targeted_parser.add_argument("--host", default=DEFAULT_HOST)
+    targeted_parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    targeted_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Keep existing targeted frames in the run dir and continue",
+    )
+    targeted_parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not open the browser automatically",
+    )
+    targeted_parser.set_defaults(func=_cmd_targeted_capture)
 
     return parser
 
