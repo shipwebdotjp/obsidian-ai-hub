@@ -5,6 +5,7 @@
   これから投資する範囲と順序を定める
 - 実装 ToDo: [todo.md](todo.md)
 - 段階 3 シャドー推薦の試作手順: [shadow-recommendation.md](shadow-recommendation.md)
+- 段階 3-1 共通観測レコードと粗い候補ブロック: [shadow-candidates.md](shadow-candidates.md)
 - 段階 4 協調記録の表現仕様・試作手順: [collaborative-recording.md](collaborative-recording.md)
 - 関連: [Activity pilot](../activity-pilot/README.md)、
   [デスクカメラ検証計画](../activity-camera/plan.md)、
