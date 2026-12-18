@@ -6,6 +6,9 @@ replace or write to `activity_logs`, and it does not generate planner
 candidates yet. It runs beside the existing 15-minute observation and stores
 raw samples under `logs/activity_pilot/` (git-ignored).
 
+See [Activity Log 改善の方向性プラン](../activity-log/plan.md) for how the pilot
+time layer fits into the overall direction.
+
 ## What is recorded
 
 Every 10 seconds the sampler reads the frontmost application, its window title,
