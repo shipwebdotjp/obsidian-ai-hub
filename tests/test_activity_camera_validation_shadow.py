@@ -324,12 +324,14 @@ def test_generate_shadow_recommendations_read_only_and_outputs(tmp_path):
     entries = {entry["frame_id"]: entry for entry in report["entries"]}
     absent_entry = entries["2026-12-17T21:47"]
     assert absent_entry["camera"]["person_present"] == "absent"
-    assert absent_entry["shadow_recommendation"]["status"] == "likely_away"
+    assert absent_entry["shadow_recommendation"]["status"] == "unknown_conflict"
     assert absent_entry["comparison"]["change_type"] == "prevents_misassertion"
     assert absent_entry["current_candidate"]["category"] == "インプット・読書"
     assert absent_entry["pc"]["state_at_frame"] == "active_input"
     assert "在席を確認できない" in absent_entry["shadow_recommendation"]["text"]
+    assert "観測が競合" in absent_entry["shadow_recommendation"]["text"]
     assert any("単発フレーム" in note for note in absent_entry["shadow_recommendation"]["unknowns"])
+    assert any("競合" in note for note in absent_entry["shadow_recommendation"]["unknowns"])
 
     use_entry = entries["2026-12-17T21:52"]
     assert use_entry["camera"]["in_use_objects"] == ["smartphone"]

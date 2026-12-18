@@ -243,7 +243,7 @@ def match_current_candidate(
     candidates: Sequence[dict[str, Any]],
     moment: datetime,
     *,
-    max_distance_minutes: float = 20.0,
+    max_distance_minutes: float = 5.0,
 ) -> dict[str, Any] | None:
     """Find the candidate containing the frame time or nearest within tolerance."""
     best: dict[str, Any] | None = None
@@ -392,12 +392,26 @@ def build_shadow_entry(
         "image_quality": facts.get("image_quality") if facts else None,
     }
     status, camera_text = _camera_interpretation(facts, moment)
+    conflict_notes: list[str] = []
+    if (
+        facts
+        and facts.get("person_present") == "absent"
+        and pc_context.get("state_at_frame") == "active_input"
+    ):
+        conflict_notes.append(
+            "同一時刻にPC操作あり（"
+            f"{pc_context.get('app_name_at_frame') or '不明'}）とカメラ不在の観測が競合"
+        )
+    if conflict_notes:
+        status = "unknown_conflict"
+        camera_text += "観測が競合するため、在席・離席は確定できない。"
     screen_has_activity = bool(
         current_candidate
         or (screen_obs and (screen_obs.get("summary") or screen_obs.get("category")))
     )
     unknown_notes = [
-        "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない"
+        "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない",
+        *conflict_notes,
     ]
     if facts is None:
         unknown_notes.append("このフレームのfacts-v2予測がない")
