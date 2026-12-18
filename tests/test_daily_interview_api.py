@@ -20,7 +20,7 @@ from obsidian_ai_hub.web.app import create_app
 JST = ZoneInfo("Asia/Tokyo")
 DAY = date(2026, 12, 17)
 RUN_ID = "dint_2026-12-17"
-EXPIRES_AT = datetime(2026, 12, 18, 9, 0, tzinfo=JST).isoformat()
+EXPIRES_AT = datetime(2099, 1, 1, 9, 0, tzinfo=JST).isoformat()
 
 
 def _questions_data():
