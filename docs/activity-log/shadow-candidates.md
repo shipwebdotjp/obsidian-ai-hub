@@ -1,4 +1,8 @@
-# 段階 3-1 共通観測レコードと粗い候補ブロック
+# 段階 3-1 共通観測レコードと粗い候補ブロック（履歴資料）
+
+> 2026-12-17時点の段階3-1設計メモ。現行仕様は
+> [stage5-connection.md](stage5-connection.md) と [stage5-camera.md](stage5-camera.md) を正とする。
+> この文書のモジュールは現行の候補ブロック生成でも使われている。
 
 PC 時間層（Activity pilot）を時間軸にし、既存 15 分観測を注釈、カメラ事実を
 時刻付き観測として重ねて、1 日単位の粗いシャドー候補ブロックを生成する。
@@ -12,7 +16,7 @@ PC 時間層（Activity pilot）を時間軸にし、既存 15 分観測を注�
   - 読み取り専用アダプタ:
     - `load_pc_observations`
     - `load_screen_observations`（`activity_logs` を readonly、allowlist 済み facts のみ）
-    - `load_camera_observations`（facts-v2 の成功初回のみ、採用ゲートの許可属性のみ。
+    - `load_camera_observations`（日別JSONLの `status=done` のみ、採用ゲートの許可属性のみ。
       `head_direction` などの診断属性は渡さない。許可属性が空なら常に空）
 - `src/obsidian_ai_hub/activity/shadow_candidates.py`
   - `build_candidate_blocks`（読み取り専用の純粋なブロック生成）
