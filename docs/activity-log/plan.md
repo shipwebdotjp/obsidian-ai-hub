@@ -4,6 +4,7 @@
 - 目的: 既存の 15 分観測、Activity pilot、デスクカメラ検証、2026-12-17〜18 の壁打ちを踏まえ、
   これから投資する範囲と順序を定める
 - 実装 ToDo: [todo.md](todo.md)
+- 段階 3 シャドー推薦の試作手順: [shadow-recommendation.md](shadow-recommendation.md)
 - 関連: [Activity pilot](../activity-pilot/README.md)、
   [デスクカメラ検証計画](../activity-camera/plan.md)、
   [プランナー時間ログ仕様](../planner-time-log/specification.md)

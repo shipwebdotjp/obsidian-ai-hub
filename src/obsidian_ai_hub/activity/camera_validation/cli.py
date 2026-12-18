@@ -61,6 +61,10 @@ from obsidian_ai_hub.activity.camera_validation.targeted_capture import (
     TargetedCaptureController,
     create_server,
 )
+from obsidian_ai_hub.activity.camera_validation.shadow_recommendation import (
+    default_db_path,
+    generate_shadow_recommendations,
+)
 
 RUN_LABEL_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 
@@ -576,6 +580,35 @@ def _cmd_targeted_capture(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_shadow_recommendations(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+        date = validate_date_string(args.date)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    db_path = Path(args.db).expanduser() if args.db else default_db_path()
+    try:
+        report = generate_shadow_recommendations(
+            run_dir=run_dir,
+            day=date,
+            pilot_dir=Path(args.pilot_dir),
+            db_path=db_path,
+            frame_ids=args.frame_id or None,
+        )
+    except (ValueError, OSError, FileNotFoundError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Shadow JSON: {report['json_path']}")
+    print(f"Shadow report: {report['markdown_path']}")
+    print(f"Frames: {report['summary']['total_frames']}")
+    print(f"Changes: {report['summary']['change_counts']}")
+    return 0
+
+
 def _add_prompt_version_argument(
     parser: argparse.ArgumentParser,
     *,
@@ -769,6 +802,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not open the browser automatically",
     )
     targeted_parser.set_defaults(func=_cmd_targeted_capture)
+
+    shadow_parser = subparsers.add_parser(
+        "shadow-recommendations",
+        help="Generate read-only Stage 3 shadow recommendations for a date",
+    )
+    shadow_parser.add_argument("--run-label", required=True)
+    shadow_parser.add_argument("--date", required=True)
+    shadow_parser.add_argument(
+        "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
+    )
+    shadow_parser.add_argument(
+        "--pilot-dir",
+        default=str(Path("logs") / "activity_pilot"),
+    )
+    shadow_parser.add_argument(
+        "--db",
+        default=None,
+        help="Application SQLite path (read-only; default: configured memory DB)",
+    )
+    shadow_parser.add_argument("--frame-id", action="append", default=None)
+    shadow_parser.set_defaults(func=_cmd_shadow_recommendations)
 
     return parser
 
