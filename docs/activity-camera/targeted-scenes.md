@@ -5,12 +5,19 @@
 正解（期待する事実）は撮影前にシナリオ定義へ固定されているため、撮影後のラベル付けは
 必要ない。データは `logs/activity_camera_validation/<run-label>/`（git-ignored）にのみ保存する。
 
+## 使用カメラ
+
+2026-12-18 以降の追加検証・デスク撮影では **HD Pro Webcam C920** を使う。
+iPhone SE の Continuity Camera は接続時のチャイム音が気になるため見送った。
+Phase 1 の自然日フレーム（iPhone SE）と追加シーン（C920）はカメラが異なるため、
+集計・比較の際はカメラ差を明記する。
+
 ## 起動
 
 ```bash
 uv run python -m obsidian_ai_hub.activity.camera_validation targeted-capture \
   --run-label phase2_targeted \
-  --camera "iPhone SE"
+  --camera "HD Pro Webcam"
 ```
 
 - ループバック（`127.0.0.1`）でローカル Web UI を起動し、既定でブラウザを開く。
