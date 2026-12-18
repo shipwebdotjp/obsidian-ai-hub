@@ -17,6 +17,8 @@ created: 2026-12-17
 
 Step 1 は「毎日の内面データを低負荷で集める」段階である。Step 2の長期変化分析やStep 3の未回答の問いは扱わない。
 
+> **2026-12-18 更新: 通常 HITL 共通フォームへ統合。** フロントエンド共通化の決定により、日次インタビューは確認待ち一覧・サイドバー件数バッジ・通常の確認待ち通知に含める。回答は `/hitl` 詳細の `completion_mode="explicit"` 共通フォーム（`complete_run`）で行い、`/daily-interview` 画面と `/api/v1/daily-interviews/today` は削除した。以下の初期設計にある一覧除外・`reminder` 通知・専用画面の記述はこの更新で置換される。詳細は [ai_wiki/10-Decisions-HITL.md](../../ai_wiki/10-Decisions-HITL.md)。
+
 ## 基本方針: 既存HITL基盤を使う
 
 日次インタビューの保存・質問・回答・期限・ハンドラ実行には、既存のHITL基盤（`hitl_runs` / `hitl_questions` / `hitl.service` / `hitl.dispatcher` / `hitl-worker`）を使う。

@@ -1,5 +1,26 @@
 # HITL の決定記録
 
+## 日次インタビューを通常HITLの共通explicitフォームへ統合
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-12-18 |
+| カテゴリ | HITL・Web・フロントエンド |
+| 決定内容 | 回答 UI は `display_type` ごとの専用カードではなく完了契約で振り分ける。`completion_mode="explicit"` の Run は `/hitl` 詳細の共通一括回答フォーム（`complete_run`）で扱う。日次インタビューは確認待ち一覧・件数バッジ・通常の `action_required` 通知に含め、`/daily-interview` 画面と `/api/v1/daily-interviews/today` を削除する。共通化の範囲は `explicit` のみとし、`required` の既存汎用フォームと `weekly_checkin` の専用カードは維持する。 |
+
+### 結論に至った経緯
+
+1. **バックエンドはすでに HITL だった**: 日次インタビューは `hitl_runs` / `hitl_questions` に保存され、`completion_mode="explicit"` と `complete_run` で完了する。専用ページ `DailyInterviewPage` は質問描画・送信・ポーリング・状態表示を HITL 画面と重複させていた。
+2. **描画キーの分離**: `display_type` はラベル、一覧フィルタ、通知の分類に使うメタデータに限定し、表示様式は `completion_mode` と質問スキーマから決める。将来の類似フローは `explicit` ＋標準質問タイプで Run を登録するだけで共通フォームを使え、専用カードや `display_type` を増やさない。
+3. **通常 HITL への統合**: 確認待ちの入口を1つにし、日次インタビューも一覧・サイドバー件数バッジ・通知に含める。通知は既存の HITL 通知（`action_required`、`/hitl?run_id=...`）に寄せ、専用の `reminder` 通知と一覧除外を廃止する。
+4. **共通化範囲の限定**: `weekly_checkin` は decision に応じた質問間の連動バリデーションと個別回答の順序制御を持つため専用カードを残す。`required` の既存汎用質問一覧も今回の回帰リスクを避けて維持する。
+
+### 代替案
+
+- `display_type` ごとに専用カードを追加する: 日次インタビューと将来の類似フローでフロント実装が増え続けるため不採用。
+- `weekly_checkin` を含めて全カードをスキーマ駆動フォームへ寄せる: 質問間ルールを汎用フォーム定義に載せる必要があり、今回の範囲を超えるため後回し。
+- `/daily-interview` を薄いリダイレクト入口として残す: サイドバーと通知リンクの導線が二重になり、Q3 の「`/hitl` に一本化」に反するため不採用。
+
 ## HITL（Human-In-The-Loop）永続化モデルとコアサービスの実装
 
 | 項目 | 内容 |

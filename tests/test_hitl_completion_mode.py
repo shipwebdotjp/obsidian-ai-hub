@@ -667,7 +667,9 @@ def test_list_runs_display_type_filters(test_memory_db_path):
         conn.close()
 
 
-def test_notify_hitl_if_needed_suppresses_daily_interview(test_memory_db_path):
+def test_notify_hitl_if_needed_includes_daily_interview_but_suppresses_in_conversation(
+    test_memory_db_path,
+):
     with patch("obsidian_ai_hub.notifications.publish_notification") as mock_publish:
         hitl_service._notify_hitl_if_needed(
             "run_daily_notify",
@@ -687,7 +689,12 @@ def test_notify_hitl_if_needed_suppresses_daily_interview(test_memory_db_path):
                 "title": "質問",
             },
         )
-        mock_publish.assert_not_called()
+        assert mock_publish.call_count == 1
+        event = mock_publish.call_args.args[0]
+        assert event.event_type == "hitl"
+        assert event.target_id == "run_daily_notify"
+        assert event.category == "action_required"
+        assert event.relative_link == "/hitl?run_id=run_daily_notify"
 
         hitl_service._notify_hitl_if_needed(
             "run_other_notify",
@@ -698,7 +705,7 @@ def test_notify_hitl_if_needed_suppresses_daily_interview(test_memory_db_path):
                 "title": "確認事項",
             },
         )
-        assert mock_publish.call_count == 1
+        assert mock_publish.call_count == 2
 
 
 def test_complete_api_success_and_error_codes(test_memory_db_path, client):

@@ -155,28 +155,6 @@ def generate_daily_interview(
         conn.close()
 
 
-def get_daily_interview_run(
-    target_date: object = None,
-    *,
-    now: datetime | None = None,
-    conn: sqlite3.Connection | None = None,
-) -> dict[str, Any] | None:
-    """Resolve the deterministic daily interview Run for *target_date*."""
-    day = coerce_target_date(target_date, now=now)
-    run_id = run_id_for_date(day)
-    with hitl_store.auto_connection(conn) as (active_conn, _):
-        return hitl_store.get_run(run_id, active_conn)
-
-
-def get_today_run(
-    *,
-    now: datetime | None = None,
-    conn: sqlite3.Connection | None = None,
-) -> dict[str, Any] | None:
-    """Resolve today's (JST) daily interview Run without creating anything."""
-    return get_daily_interview_run(None, now=now, conn=conn)
-
-
 def apply_answers_for_run(run_id: str) -> dict[str, Any]:
     """Re-apply a failed Run's answers to the daily note and mark it completed.
 
@@ -253,6 +231,4 @@ __all__ = [
     "DailyInterviewContext",
     "apply_answers_for_run",
     "generate_daily_interview",
-    "get_daily_interview_run",
-    "get_today_run",
 ]

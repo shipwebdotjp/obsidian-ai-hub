@@ -14,7 +14,6 @@ import AgentHandoffPage from "./features/agents/AgentHandoffPage";
 import NewAgentChatPage from "./features/agents/NewAgentChatPage";
 import CodingPage from "./features/coding/CodingPage";
 import HitlPage from "./features/hitl/HitlPage";
-import DailyInterviewPage from "./features/daily-interview/DailyInterviewPage";
 import TaskAgentPage from "./features/task-agent/TaskAgentPage";
 import WorkflowsPage from "./features/workflows/WorkflowsPage";
 import WorkflowDetailPage from "./features/workflows/WorkflowDetailPage";
@@ -326,7 +325,6 @@ export default function App() {
           <Route path={ROUTES.AGENT_NEW} element={<NewAgentChatPage />} />
           <Route path={ROUTES.CODING} element={<CodingPage />} />
           <Route path={ROUTES.HITL} element={<HitlPage />} />
-          <Route path={ROUTES.DAILY_INTERVIEW} element={<DailyInterviewPage />} />
           <Route path={ROUTES.TASK_AGENT} element={<TaskAgentPage />} />
           <Route path={ROUTES.WORKFLOWS} element={<WorkflowsPage />} />
           <Route path={ROUTES.MEDIA} element={<MediaGalleryPage />} />

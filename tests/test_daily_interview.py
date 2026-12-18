@@ -44,13 +44,9 @@ def _capture_notifications(monkeypatch):
 
     def fake_publish(event):
         events.append(event)
-        return notifications_pkg.NotificationPublishResult(
-            inbox_created=True, delivered=False
-        )
+        return False
 
-    monkeypatch.setattr(
-        notifications_pkg, "publish_notification_result", fake_publish
-    )
+    monkeypatch.setattr(notifications_pkg, "publish_notification", fake_publish)
     return events
 
 
@@ -598,10 +594,10 @@ def test_generate_registers_hitl_run_and_notifies_once(
 
     assert len(events) == 1
     event = events[0]
-    assert event.event_type == "daily_interview"
+    assert event.event_type == "hitl"
     assert event.target_id == RUN_ID
-    assert event.category == "reminder"
-    assert event.relative_link == f"/daily-interview?run_id={RUN_ID}"
+    assert event.category == "action_required"
+    assert event.relative_link == f"/hitl?run_id={RUN_ID}"
     assert "引っかかった" not in event.body
     assert "気になっている" not in event.body
 
@@ -715,13 +711,13 @@ def test_generate_keeps_run_when_notification_fails(
         monkeypatch,
         json.dumps([{"prompt": "質問です", "type": "text"}], ensure_ascii=False),
     )
-    import obsidian_ai_hub.notifications as notifications_pkg
+    import obsidian_ai_hub.line_notification as line_notification_pkg
 
-    def failing_publish(event):
+    def failing_notify(**kwargs):
         raise RuntimeError("notification down")
 
     monkeypatch.setattr(
-        notifications_pkg, "publish_notification_result", failing_publish
+        line_notification_pkg, "notify_hitl_run", failing_notify
     )
 
     result = daily_service.generate_daily_interview(DAY)

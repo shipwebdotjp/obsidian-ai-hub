@@ -16,12 +16,16 @@ import type {
 } from "../../api/types";
 import { WaitingRunQuestionCard, toQuestionItems } from "../../components/InConversationQuestionCard";
 import WeeklyCheckinCard from "./WeeklyCheckinCard";
+import ExplicitQuestionSetCard from "./ExplicitQuestionSetCard";
 import PaginationBar from "../../components/PaginationBar";
 import SplitHandle from "../../components/SplitHandle";
 import { usePagination } from "../../hooks/usePagination";
 import { usePaneResize } from "../../hooks/usePaneResize";
 import { formatDateTime, formatYmdWithDow } from "../../utils/date";
-import { HITL_DISPLAY_TYPE_DAILY_INTERVIEW } from "../../constants/routes";
+import {
+  hitlChoiceLabelFor,
+  parseHitlAnswer,
+} from "../../utils/hitl";
 
 interface MaintEvidence {
   path: string;
@@ -145,6 +149,7 @@ function displayTypeLabel(dt: string | null | undefined): string {
   if (!dt) return "";
   if (dt === "in_conversation_question") return "ASK";
   if (dt === "weekly_checkin") return "週次チェックイン";
+  if (dt === "daily_interview") return "日次インタビュー";
   if (dt === "daily_person_changes") return "日次人物変更候補";
   if (dt === "line_person_changes") return "LINE人物変更候補";
   return dt;
@@ -218,7 +223,6 @@ export default function HitlPage() {
         status: statusFilter === "all" ? undefined : statusFilter,
         limit,
         offset,
-        exclude_display_type: HITL_DISPLAY_TYPE_DAILY_INTERVIEW,
       });
       if (controller.signal.aborted) return;
       setRuns(res.items);
@@ -293,6 +297,13 @@ export default function HitlPage() {
     } finally {
       setDetailLoading(false);
     }
+  }, []);
+
+  const refreshDetailSilently = useCallback(async (runId: string) => {
+    const detail = await getHitlRun(runId);
+    setSelectedRun((prev) =>
+      prev && prev.run_id === runId ? detail : prev,
+    );
   }, []);
 
   // When arriving via a deep link (e.g. ?run_id=... from the research detail)
@@ -486,24 +497,14 @@ export default function HitlPage() {
       return "(回答なし/スキップ)";
     }
 
-    let val: any = q.answer;
-    if (q.answer && typeof q.answer === "object" && "value" in q.answer) {
-      val = q.answer.value;
-    }
-
-    if (q.choices && Array.isArray(q.choices)) {
-      for (const choice of q.choices) {
-        if (isStructuredChoice(choice) && choice.value === val) {
-          return choice.label;
-        }
-      }
-    }
-    return String(val);
+    const { value } = parseHitlAnswer(q.answer);
+    return hitlChoiceLabelFor(q.choices, value);
   };
 
   const getAnswerComment = (q: HitlQuestion): string | null => {
     if (q.answer && typeof q.answer === "object" && "comment" in q.answer) {
-      return q.answer.comment || null;
+      const { comment } = parseHitlAnswer(q.answer);
+      return comment || null;
     }
     return null;
   };
@@ -699,7 +700,9 @@ export default function HitlPage() {
             )}
 
             {/* Run-level Action (Cancellation) */}
-            {["pending_user", "ready_to_resume"].includes(selectedRun.status) && (
+            {["pending_user", "ready_to_resume"].includes(selectedRun.status) &&
+              (selectedRun.completion_mode !== "explicit" ||
+                selectedRun.status === "ready_to_resume") && (
               <div className="mt-6 flex justify-end">
                 <button
                   type="button"
@@ -806,7 +809,8 @@ export default function HitlPage() {
 
             {/* Standard Question Set List */}
             {selectedRun.display_type !== "in_conversation_question" &&
-              selectedRun.display_type !== "weekly_checkin" && (
+              selectedRun.display_type !== "weekly_checkin" &&
+              selectedRun.completion_mode !== "explicit" && (
               <div className="mt-8 space-y-6">
               <h3 className="text-sm font-bold text-slate-700 border-l-4 border-slate-700 pl-2">
                 質問
@@ -1341,6 +1345,18 @@ export default function HitlPage() {
               )}
             </div>
             )}
+
+            {/* Explicit completion runs: shared batch-answer form */}
+            {selectedRun.display_type !== "in_conversation_question" &&
+              selectedRun.display_type !== "weekly_checkin" &&
+              selectedRun.completion_mode === "explicit" && (
+                <ExplicitQuestionSetCard
+                  key={selectedRun.run_id}
+                  run={selectedRun}
+                  onRefresh={refreshDetailSilently}
+                  onRunsChanged={reloadRuns}
+                />
+              )}
 
             {/* Weekly check-in: single form covering note + next step + decision */}
             {selectedRun.display_type === "weekly_checkin" && (

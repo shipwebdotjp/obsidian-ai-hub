@@ -8,7 +8,6 @@ import {
   completeHitlRun,
   deleteMemory,
   getMemory,
-  getTodayDailyInterview,
   getToken,
   health,
   listMemories,
@@ -245,14 +244,6 @@ describe("api/client", () => {
       expect(url).toBe("/api/v1/hitl/runs/run-1/complete");
       expect(init.method).toBe("POST");
       expect(JSON.parse(init.body as string)).toEqual({ answers });
-    });
-
-    it("getTodayDailyInterview GETs the today path", async () => {
-      fetchMock.mockResolvedValue(makeResponse({ body: { run: null } }));
-      await getTodayDailyInterview();
-      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-      expect(url).toBe("/api/v1/daily-interviews/today");
-      expect(init.method ?? "GET").toBe("GET");
     });
 
     it("deleteMemory uses DELETE on /api/v1/memories/:id", async () => {

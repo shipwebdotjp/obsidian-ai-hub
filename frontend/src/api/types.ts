@@ -894,10 +894,6 @@ export interface HitlCompleteRunResponse {
   status: string;
 }
 
-export interface TodayDailyInterviewResponse {
-  run: HitlRunDetail | null;
-}
-
 export interface PlannerAppleEvent {
   title: string;
   start_time: string | null;

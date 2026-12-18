@@ -714,7 +714,6 @@ import type {
   HitlCompleteRunResponse,
   HitlRunDetail,
   HitlRunListResponse,
-  TodayDailyInterviewResponse,
 } from "./types";
 
 export const NOTIFICATION_ID_PATTERN = /^ntf_[A-Za-z0-9_-]+$/;
@@ -784,12 +783,6 @@ export function completeHitlRun(
       method: "POST",
       body: JSON.stringify({ answers }),
     },
-  );
-}
-
-export function getTodayDailyInterview(): Promise<TodayDailyInterviewResponse> {
-  return request<TodayDailyInterviewResponse>(
-    "/api/v1/daily-interviews/today",
   );
 }
 

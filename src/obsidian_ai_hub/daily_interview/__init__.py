@@ -26,8 +26,6 @@ from obsidian_ai_hub.daily_interview.models import (
 from obsidian_ai_hub.daily_interview.service import (
     apply_answers_for_run,
     generate_daily_interview,
-    get_daily_interview_run,
-    get_today_run,
 )
 
 __all__ = [
@@ -45,8 +43,6 @@ __all__ = [
     "extract_daily_note_excerpt",
     "generate_daily_interview",
     "generate_questions",
-    "get_daily_interview_run",
-    "get_today_run",
     "register_daily_interview",
     "run_id_for_date",
     "validate_generated_questions",

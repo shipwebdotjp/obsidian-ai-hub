@@ -34,7 +34,7 @@ class HitlRunConflict(RuntimeError):
 def _notify_hitl_if_needed(run_id: str, question_set_id: str, run: dict[str, Any]) -> None:
     if run.get("status") != "pending_user":
         return
-    if run.get("display_type") in ("in_conversation_question", "daily_interview"):
+    if run.get("display_type") == "in_conversation_question":
         return
 
     now = get_current_iso()

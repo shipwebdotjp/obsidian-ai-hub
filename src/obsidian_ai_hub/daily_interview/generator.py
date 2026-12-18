@@ -112,23 +112,17 @@ def generate_questions(
     return questions
 
 
-def _notify_daily_interview(run_id: str) -> None:
-    """Publish one best-effort reminder after the Run transaction commits."""
+def _notify_daily_interview(run_id: str, target_date: date) -> None:
+    """Publish one standard HITL notification after the Run commits."""
     try:
-        from obsidian_ai_hub.notifications import (
-            NotificationEvent,
-            publish_notification_result,
-        )
+        from obsidian_ai_hub.line_notification import notify_hitl_run
 
-        event = NotificationEvent(
-            event_type="daily_interview",
-            target_id=run_id,
-            relative_link=f"/daily-interview?run_id={run_id}",
-            category="reminder",
-            title="今日の振り返り",
-            body="今日の活動から質問を用意しました（任意で回答できます）",
+        notify_hitl_run(
+            kind="日次インタビュー",
+            title=TITLE,
+            description=f"{target_date.isoformat()} の振り返り（任意）",
+            run_id=run_id,
         )
-        publish_notification_result(event)
     except Exception as exc:
         logger.warning(
             "Daily interview notification failed after commit for run %s: %s",
@@ -142,9 +136,14 @@ def register_daily_interview(
     target_date: date,
     questions: list[GeneratedQuestion],
     *,
-    conn: sqlite3.Connection | None = None,
+    conn: sqlite3.Connection,
 ) -> None:
-    """Register the HITL Run/questions and publish the reminder notification."""
+    """Register the HITL Run/questions and publish one HITL notification.
+
+    The caller owns the transaction connection so the registration commit and
+    the explicit notification below are not duplicated by the shared
+    register_run_and_questions notification path.
+    """
     questions_data = build_questions_data(questions, target_date)
     register_run_and_questions(
         run_id=run_id,
@@ -163,7 +162,7 @@ def register_daily_interview(
         run_id,
         len(questions_data),
     )
-    _notify_daily_interview(run_id)
+    _notify_daily_interview(run_id, target_date)
 
 
 __all__ = [

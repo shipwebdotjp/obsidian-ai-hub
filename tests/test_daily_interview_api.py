@@ -9,7 +9,6 @@ from zoneinfo import ZoneInfo
 from fastapi.testclient import TestClient
 
 from obsidian_ai_hub import hitl
-from obsidian_ai_hub.daily_interview.models import run_id_for_date
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.hitl.composition import register_hitl_handlers
 from obsidian_ai_hub.hitl.dispatcher import clear_handlers, dispatch_runs
@@ -77,39 +76,13 @@ def _client(api_token: str, headers: dict[str, str] | None = None) -> TestClient
     return TestClient(app, headers=headers or {})
 
 
-def test_daily_interviews_today_returns_null_without_run(
+def test_daily_interviews_today_endpoint_is_removed(
     test_memory_db_path, api_token, api_auth_headers
 ):
     client = _client(api_token, api_auth_headers)
     res = client.get("/api/v1/daily-interviews/today")
 
-    assert res.status_code == 200
-    assert res.json() == {"run": None}
-
-
-def test_daily_interviews_today_returns_todays_run(
-    test_memory_db_path, api_token, api_auth_headers
-):
-    today = datetime.now(JST).date()
-    run_id = run_id_for_date(today)
-    _register_daily_run(run_id, today)
-
-    client = _client(api_token, api_auth_headers)
-    res = client.get("/api/v1/daily-interviews/today")
-
-    assert res.status_code == 200
-    body = res.json()
-    assert body["run"] is not None
-    assert body["run"]["run_id"] == run_id
-    assert body["run"]["display_type"] == "daily_interview"
-    assert body["run"]["status"] == "pending_user"
-    assert [q["question_key"] for q in body["run"]["questions"]] == ["q1", "q2"]
-
-
-def test_daily_interviews_today_requires_token(test_memory_db_path, api_token):
-    client = _client(api_token)
-    res = client.get("/api/v1/daily-interviews/today")
-    assert res.status_code == 401
+    assert res.status_code == 404
 
 
 def test_complete_through_api_then_worker_writes_daily_note_once(

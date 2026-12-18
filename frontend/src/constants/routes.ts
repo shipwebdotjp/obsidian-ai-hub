@@ -1,7 +1,5 @@
 const AGENT_NEW_BASE = "/agents/new";
 
-export const HITL_DISPLAY_TYPE_DAILY_INTERVIEW = "daily_interview";
-
 export const ROUTES = {
   MEMORIES: "/memories",
   NEWS: "/news",
@@ -27,7 +25,6 @@ export const ROUTES = {
   EXECUTION_LOGS_LOGS: "/execution-logs/logs",
   EXECUTION_LOGS_JOB_STATES: "/execution-logs/job-states",
   HITL: "/hitl",
-  DAILY_INTERVIEW: "/daily-interview",
   TASK_AGENT: "/task-agent",
   TASK_AGENT_DETAIL: "/task-agent/:taskId",
   TASK_AGENT_CAPABILITIES: "/task-agent/capabilities",

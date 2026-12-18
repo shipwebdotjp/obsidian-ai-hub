@@ -10,6 +10,7 @@ vi.mock("../../api/client", () => ({
   getHitlRun: vi.fn(),
   submitHitlAnswer: vi.fn(),
   submitHitlAnswers: vi.fn(),
+  completeHitlRun: vi.fn(),
   cancelHitlRun: vi.fn(),
   ApiError: class ApiError extends Error {
     status: number;
@@ -31,13 +32,14 @@ vi.mock("../../utils/date", async () => {
   };
 });
 
-import { listHitlRuns, getHitlRun, submitHitlAnswer, submitHitlAnswers, cancelHitlRun, ApiError } from "../../api/client";
+import { listHitlRuns, getHitlRun, submitHitlAnswer, submitHitlAnswers, completeHitlRun, cancelHitlRun, ApiError } from "../../api/client";
 import { formatDateTime, formatYmdWithDow } from "../../utils/date";
 
 const mockListHitlRuns = vi.mocked(listHitlRuns);
 const mockGetHitlRun = vi.mocked(getHitlRun);
 const mockSubmitHitlAnswer = vi.mocked(submitHitlAnswer);
 const mockSubmitHitlAnswers = vi.mocked(submitHitlAnswers);
+const mockCompleteHitlRun = vi.mocked(completeHitlRun);
 const mockCancelHitlRun = vi.mocked(cancelHitlRun);
 const mockFormatDateTime = vi.mocked(formatDateTime);
 const mockFormatYmdWithDow = vi.mocked(formatYmdWithDow);
@@ -166,7 +168,6 @@ describe("HitlPage", () => {
         status: "pending_user",
         limit: 50,
         offset: 0,
-        exclude_display_type: "daily_interview",
       });
     });
 
@@ -192,7 +193,6 @@ describe("HitlPage", () => {
         status: undefined,
         limit: 50,
         offset: 0,
-        exclude_display_type: "daily_interview",
       });
     });
   });
@@ -1062,6 +1062,124 @@ describe("HitlPage", () => {
       await waitFor(() => {
         expect(screen.getAllByText("q2 submit failed").length).toBeGreaterThanOrEqual(1);
       });
+    });
+  });
+
+  describe("explicit completion form", () => {
+    it("renders the shared explicit form by completion_mode and submits through completeHitlRun", async () => {
+      const user = userEvent.setup();
+      const pendingDetail = {
+        run_id: "dint_2026-12-17",
+        handler: "daily_interview.apply_answers",
+        status: "pending_user",
+        title: "今日の振り返り",
+        display_title: "今日の振り返り",
+        display_type: "daily_interview",
+        completion_mode: "explicit",
+        created_at: "2026-12-17T12:00:00Z",
+        questions: [
+          {
+            question_id: "qid-1",
+            run_id: "dint_2026-12-17",
+            question_set_id: "daily",
+            question_key: "q1",
+            status: "pending",
+            question_type: "select",
+            display_text: "Question one?",
+            choices: [
+              { value: "c1", label: "Choice One" },
+              { value: "c2", label: "Choice Two" },
+            ],
+            answer: null,
+            is_required: 0,
+            expires_at: "2099-12-18T00:00:00+00:00",
+            answered_at: null,
+            created_at: "2026-12-17T12:00:00Z",
+            updated_at: "2026-12-17T12:00:00Z",
+            sequence: 1,
+            title: null,
+            prompt: "Question one?",
+            context: { reason: "internal" },
+          },
+        ],
+      };
+      const completedDetail = {
+        ...pendingDetail,
+        status: "completed",
+        questions: [
+          {
+            ...pendingDetail.questions[0],
+            status: "answered",
+            answer: { value: "c1", comment: "memo" },
+          },
+        ],
+      };
+      mockGetHitlRun
+        .mockResolvedValueOnce(pendingDetail as any)
+        .mockResolvedValue(completedDetail as any);
+      mockCompleteHitlRun.mockResolvedValue({
+        success: true,
+        status: "ready_to_resume",
+      });
+
+      renderPage(["/hitl?run_id=dint_2026-12-17"]);
+
+      expect(await screen.findByTestId("hitl-explicit-card")).toBeInTheDocument();
+      expect(screen.queryByTestId("hitl-submit-all-answers")).not.toBeInTheDocument();
+      expect(screen.queryByText("internal")).not.toBeInTheDocument();
+
+      await user.type(screen.getByTestId("hitl-comment-q1"), "memo");
+      await user.click(screen.getByTestId("hitl-choice-q1-c1"));
+      await user.click(screen.getByTestId("hitl-explicit-submit"));
+
+      await waitFor(() => {
+        expect(mockCompleteHitlRun).toHaveBeenCalledWith("dint_2026-12-17", [
+          { question_key: "q1", answer: "c1", comment: "memo" },
+        ]);
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("hitl-explicit-completed")).toBeInTheDocument();
+      });
+    });
+
+    it("renders the shared explicit form for a new display_type as well", async () => {
+      mockGetHitlRun.mockResolvedValue({
+        run_id: "future_run",
+        handler: "future.handler",
+        status: "pending_user",
+        title: "Future survey",
+        display_title: "Future survey",
+        display_type: "future_survey",
+        completion_mode: "explicit",
+        created_at: "2026-12-17T12:00:00Z",
+        questions: [
+          {
+            question_id: "q-future",
+            run_id: "future_run",
+            question_set_id: "qs",
+            question_key: "q1",
+            status: "pending",
+            question_type: "text",
+            display_text: "Any comment?",
+            choices: null,
+            answer: null,
+            is_required: 0,
+            expires_at: null,
+            answered_at: null,
+            created_at: "2026-12-17T12:00:00Z",
+            updated_at: "2026-12-17T12:00:00Z",
+            sequence: 0,
+            title: null,
+            prompt: "Any comment?",
+            context: null,
+          },
+        ],
+      } as any);
+
+      renderPage(["/hitl?run_id=future_run"]);
+
+      expect(await screen.findByTestId("hitl-explicit-card")).toBeInTheDocument();
+      expect(screen.getByTestId("hitl-text-q1")).toBeInTheDocument();
     });
   });
 
