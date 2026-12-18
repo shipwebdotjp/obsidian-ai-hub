@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -24,16 +23,13 @@ from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 from obsidian_ai_hub.activity import pilot_analysis
-from obsidian_ai_hub.activity.camera_store import load_camera_fact_records
-from obsidian_ai_hub.activity.camera_validation.capture import read_frames
-from obsidian_ai_hub.activity.camera_validation.facts import (
+from obsidian_ai_hub.activity.camera_facts import (
     FACT_PROMPT_VERSION,
     MODEL_HAND_OBJECTS,
     OBJECT_USE_VALUES,
     PRESENCE_VALUES,
-    load_fact_prediction_records,
-    select_initial_success_predictions,
 )
+from obsidian_ai_hub.activity.camera_store import load_camera_fact_records
 
 logger = logging.getLogger(__name__)
 JST = ZoneInfo("Asia/Tokyo")
@@ -275,7 +271,7 @@ def _camera_facts_allowlist(
 
 
 def load_camera_observations(
-    run_dir: Path | None,
+    facts_dir: Path | None,
     *,
     prompt_version: str = FACT_PROMPT_VERSION,
     allowed_attributes: Iterable[str] = DEFAULT_ADOPTED_CAMERA_ATTRIBUTES,
@@ -283,12 +279,11 @@ def load_camera_observations(
     start_date: date | None = None,
     end_date: date | None = None,
 ) -> list[Observation]:
-    """Load adopted camera facts as timestamped single-frame observations.
+    """Load adopted daily camera facts as timestamped single-frame observations.
 
-    Accepts both the validation run directory (``metadata/frames.jsonl`` plus
-    ``fact_predictions/*.jsonl``) and the Stage 5B daily facts directory
-    (``YYYY-MM-DD.jsonl``). Only the allowlisted adopted attributes leave this
-    adapter; raw model responses and image bytes are never read or exposed.
+    Reads the Stage 5B ``YYYY-MM-DD.jsonl`` directory. Only the allowlisted
+    adopted attributes leave this adapter; raw model responses, validation
+    predictions, and image bytes are never read or exposed.
     """
     allowed_tuple = tuple(allowed_attributes)
     unsupported = set(allowed_tuple) - set(SUPPORTED_CAMERA_ATTRIBUTES)
@@ -296,148 +291,16 @@ def load_camera_observations(
         raise ValueError(
             "Unsupported camera attribute(s): " + ", ".join(sorted(unsupported))
         )
-    if run_dir is None or not allowed_tuple:
+    if facts_dir is None or not allowed_tuple:
         return []
-    run_dir = Path(run_dir)
-    if not run_dir.is_dir():
-        logger.debug("camera facts directory does not exist: %s", run_dir)
+    facts_path = Path(facts_dir)
+    if not facts_path.is_dir():
+        logger.debug("camera facts directory does not exist: %s", facts_path)
         return []
 
-    observations: list[Observation] = []
-    legacy = (run_dir / "metadata" / "frames.jsonl").exists() or (
-        run_dir / "fact_predictions"
-    ).is_dir()
-    if legacy:
-        observations.extend(
-            _load_validation_camera_observations(
-                run_dir,
-                prompt_version=prompt_version,
-                allowed_tuple=allowed_tuple,
-                preferred_model=preferred_model,
-                start_date=start_date,
-                end_date=end_date,
-            )
-        )
-    observations.extend(
-        _load_daily_camera_observations(
-            run_dir,
-            prompt_version=prompt_version,
-            allowed_tuple=allowed_tuple,
-            preferred_model=preferred_model,
-            start_date=start_date,
-            end_date=end_date,
-        )
-    )
-    observations.sort(
-        key=lambda item: item.observed_at or datetime.min.replace(tzinfo=JST)
-    )
-    return observations
-
-
-def _load_validation_camera_observations(
-    run_dir: Path,
-    *,
-    prompt_version: str,
-    allowed_tuple: tuple[str, ...],
-    preferred_model: str | None,
-    start_date: date | None,
-    end_date: date | None,
-) -> list[Observation]:
-    frames_by_id = {
-        str(frame.get("frame_id")): frame
-        for frame in read_frames(run_dir)
-        if frame.get("frame_id")
-    }
-    records = [
-        record
-        for record in load_fact_prediction_records(run_dir)
-        if record.get("prompt_version") == prompt_version
-    ]
-    selected = select_initial_success_predictions(records)
-    records_by_frame: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-    for key in sorted(selected):
-        record = selected[key]
-        frame_id = record.get("frame_id")
-        if isinstance(frame_id, str):
-            records_by_frame[frame_id].append(record)
-    observations: list[Observation] = []
-    for frame_id in sorted(records_by_frame):
-        candidates = records_by_frame[frame_id]
-        if preferred_model is not None:
-            preferred = [
-                record
-                for record in candidates
-                if record.get("model") == preferred_model
-            ]
-            if preferred:
-                candidates = preferred
-        record = min(
-            candidates,
-            key=lambda item: (
-                str(item.get("requested_at") or ""),
-                str(item.get("model") or ""),
-            ),
-        )
-        if len(candidates) > 1:
-            skipped = [
-                item.get("model")
-                for item in candidates
-                if item is not record
-            ]
-            logger.debug(
-                "Multiple camera predictions for %s; using %s and skipping %s",
-                frame_id,
-                record.get("model"),
-                skipped,
-            )
-        frame_meta = frames_by_id.get(frame_id, {})
-        captured = _parse_dt(frame_meta.get("captured_at"))
-        if captured is None:
-            captured = _parse_dt(frame_id)
-        if captured is None:
-            logger.warning("Skipping camera prediction with no usable time: %s", frame_id)
-            continue
-        if start_date is not None and captured.date() < start_date:
-            continue
-        if end_date is not None and captured.date() > end_date:
-            continue
-        raw_facts = record.get("facts")
-        if not isinstance(raw_facts, dict):
-            continue
-        facts = _camera_facts_allowlist(raw_facts, allowed_tuple)
-        if not facts:
-            continue
-        observations.append(
-            Observation(
-                source="camera_facts",
-                scope="single_frame",
-                source_id=frame_id,
-                observed_at=captured,
-                facts=facts,
-                provenance={
-                    "model": record.get("model"),
-                    "prompt_version": record.get("prompt_version"),
-                    "requested_at": record.get("requested_at"),
-                    "image_quality": raw_facts.get("image_quality"),
-                    "frame_id": frame_id,
-                },
-            )
-        )
-    return observations
-
-
-def _load_daily_camera_observations(
-    run_dir: Path,
-    *,
-    prompt_version: str,
-    allowed_tuple: tuple[str, ...],
-    preferred_model: str | None,
-    start_date: date | None,
-    end_date: date | None,
-) -> list[Observation]:
     observations: list[Observation] = []
     for record in load_camera_fact_records(
-        run_dir, start_date=start_date, end_date=end_date
+        facts_path, start_date=start_date, end_date=end_date
     ):
         if record.get("status") != "done":
             continue
@@ -454,7 +317,9 @@ def _load_daily_camera_observations(
         if captured is None:
             captured = _parse_dt(frame_id)
         if captured is None:
-            logger.warning("Skipping daily camera record with no usable time: %s", frame_id)
+            logger.warning(
+                "Skipping daily camera record with no usable time: %s", frame_id
+            )
             continue
         if start_date is not None and captured.date() < start_date:
             continue
@@ -494,4 +359,7 @@ def _load_daily_camera_observations(
                 },
             )
         )
+    observations.sort(
+        key=lambda item: item.observed_at or datetime.min.replace(tzinfo=JST)
+    )
     return observations

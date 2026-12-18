@@ -908,7 +908,7 @@ def generate_shadow_candidate_report(
     day: str,
     pilot_dir: Path,
     db_path: Path | None = None,
-    camera_run_dir: Path | None = None,
+    camera_facts_dir: Path | None = None,
     camera_prompt_version: str = "facts-v2",
     allowed_camera_attributes: Iterable[str] = DEFAULT_ADOPTED_CAMERA_ATTRIBUTES,
     output_dir: Path | None = None,
@@ -929,7 +929,7 @@ def generate_shadow_candidate_report(
     )
     allowed_tuple = tuple(allowed_camera_attributes)
     camera_obs = observation_store.load_camera_observations(
-        camera_run_dir,
+        camera_facts_dir,
         prompt_version=camera_prompt_version,
         allowed_attributes=allowed_tuple,
     )
@@ -957,8 +957,10 @@ def generate_shadow_candidate_report(
         screen_tail_minutes=screen_tail_minutes,
         camera_support_gap_seconds=camera_support_gap_seconds,
     )
-    if camera_run_dir is not None:
-        shadow_file = Path(camera_run_dir) / "shadow" / day / "shadow_recommendations.json"
+    if camera_facts_dir is not None:
+        shadow_file = (
+            Path(camera_facts_dir) / "shadow" / day / "shadow_recommendations.json"
+        )
         link_shadow_file(blocks_merged, shadow_file)
     current_candidates = load_current_candidates(db_path, day_value, now=now)
     comparison = {
@@ -1018,9 +1020,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Application SQLite path (read-only; default: configured memory DB)",
     )
     parser.add_argument(
-        "--camera-run-dir",
+        "--camera-facts-dir",
         default=None,
-        help="Local camera validation run directory (optional)",
+        help="Daily camera facts directory (optional)",
     )
     parser.add_argument("--camera-prompt-version", default="facts-v2")
     parser.add_argument("--output-dir", default=None)
@@ -1038,8 +1040,8 @@ def main(argv: list[str] | None = None) -> int:
         day=args.date,
         pilot_dir=Path(args.pilot_dir),
         db_path=db_path,
-        camera_run_dir=Path(args.camera_run_dir).expanduser()
-        if args.camera_run_dir
+        camera_facts_dir=Path(args.camera_facts_dir).expanduser()
+        if args.camera_facts_dir
         else None,
         camera_prompt_version=args.camera_prompt_version,
         output_dir=Path(args.output_dir).expanduser() if args.output_dir else None,

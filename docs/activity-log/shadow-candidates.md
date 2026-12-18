@@ -53,10 +53,10 @@ PC 時間層（Activity pilot）を時間軸にし、既存 15 分観測を注�
 ```bash
 uv run python -m obsidian_ai_hub.activity.shadow_candidates \
   --date 2026-12-17 \
-  --camera-run-dir logs/activity_camera_validation/phase1
+  --camera-facts-dir logs/activity_camera
 ```
 
-カメラなしの日は `--camera-run-dir` を省略する。`--db` は既定で設定済みの
+カメラなしの日は `--camera-facts-dir` を省略する。`--db` は既定で設定済みの
 application SQLite を readonly で読む。
 
 出力（既定）:
@@ -69,5 +69,5 @@ logs/activity_pilot/shadow_candidates/<date>/
 
 レポートでは現行候補・画面のみ（PC 軸）・合流後（PC 軸＋カメラ）のブロック数、合計分、
 中央値、5 分未満ブロック数、不明・競合件数、カメラ未使用件数、詳細層の短い切り替え件数を比較する。
-既存のフレーム単位試作 (`<camera-run-dir>/shadow/<date>/shadow_recommendations.json`) があれば、
+既存のフレーム単位試作 (`<camera-facts-dir>/shadow/<date>/shadow_recommendations.json`) があれば、
 各ブロックの `evidence.frame_shadow_links` にリンクする。

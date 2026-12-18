@@ -1264,7 +1264,7 @@ Vault検索結果はファイル単位で重複チャンクをまとめ、見出
 - 観測アダプタは `activity/observations.py`、粗い候補ブロック生成は `activity/shadow_candidates.py`。どちらも本番DBへ書かない読み取り専用。
 - 候補生成は日の範囲について、Activity pilot の区間がある日は PC時間軸＋画面注釈（＋設定されたローカルカメラ事実）の粗いブロックを使い、パイロット区間がない日は従来の15分観測セッションへフォールバックする。
 - 候補IDは従来の `act_<date>_<HHMM>_<sha1(stable_key)[:8]>` 形式を維持し、`source_ref` の一意制約・確定/却下済み非表示・50%以上重複除外をそのまま使う。
-- カメラの採用属性は `person_present` と `object_use` のみを許可し、`head_direction` などは渡さない。設定は `ACTIVITY_PILOT_DIR` / `ACTIVITY_CAMERA_RUN_DIR`。
+- カメラの採用属性は `person_present` と `object_use` のみを許可し、`head_direction` などは渡さない。設定は `ACTIVITY_PILOT_DIR` / `ACTIVITY_CAMERA_RUN_DIR`（検証コード削除後は `ACTIVITY_CAMERA_FACTS_DIR` のみ）。
 - 候補表示項目は既存項目に `status`、`confidence`、`concurrent_activities`、`background_info`、`evidence` を加える。`unknown` / `unknown_conflict` は表示するが生成時に記録を書かない。
 - 確定は既存 `planner_time_entries` に `source='activity'` の1行を作る。並行活動・背景情報はDB列・テーブルに追加しない。
 
@@ -1307,7 +1307,7 @@ Vault検索結果はファイル単位で重複チャンクをまとめ、見出
 - カメラ選択は `device.index` を優先し、なければ正規化部分一致。見つからない・複数一致・権限不足は別カメラへフォールバックせずスキップする。
 - 事実JSONLは1フレーム1行で、`frame_id`、`captured_at`、`image_path`、`status`、採用属性 `person_present` / `object_use`、来歴（provider/model/prompt_version/attempt/latency/usage/list_cost_usd）、`error` だけを持つ。生レスポンス全文と `head_direction` などの診断属性は保存しない。
 - 設定は `activity_camera.enabled`（既定false）、`interval_seconds`（既定300）、`warmup_frames`、`device`、`inference`（`enabled` / `provider` / `model` / `base_url` / `allow_external` / `prompt_version` / `timeout_seconds` / `max_attempts`）、`storage.facts_dir`。不正設定は取得を無効化してフェイルクローズする。
-- 5Aの観測アダプタは `ACTIVITY_CAMERA_FACTS_DIR`（`activity_camera.storage.facts_dir` 由来）の `status=done` 行だけを採用属性に限定して読み、従来の `ACTIVITY_CAMERA_RUN_DIR` 検証フォルダ形式も維持する。
+- 5Aの観測アダプタは `ACTIVITY_CAMERA_FACTS_DIR`（`activity_camera.storage.facts_dir` 由来）の `status=done` 行だけを採用属性に限定して読み、検証コード削除に伴い旧 `ACTIVITY_CAMERA_RUN_DIR` 検証フォルダ形式は廃止した。
 - 事実JSONLの保持期限、画像の自動清掃、外部送信の独自上限、ロック中撮影は今回の対象外。
 
 ### 操作シナリオ契約

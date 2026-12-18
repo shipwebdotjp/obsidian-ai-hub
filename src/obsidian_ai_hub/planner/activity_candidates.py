@@ -322,7 +322,6 @@ def _observations_for_range(
     *,
     conn,
     pilot_dir: Optional[Path] = None,
-    camera_run_dir: Optional[Path] = None,
 ) -> tuple[
     dict[date, list],
     dict[date, list],
@@ -339,42 +338,15 @@ def _observations_for_range(
     screen_obs = observation_store.load_screen_observations(
         None, start_date, end_date, conn=conn
     )
-    resolved_camera: Optional[Path]
-    if camera_run_dir is not None:
-        resolved_camera = Path(camera_run_dir).expanduser()
-    else:
-        configured_camera = getattr(config, "ACTIVITY_CAMERA_RUN_DIR", None)
-        resolved_camera = (
-            Path(configured_camera).expanduser()
-            if configured_camera is not None
-            else None
-        )
+    configured_facts = getattr(config, "ACTIVITY_CAMERA_FACTS_DIR", None)
     camera_obs = (
         observation_store.load_camera_observations(
-            resolved_camera,
+            Path(configured_facts).expanduser(),
             start_date=start_date,
             end_date=end_date,
         )
-        if resolved_camera is not None
+        if configured_facts is not None
         else []
-    )
-    if camera_run_dir is None:
-        configured_facts = getattr(config, "ACTIVITY_CAMERA_FACTS_DIR", None)
-        if configured_facts is not None:
-            facts_path = Path(configured_facts).expanduser()
-            if (
-                resolved_camera is None
-                or facts_path.resolve() != resolved_camera.resolve()
-            ):
-                camera_obs.extend(
-                    observation_store.load_camera_observations(
-                        facts_path,
-                        start_date=start_date,
-                        end_date=end_date,
-                    )
-                )
-    camera_obs.sort(
-        key=lambda item: item.observed_at or datetime.min.replace(tzinfo=JST)
     )
     pc_by_day: defaultdict[date, list] = defaultdict(list)
     for observation in pc_obs:
@@ -398,7 +370,6 @@ def list_activity_candidates(
     now: Optional[datetime] = None,
     conn=None,
     pilot_dir: Optional[Path] = None,
-    camera_run_dir: Optional[Path] = None,
 ) -> list[dict]:
     """Return past activity candidate blocks that are not handled or overlapped.
 
@@ -429,7 +400,6 @@ def list_activity_candidates(
             end_date,
             conn=conn,
             pilot_dir=pilot_dir,
-            camera_run_dir=camera_run_dir,
         )
         candidates: list[dict] = []
         cursor = start_date

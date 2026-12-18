@@ -290,48 +290,38 @@ def test_generate_shadow_candidate_report_readonly_and_links_shadow(tmp_path):
     conn.close()
     before = db_path.read_bytes()
 
-    camera_run = tmp_path / "phase1"
-    metadata = camera_run / "metadata"
-    metadata.mkdir(parents=True)
-    (metadata / "frames.jsonl").write_text(
+    camera_facts = tmp_path / "camera_facts"
+    camera_facts.mkdir()
+    (camera_facts / "2026-12-17.jsonl").write_text(
         json.dumps(
             {
-                "frame_id": "2026-12-17T10:05",
+                "frame_id": "2026-12-17T10:05:00+09:00",
                 "captured_at": _at(10, 5).isoformat(),
-                "camera_ok": True,
-            }
-        )
-        + "\n"
-    )
-    predictions = camera_run / "fact_predictions"
-    predictions.mkdir()
-    (predictions / "ollama_d3_4b.jsonl").write_text(
-        json.dumps(
-            {
-                "key": "2026-12-17T10:05:ollama:d3:4b:facts-v2",
-                "attempt": 1,
-                "prompt_version": "facts-v2",
-                "model": "ollama:d3:4b",
-                "frame_id": "2026-12-17T10:05",
-                "ok": True,
-                "valid": True,
+                "image_path": "screenshots/2026/12/17/camera_2026-12-17_10-05-00.jpg",
+                "status": "done",
                 "facts": {
                     "person_present": "present",
                     "object_use": {"smartphone": "in_use"},
-                    "image_quality": "good",
                 },
+                "provenance": {
+                    "provider": "ollama",
+                    "model": "d3:4b",
+                    "prompt_version": "facts-v2",
+                    "attempt": 1,
+                },
+                "error": None,
             }
         )
         + "\n"
     )
-    shadow_dir = camera_run / "shadow" / "2026-12-17"
+    shadow_dir = camera_facts / "shadow" / "2026-12-17"
     shadow_dir.mkdir(parents=True)
     (shadow_dir / "shadow_recommendations.json").write_text(
         json.dumps(
             {
                 "entries": [
                     {
-                        "frame_id": "2026-12-17T10:05",
+                        "frame_id": "2026-12-17T10:05:00+09:00",
                         "captured_at": _at(10, 5).isoformat(),
                         "shadow_recommendation": {"status": "present_with_in_use"},
                         "comparison": {"change_type": "adds_off_pc_activity"},
@@ -344,7 +334,7 @@ def test_generate_shadow_candidate_report_readonly_and_links_shadow(tmp_path):
         day="2026-12-17",
         pilot_dir=pilot_dir,
         db_path=db_path,
-        camera_run_dir=camera_run,
+        camera_facts_dir=camera_facts,
         output_dir=tmp_path / "out",
         now=_at(23, 59),
     )
@@ -355,6 +345,6 @@ def test_generate_shadow_candidate_report_readonly_and_links_shadow(tmp_path):
     block = report["blocks_merged"][0]
     links = block["evidence"]["frame_shadow_links"]
     assert len(links) == 1
-    assert links[0]["frame_id"] == "2026-12-17T10:05"
+    assert links[0]["frame_id"] == "2026-12-17T10:05:00+09:00"
     assert Path(report["json_path"]).exists()
     assert Path(report["markdown_path"]).exists()

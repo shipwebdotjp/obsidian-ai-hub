@@ -1,8 +1,8 @@
-"""OpenCode Go System One (decision model) client for camera validation.
+"""OpenCode Go System One and local Ollama clients for camera fact extraction.
 
-Decision models such as ``jev-1.14`` and ``gpt-6-luna-decision`` are not chat
-models; they accept a ``state`` and typed ``questions`` on the System One
-endpoint and return typed ``answers`` with probabilities/confidence.
+Decision models such as ``jev-1.14`` and ``gpt-6-luna-decision`` accept a
+``state`` and typed ``questions`` on the System One endpoint and return typed
+``answers`` with probabilities/confidence.
 
 Images are sent as base64 assets referenced from the state. Per the provider's
 image preparation rules, images are rotated upright, kept within 280..1568 px
@@ -15,7 +15,6 @@ import base64
 import ipaddress
 import math
 import os
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -379,7 +378,3 @@ def validate_answers(
             errors.append(f"{question_id}: unsupported question type {question_type!r}")
 
     return errors
-
-
-def elapsed_seconds(start_monotonic: float) -> float:
-    return round(time.monotonic() - start_monotonic, 3)

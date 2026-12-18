@@ -116,8 +116,8 @@ logs/activity_camera/YYYY-MM-DD.jsonl
 - 外部プロバイダー利用時は画像のパス・ユーザー名などを送らず、正規化・EXIF除去済みの
   カメラ画像1枚だけを送る。画面テキスト、OCR、クリップボードは送らない。
 - 5Aの観測アダプタは `activity_camera.storage.facts_dir`（`ACTIVITY_CAMERA_FACTS_DIR`）を
-  読み取り専用で読み、`status=done` の行だけを採用属性に限定して使う。従来の
-  `ACTIVITY_CAMERA_RUN_DIR`（検証フォルダ形式）も引き続き読める。
+  読み取り専用で読み、`status=done` の行だけを採用属性に限定して使う。検証用だった
+  `ACTIVITY_CAMERA_RUN_DIR`（旧検証フォルダ形式）は廃止した。
 
 ## 4. プロバイダー境界
 
@@ -159,8 +159,10 @@ logs/activity_camera/YYYY-MM-DD.jsonl
 - 候補生成・プランナーUIはカメラプロセスの状態に依存しない。カメラがない・停止している
   期間も、既存の5A候補生成はそのまま動く。
 - 実装ファイル: `activity/camera_sampler.py`（常駐・取得・抽出）、
-  `activity/camera_store.py`（日別JSONL）、`activity/observations.py`（読み取りアダプタ）、
-  `utils/config.py`（設定解析）。画像取得は既存 `camera_validation/camera.py` を再利用する。
+  `activity/camera_store.py`（日別JSONL）、`activity/camera.py`（カメラ選択・取得・ロック確認）、
+  `activity/camera_facts.py`（facts-v2スキーマ）、`activity/camera_systemone.py`
+  （ローカル/外部プロバイダー呼び出し）、`activity/observations.py`（読み取りアダプタ）、
+  `utils/config.py`（設定解析）。検証専用だった `activity/camera_validation/` は削除した。
 
 ## 6. 操作シナリオ契約
 

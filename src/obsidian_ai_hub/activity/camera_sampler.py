@@ -22,15 +22,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Callable
 
-from obsidian_ai_hub.activity.camera_store import append_camera_fact_record
-from obsidian_ai_hub.activity.camera_validation.camera import (
+from obsidian_ai_hub.activity.camera import (
     CameraDevice,
     capture_camera_frame,
+    is_screen_locked,
     list_cameras,
     select_camera,
 )
-from obsidian_ai_hub.activity.camera_validation.capture import is_screen_locked
-from obsidian_ai_hub.activity.camera_validation.facts import (
+from obsidian_ai_hub.activity.camera_facts import (
     FACT_PROMPT_VERSION,
     MODEL_HAND_OBJECTS,
     OBJECT_USE_VALUES,
@@ -39,13 +38,14 @@ from obsidian_ai_hub.activity.camera_validation.facts import (
     build_fact_questions,
     normalize_fact_answers,
 )
-from obsidian_ai_hub.activity.camera_validation.systemone import (
+from obsidian_ai_hub.activity.camera_systemone import (
     call_ollama_systemone,
     call_systemone,
     ollama_systemone_url,
     prepare_image_for_systemone,
     validate_answers,
 )
+from obsidian_ai_hub.activity.camera_store import append_camera_fact_record
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.utils.config import ActivityCameraConfig
 

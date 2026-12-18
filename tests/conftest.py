@@ -272,7 +272,6 @@ def _filesystem_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "ACTIVITY_PILOT_DIR",
         tmp_path / "logs" / "activity_pilot",
     )
-    monkeypatch.setattr(app_config, "ACTIVITY_CAMERA_RUN_DIR", None)
     monkeypatch.setattr(
         app_config, "ACTIVITY_CAMERA_FACTS_DIR", tmp_path / "logs" / "activity_camera"
     )

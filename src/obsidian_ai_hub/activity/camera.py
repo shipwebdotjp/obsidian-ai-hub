@@ -1,13 +1,14 @@
-"""Camera device discovery and still-frame capture via ffmpeg/AVFoundation.
+"""Camera device discovery, screen-lock check, and still-frame capture.
 
 Continuity Camera is exposed to ffmpeg as an AVFoundation video device, so the
-validation tool can capture a frame from a Python process without adding an
-AVFoundation binding dependency. Camera names from macOS may contain bidi or
-other format characters, so matching normalizes those and whitespace.
+production camera sampler can capture a frame from a Python process without
+adding an AVFoundation binding dependency. Camera names from macOS may contain
+bidi or other format characters, so matching normalizes those and whitespace.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import subprocess
@@ -16,9 +17,39 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
+try:
+    from Quartz import CGSessionCopyCurrentDictionary
+
+    _LOCKED_SESSION_KEY = "CGSSessionScreenIsLocked"
+except Exception:  # pragma: no cover - tests may run without AppKit
+    CGSessionCopyCurrentDictionary = None  # type: ignore[assignment]
+    _LOCKED_SESSION_KEY = "CGSSessionScreenIsLocked"
+
 VIDEO_DEVICES_HEADER = "AVFoundation video devices:"
 AUDIO_DEVICES_HEADER = "AVFoundation audio devices:"
 _DEVICE_LINE_RE = re.compile(r"\[(\d+)\]\s+(.*?)\s*$")
+
+
+def is_screen_locked() -> bool:
+    """Return the lock state; fail closed (treat unknown as locked)."""
+    if CGSessionCopyCurrentDictionary is None:
+        return True
+    try:
+        session = CGSessionCopyCurrentDictionary()
+    except Exception:
+        logger.warning("failed to read the login session", exc_info=True)
+        return True
+    if not session:
+        return True
+    try:
+        return bool(session.get(_LOCKED_SESSION_KEY))
+    except AttributeError:
+        try:
+            return bool(session[_LOCKED_SESSION_KEY])
+        except KeyError:
+            return False
 
 
 class CameraError(RuntimeError):

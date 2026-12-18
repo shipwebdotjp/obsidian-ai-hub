@@ -8,8 +8,7 @@
 - 入力:
   - `logs/activity_pilot/*.jsonl`（Activity pilot の10秒サンプル、読み取り専用）
   - `activity_logs`（既存15分画面要約、読み取り専用）
-  - 任意: `ACTIVITY_CAMERA_RUN_DIR` が設定されている場合のローカル `facts-v2` 予測、
-    または5Bの `ACTIVITY_CAMERA_FACTS_DIR`（`activity_camera.storage.facts_dir`）日別JSONL
+  - 任意: `ACTIVITY_CAMERA_FACTS_DIR`（`activity_camera.storage.facts_dir`）の日別JSONL
     （採用属性 `person_present` / `object_use` のみ。カメラ取得は既定OFF・任意）
 - 出力: プランナー timeline API の `activity_candidates`。候補表示は読み取り専用。
 - 書き込み: 本人が確定・却下した場合のみ既存の `planner_time_entries` 経路へ書く。

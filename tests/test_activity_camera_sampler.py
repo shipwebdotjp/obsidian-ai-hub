@@ -15,13 +15,9 @@ from obsidian_ai_hub.activity.camera_store import (
     append_camera_fact_record,
     load_camera_fact_records,
 )
-from obsidian_ai_hub.activity.camera_validation.camera import (
-    CameraDevice,
-    CameraError,
-)
-from obsidian_ai_hub.activity.camera_validation.facts import (
+from obsidian_ai_hub.activity.camera import CameraDevice, CameraError
+from obsidian_ai_hub.activity.camera_facts import (
     FACT_PROMPT_VERSION,
-    MODEL_HAND_OBJECTS,
     build_fact_questions,
 )
 from obsidian_ai_hub.activity.observations import load_camera_observations
