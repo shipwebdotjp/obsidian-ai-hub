@@ -1173,6 +1173,8 @@ def test_cli_capture_consumes_current_summary_shape(monkeypatch, tmp_path):
             str(tmp_path),
             "--run-label",
             "r",
+            "--camera",
+            "iPhone SE",
             "--duration-seconds",
             "60",
         ]

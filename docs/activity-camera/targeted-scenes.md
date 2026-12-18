@@ -16,9 +16,11 @@ Phase 1 の自然日フレーム（iPhone SE）と追加シーン（C920）は�
 
 ```bash
 uv run python -m obsidian_ai_hub.activity.camera_validation targeted-capture \
-  --run-label phase2_targeted \
-  --camera "HD Pro Webcam"
+  --run-label phase2_targeted
 ```
+
+既定のカメラは `HD Pro Webcam`（HD Pro Webcam C920）。別のカメラを使う場合は
+`--camera` か `--camera-index` を指定する。
 
 - ループバック（`127.0.0.1`）でローカル Web UI を起動し、既定でブラウザを開く。
   開かない場合は `--no-open` を付ける。表示された URL を手動で開いてもよい。
