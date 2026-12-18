@@ -51,6 +51,24 @@ logs/activity_camera_validation/phase2_targeted/
 `expected_facts`（`person_present`、`head_direction`、`object_use`）を記録する。
 自然日（Phase 1）のフレームとは run を分けて集計する。
 
+## 撮影後の評価
+
+撮影した追加シーンは `facts-v2`（使用中／置いてあるだけ）で抽出し、撮影前に固定した
+`expected_facts` と比較する。
+
+```bash
+uv run python -m obsidian_ai_hub.activity.camera_validation extract-facts \
+  --run-label phase2_targeted \
+  --models ollama:d3:4b
+
+uv run python -m obsidian_ai_hub.activity.camera_validation targeted-facts-report \
+  --run-label phase2_targeted
+```
+
+`logs/activity_camera_validation/phase2_targeted/targeted_facts_report.md` が出力される。
+人物・向きの一致に加え、`object_use` ごとに `in_use` 検出・見逃し、`placed_only` の正解、
+`placed_only→in_use` の誤検出、フレーム別の期待→予測を確認する。
+
 ## 注意
 
 - 画面ロック中・画面取得不可・カメラ取得失敗のフレームは進捗に数えず、`skips.jsonl` に理由を記録する。

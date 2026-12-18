@@ -8,6 +8,7 @@ activity logging and stores everything under the local validation run folder.
 
 from __future__ import annotations
 
+import copy
 import html
 import json
 import logging
@@ -43,7 +44,10 @@ from obsidian_ai_hub.activity.camera_validation.systemone import (
 logger = logging.getLogger(__name__)
 
 FACT_LABEL_SCHEMA_VERSION = 1
-FACT_PROMPT_VERSION = "facts-v1"
+FACT_PROMPT_VERSION_V1 = "facts-v1"
+FACT_PROMPT_VERSION = "facts-v2"
+SUPPORTED_FACT_PROMPT_VERSIONS = (FACT_PROMPT_VERSION_V1, FACT_PROMPT_VERSION)
+OBJECT_USE_VALUES = ("in_use", "placed_only", "not_visible", "unknown")
 DEFAULT_FACT_MODELS = ("ollama:d3:4b",)
 MAX_REMOTE_FACT_FRAMES = 10
 FACT_MAX_ATTEMPTS = 2  # initial try + at most one retry
@@ -612,8 +616,7 @@ def render_fact_label_page_html(
 # ---------------------------------------------------------------------------
 
 
-def build_fact_questions() -> dict[str, Any]:
-    """Return System One typed questions limited to observable camera facts."""
+def _base_fact_questions() -> dict[str, Any]:
     return {
         "person_present": {
             "type": "choice",
@@ -625,54 +628,6 @@ def build_fact_questions() -> dict[str, Any]:
                 "present": "人の姿（顔・上半身・体の一部）が画像内にはっきり写っている",
                 "absent": "画像内に人の姿が写っていない（空のデスク・部屋など）",
                 "unknown": "暗さ・ぶれ・画角などで人の有無を判断できない",
-            },
-        },
-        "hand_smartphone": {
-            "type": "choice",
-            "instructions": (
-                FACT_QUESTIONS_NOTE
-                + " 手元・机の上にスマートフォンが写っているかを選んでください。"
-            ),
-            "criteria": {
-                "yes": "スマートフォンが画像内（手元・机の上）に写っている",
-                "no": "スマートフォンは写っていない",
-                "unknown": "スマートフォンの有無を判断できない",
-            },
-        },
-        "hand_tablet": {
-            "type": "choice",
-            "instructions": (
-                FACT_QUESTIONS_NOTE
-                + " 手元・机の上にタブレットが写っているかを選んでください。"
-            ),
-            "criteria": {
-                "yes": "タブレットが画像内（手元・机の上）に写っている",
-                "no": "タブレットは写っていない",
-                "unknown": "タブレットの有無を判断できない",
-            },
-        },
-        "hand_tableware": {
-            "type": "choice",
-            "instructions": (
-                FACT_QUESTIONS_NOTE
-                + " 手元・机の上に食器や食べ物など食事の明確な手掛かりが写っているかを選んでください。"
-            ),
-            "criteria": {
-                "yes": "食器・食べ物・飲み物など食事の明確な手掛かりが写っている",
-                "no": "食事の手掛かりは写っていない",
-                "unknown": "食事の手掛かりの有無を判断できない",
-            },
-        },
-        "hand_book_paper": {
-            "type": "choice",
-            "instructions": (
-                FACT_QUESTIONS_NOTE
-                + " 手元・机の上に書籍や紙の資料が写っているかを選んでください。"
-            ),
-            "criteria": {
-                "yes": "書籍・紙の資料が画像内（手元・机の上）に写っている",
-                "no": "書籍・紙の資料は写っていない",
-                "unknown": "書籍・紙の資料の有無を判断できない",
             },
         },
         "head_direction": {
@@ -706,8 +661,7 @@ def build_fact_questions() -> dict[str, Any]:
         "image_quality": {
             "type": "choice",
             "instructions": (
-                FACT_QUESTIONS_NOTE
-                + " 画像の品質・画角を選んでください。"
+                FACT_QUESTIONS_NOTE + " 画像の品質・画角を選んでください。"
             ),
             "criteria": {
                 "good": "判定に使える画質（明るさ・ピント・画角がおおむね良好）",
@@ -719,10 +673,7 @@ def build_fact_questions() -> dict[str, Any]:
         },
         "primary_evidence": {
             "type": "choice",
-            "instructions": (
-                FACT_QUESTIONS_NOTE
-                + " 判断の主な根拠を選んでください。"
-            ),
+            "instructions": FACT_QUESTIONS_NOTE + " 判断の主な根拠を選んでください。",
             "criteria": {
                 "person_and_hands": "人（顔・体）と手元の両方が写っている",
                 "person_only": "人（顔・体）は写っているが手元は明確でない",
@@ -734,6 +685,107 @@ def build_fact_questions() -> dict[str, Any]:
     }
 
 
+def _build_fact_questions_v1() -> dict[str, Any]:
+    questions = _base_fact_questions()
+    object_questions = {
+        "hand_smartphone": (
+            "手元・机の上にスマートフォンが写っているかを選んでください。",
+            {
+                "yes": "スマートフォンが画像内（手元・机の上）に写っている",
+                "no": "スマートフォンは写っていない",
+                "unknown": "スマートフォンの有無を判断できない",
+            },
+        ),
+        "hand_tablet": (
+            "手元・机の上にタブレットが写っているかを選んでください。",
+            {
+                "yes": "タブレットが画像内（手元・机の上）に写っている",
+                "no": "タブレットは写っていない",
+                "unknown": "タブレットの有無を判断できない",
+            },
+        ),
+        "hand_tableware": (
+            "手元・机の上に食器や食べ物など食事の明確な手掛かりが写っているかを選んでください。",
+            {
+                "yes": "食器・食べ物・飲み物など食事の明確な手掛かりが写っている",
+                "no": "食事の手掛かりは写っていない",
+                "unknown": "食事の手掛かりの有無を判断できない",
+            },
+        ),
+        "hand_book_paper": (
+            "手元・机の上に書籍や紙の資料が写っているかを選んでください。",
+            {
+                "yes": "書籍・紙の資料が画像内（手元・机の上）に写っている",
+                "no": "書籍・紙の資料は写っていない",
+                "unknown": "書籍・紙の資料の有無を判断できない",
+            },
+        ),
+    }
+    for question_id, (instruction, criteria) in object_questions.items():
+        questions[question_id] = {
+            "type": "choice",
+            "instructions": FACT_QUESTIONS_NOTE + " " + instruction,
+            "criteria": criteria,
+        }
+    return questions
+
+
+def _build_fact_questions_v2() -> dict[str, Any]:
+    questions = _base_fact_questions()
+    object_definitions = {
+        "smartphone": (
+            "スマートフォン",
+            "人がスマートフォンを手に持って画面を見る・操作している",
+            "スマートフォンが画像内（机の上など）に写っているが、手に持って操作していない",
+        ),
+        "tablet": (
+            "タブレット",
+            "人がタブレットを手に持って画面を見る・操作している",
+            "タブレットが画像内（机の上など）に写っているが、手に持って操作していない",
+        ),
+        "tableware": (
+            "食器・飲み物容器・食べ物",
+            "人がマグカップ・食器・食べ物を手に持って飲む・食べるなど、飲食に使っている",
+            "マグカップ・水筒・食器・食べ物などが置いてあるだけで、手に取って飲食していない",
+        ),
+        "book_paper": (
+            "書籍・紙の資料",
+            "人がメモパッド・ノート・本・紙を手に取って読む・書く・めくるなどしている",
+            "メモパッド・ノート・本・紙が置いてあるだけで、手に取って見たり書いたりしていない",
+        ),
+    }
+    for obj, (label, in_use, placed_only) in object_definitions.items():
+        questions[f"use_{obj}"] = {
+            "type": "choice",
+            "instructions": (
+                FACT_QUESTIONS_NOTE
+                + f" {label}について、画像内で使っているのか、置いてあるだけか、"
+                "写っていないかを選んでください。"
+            ),
+            "criteria": {
+                "in_use": in_use,
+                "placed_only": placed_only,
+                "not_visible": f"{label}が画像内に写っていない",
+                "unknown": (
+                    f"{label}の使用状態・有無を判断できない"
+                    "（暗さ・ぶれ・画角外・体や物に隠れているなど）"
+                ),
+            },
+        }
+    return questions
+
+
+def build_fact_questions(
+    prompt_version: str = FACT_PROMPT_VERSION,
+) -> dict[str, Any]:
+    """Return System One typed questions limited to observable camera facts."""
+    if prompt_version == FACT_PROMPT_VERSION_V1:
+        return _build_fact_questions_v1()
+    if prompt_version == FACT_PROMPT_VERSION:
+        return _build_fact_questions_v2()
+    raise ValueError(f"Unsupported prompt_version: {prompt_version!r}")
+
+
 def _choice(answers: dict[str, Any], question_id: str) -> str | None:
     answer = answers.get(question_id) if isinstance(answers, dict) else None
     if not isinstance(answer, dict):
@@ -742,21 +794,50 @@ def _choice(answers: dict[str, Any], question_id: str) -> str | None:
     return choice if isinstance(choice, str) else None
 
 
-def normalize_fact_answers(answers: dict[str, Any]) -> dict[str, Any]:
+def normalize_fact_answers(
+    answers: dict[str, Any],
+    prompt_version: str = FACT_PROMPT_VERSION,
+) -> dict[str, Any]:
     """Convert typed System One answers to the structured fact record."""
-    object_choices = {
-        obj: _choice(answers, f"hand_{obj}") for obj in MODEL_HAND_OBJECTS
-    }
-    return {
+    base = {
         "person_present": _choice(answers, "person_present"),
-        "hand_object_choices": object_choices,
-        "hand_objects": [
-            obj for obj in MODEL_HAND_OBJECTS if object_choices.get(obj) == "yes"
-        ],
         "head_direction": _choice(answers, "head_direction"),
         "observed_action": _choice(answers, "observed_action"),
         "image_quality": _choice(answers, "image_quality"),
         "primary_evidence": _choice(answers, "primary_evidence"),
+    }
+    if prompt_version == FACT_PROMPT_VERSION_V1:
+        object_choices = {
+            obj: _choice(answers, f"hand_{obj}") for obj in MODEL_HAND_OBJECTS
+        }
+        return {
+            **base,
+            "hand_object_choices": object_choices,
+            "hand_objects": [
+                obj
+                for obj in MODEL_HAND_OBJECTS
+                if object_choices.get(obj) == "yes"
+            ],
+        }
+    if prompt_version != FACT_PROMPT_VERSION:
+        raise ValueError(f"Unsupported prompt_version: {prompt_version!r}")
+    object_use = {
+        obj: _choice(answers, f"use_{obj}") for obj in MODEL_HAND_OBJECTS
+    }
+    for obj, state in object_use.items():
+        if state is not None and state not in OBJECT_USE_VALUES:
+            raise ValueError(f"Invalid object_use state for {obj}: {state!r}")
+    return {
+        **base,
+        "object_use": object_use,
+        "in_use_objects": [
+            obj for obj in MODEL_HAND_OBJECTS if object_use.get(obj) == "in_use"
+        ],
+        "placed_only_objects": [
+            obj
+            for obj in MODEL_HAND_OBJECTS
+            if object_use.get(obj) == "placed_only"
+        ],
     }
 
 
@@ -850,6 +931,7 @@ def run_fact_extraction(
     max_frames: int | None = None,
     allow_remote: bool = False,
     timeout_seconds: float = DEFAULT_FACT_TIMEOUT_SECONDS,
+    prompt_version: str = FACT_PROMPT_VERSION,
     opencode_caller: Callable[..., dict[str, Any]] = call_systemone,
     ollama_caller: Callable[..., dict[str, Any]] = call_ollama_systemone,
     prepare_image_fn: Callable[[Path, Path], Path] = prepare_image_for_systemone,
@@ -869,6 +951,8 @@ def run_fact_extraction(
     selected_frames = _select_frames(run_dir, frame_ids, max_frames)
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
+    if prompt_version not in SUPPORTED_FACT_PROMPT_VERSIONS:
+        raise ValueError(f"Unsupported prompt_version: {prompt_version!r}")
     if not selected_frames:
         raise ValueError("No usable frames (with camera_ok) were found in the run")
     if (
@@ -879,7 +963,7 @@ def run_fact_extraction(
             f"Remote comparison is limited to {MAX_REMOTE_FACT_FRAMES} frames per run"
         )
 
-    questions = build_fact_questions()
+    questions = build_fact_questions(prompt_version)
     results: list[dict[str, Any]] = []
 
     for model, provider, model_id in parsed_models:
@@ -897,7 +981,7 @@ def run_fact_extraction(
 
         for entry in selected_frames:
             frame_id = entry.get("frame_id")
-            key = f"{frame_id}:{model}:{FACT_PROMPT_VERSION}"
+            key = f"{frame_id}:{model}:{prompt_version}"
             if key in success_keys:
                 continue
             used = int(attempt_counts.get(key, 0))
@@ -930,7 +1014,7 @@ def run_fact_extraction(
                     record = {
                         "key": key,
                         "attempt": attempt,
-                        "prompt_version": FACT_PROMPT_VERSION,
+                        "prompt_version": prompt_version,
                         "model": model,
                         "provider": provider,
                         "model_id": model_id,
@@ -967,7 +1051,7 @@ def run_fact_extraction(
                     record: dict[str, Any] = {
                         "key": key,
                         "attempt": attempt,
-                        "prompt_version": FACT_PROMPT_VERSION,
+                        "prompt_version": prompt_version,
                         "model": model,
                         "provider": provider,
                         "model_id": model_id,
@@ -1025,7 +1109,9 @@ def run_fact_extraction(
                         record["validation_errors"] = validation_errors
                         record["valid"] = len(validation_errors) == 0
                         if record["valid"]:
-                            record["facts"] = normalize_fact_answers(answers)
+                            record["facts"] = normalize_fact_answers(
+                                answers, prompt_version
+                            )
                     except Exception as exc:
                         record["latency_seconds"] = elapsed_seconds(started)
                         record["completed_at"] = now_provider().isoformat(
@@ -1258,7 +1344,19 @@ def _attribute_metrics(
         model_quality = facts.get("image_quality")
         if quality is not None and model_quality is not None:
             quality_pairs.append((quality, model_quality))
-        object_choices = facts.get("hand_object_choices") or {}
+        object_choices = facts.get("hand_object_choices")
+        if not isinstance(object_choices, dict):
+            object_use = facts.get("object_use")
+            object_choices = {}
+            if isinstance(object_use, dict):
+                for obj in MODEL_HAND_OBJECTS:
+                    state = object_use.get(obj)
+                    if state in ("in_use", "placed_only"):
+                        object_choices[obj] = "yes"
+                    elif state == "not_visible":
+                        object_choices[obj] = "no"
+                    else:
+                        object_choices[obj] = "unknown"
         for obj in MODEL_HAND_OBJECTS:
             human = _human_object_value(label, obj)
             model = object_choices.get(obj)
@@ -1289,7 +1387,10 @@ def summarize_fact_predictions(
     *,
     frames: list[dict[str, Any]] | None = None,
     labels: dict[str, dict[str, Any]] | None = None,
+    prompt_version: str = FACT_PROMPT_VERSION,
 ) -> dict[str, Any]:
+    if prompt_version not in SUPPORTED_FACT_PROMPT_VERSIONS:
+        raise ValueError(f"Unsupported prompt_version: {prompt_version!r}")
     run_dir = Path(run_dir)
     if frames is None:
         frames = read_frames(run_dir)
@@ -1303,12 +1404,12 @@ def summarize_fact_predictions(
     records = [
         record
         for record in load_fact_prediction_records(run_dir)
-        if record.get("prompt_version") == FACT_PROMPT_VERSION
+        if record.get("prompt_version") == prompt_version
     ]
     models = sorted({str(record.get("model")) for record in records if record.get("model")})
     summary: dict[str, Any] = {
         "run_dir": str(run_dir),
-        "prompt_version": FACT_PROMPT_VERSION,
+        "prompt_version": prompt_version,
         "frames_total": len(frames_by_id),
         "labeled_frames": len(labels),
         "labeled_frames_complete": sum(
@@ -1405,10 +1506,11 @@ def render_facts_report(
     run_dir: Path,
     *,
     output_path: Path | None = None,
+    prompt_version: str = FACT_PROMPT_VERSION,
 ) -> Path:
     """Render facts_report.md from labels and predictions in a run folder."""
     run_dir = Path(run_dir)
-    summary = summarize_fact_predictions(run_dir)
+    summary = summarize_fact_predictions(run_dir, prompt_version=prompt_version)
     report_path = output_path or (run_dir / "facts_report.md")
     lines: list[str] = [
         "# カメラ事実認識レポート",
@@ -1573,6 +1675,392 @@ def render_facts_report(
             "- 自然日フレームでは正例・負例が偏ります。件数が少ない属性について性能を結論付けません。",
             "- リモートモデルによる比較は、送信件数と送信対象を記録し、本人の同意範囲で少数フレームに限定します。",
             "- ローカル `ollama:*` は loopback の Ollama にのみ送信します。",
+            "",
+        ]
+    )
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
+
+
+# ---------------------------------------------------------------------------
+# Stage 2-2 targeted-scene evaluation (pre-declared expected facts)
+# ---------------------------------------------------------------------------
+
+
+def _object_use_metrics(pairs: list[tuple[str, str]]) -> dict[str, Any]:
+    if not pairs:
+        return {
+            "total": 0,
+            "expected_counts": {},
+            "model_counts": {},
+            "exact_match": 0,
+            "accuracy": None,
+            "expected_in_use": 0,
+            "model_in_use": 0,
+            "in_use_detected": 0,
+            "in_use_missed": 0,
+            "placed_only_expected": 0,
+            "placed_only_detected": 0,
+            "placed_only_as_in_use": 0,
+            "in_use_as_placed_only": 0,
+            "model_unknown": 0,
+        }
+    expected_counts = Counter(expected for expected, _ in pairs)
+    model_counts = Counter(model for _, model in pairs)
+    exact = sum(1 for expected, model in pairs if expected == model)
+    expected_in_use = expected_counts.get("in_use", 0)
+    placed_only_expected = expected_counts.get("placed_only", 0)
+    return {
+        "total": len(pairs),
+        "expected_counts": dict(expected_counts),
+        "model_counts": dict(model_counts),
+        "exact_match": exact,
+        "accuracy": exact / len(pairs),
+        "expected_in_use": expected_in_use,
+        "model_in_use": model_counts.get("in_use", 0),
+        "in_use_detected": sum(
+            1 for expected, model in pairs
+            if expected == "in_use" and model == "in_use"
+        ),
+        "in_use_missed": sum(
+            1 for expected, model in pairs
+            if expected == "in_use" and model != "in_use"
+        ),
+        "placed_only_expected": placed_only_expected,
+        "placed_only_detected": sum(
+            1 for expected, model in pairs
+            if expected == "placed_only" and model == "placed_only"
+        ),
+        "placed_only_as_in_use": sum(
+            1 for expected, model in pairs
+            if expected == "placed_only" and model == "in_use"
+        ),
+        "in_use_as_placed_only": sum(
+            1 for expected, model in pairs
+            if expected == "in_use" and model == "placed_only"
+        ),
+        "model_unknown": model_counts.get("unknown", 0),
+    }
+
+
+def summarize_targeted_predictions(
+    run_dir: Path,
+    *,
+    frames: list[dict[str, Any]] | None = None,
+    prompt_version: str = FACT_PROMPT_VERSION,
+) -> dict[str, Any]:
+    """Evaluate v2 object-use / presence predictions against predeclared facts."""
+    if prompt_version != FACT_PROMPT_VERSION:
+        raise ValueError(
+            "Targeted-scene evaluation requires the v2 object_use prompt"
+        )
+    run_dir = Path(run_dir)
+    if frames is None:
+        frames = read_frames(run_dir)
+    ground_truth: dict[str, dict[str, Any]] = {}
+    frame_order: list[str] = []
+    scenario_by_frame: dict[str, str | None] = {}
+    for frame in frames:
+        frame_id = frame.get("frame_id")
+        expected = frame.get("expected_facts")
+        if (
+            isinstance(frame_id, str)
+            and frame.get("source") == "targeted"
+            and isinstance(expected, dict)
+        ):
+            ground_truth[frame_id] = expected
+            frame_order.append(frame_id)
+            scenario_by_frame[frame_id] = frame.get("scenario_id")
+    records = [
+        record
+        for record in load_fact_prediction_records(run_dir)
+        if record.get("prompt_version") == prompt_version
+    ]
+    models = sorted(
+        {str(record.get("model")) for record in records if record.get("model")}
+    )
+    summary: dict[str, Any] = {
+        "run_dir": str(run_dir),
+        "prompt_version": prompt_version,
+        "frames_total": len(ground_truth),
+        "prediction_records": len(records),
+        "models": {},
+    }
+    for model in models:
+        model_records = [
+            record for record in records if record.get("model") == model
+        ]
+        selected = select_initial_success_predictions(model_records)
+        model_facts_by_frame: dict[str, dict[str, Any]] = {}
+        for record in selected.values():
+            frame_id = record.get("frame_id")
+            facts = record.get("facts")
+            if isinstance(frame_id, str) and isinstance(facts, dict):
+                model_facts_by_frame[frame_id] = facts
+        evaluated_ids = [
+            frame_id
+            for frame_id in frame_order
+            if frame_id in ground_truth and frame_id in model_facts_by_frame
+        ]
+        person_pairs: list[tuple[str, str]] = []
+        head_pairs: list[tuple[str, str]] = []
+        object_pairs: dict[str, list[tuple[str, str]]] = {
+            obj: [] for obj in MODEL_HAND_OBJECTS
+        }
+        observed_actions: Counter[str] = Counter()
+        primary_evidence: Counter[str] = Counter()
+        per_frame: list[dict[str, Any]] = []
+        for frame_id in evaluated_ids:
+            expected = ground_truth[frame_id]
+            facts = model_facts_by_frame[frame_id]
+            if (
+                isinstance(expected.get("person_present"), str)
+                and isinstance(facts.get("person_present"), str)
+            ):
+                person_pairs.append(
+                    (expected["person_present"], facts["person_present"])
+                )
+            if (
+                isinstance(expected.get("head_direction"), str)
+                and isinstance(facts.get("head_direction"), str)
+            ):
+                head_pairs.append(
+                    (expected["head_direction"], facts["head_direction"])
+                )
+            expected_objects = expected.get("object_use") or {}
+            predicted_objects = facts.get("object_use") or {}
+            for obj in MODEL_HAND_OBJECTS:
+                expected_state = expected_objects.get(obj)
+                predicted_state = predicted_objects.get(obj)
+                if isinstance(expected_state, str) and isinstance(
+                    predicted_state, str
+                ):
+                    object_pairs[obj].append((expected_state, predicted_state))
+            if facts.get("observed_action") is not None:
+                observed_actions[str(facts["observed_action"])] += 1
+            if facts.get("primary_evidence") is not None:
+                primary_evidence[str(facts["primary_evidence"])] += 1
+            per_frame.append(
+                {
+                    "frame_id": frame_id,
+                    "scenario_id": scenario_by_frame.get(frame_id),
+                    "expected_person": expected.get("person_present"),
+                    "predicted_person": facts.get("person_present"),
+                    "expected_head": expected.get("head_direction"),
+                    "predicted_head": facts.get("head_direction"),
+                    "expected_object_use": copy.deepcopy(expected_objects),
+                    "predicted_object_use": copy.deepcopy(predicted_objects),
+                }
+            )
+        latencies = [
+            float(record["latency_seconds"])
+            for record in model_records
+            if isinstance(record.get("latency_seconds"), (int, float))
+        ]
+        costs = [
+            float(record["list_cost_usd"])
+            for record in model_records
+            if isinstance(record.get("list_cost_usd"), (int, float))
+        ]
+        summary["models"][model] = {
+            "attempts": len(model_records),
+            "failed_attempts": sum(
+                1 for record in model_records if not record.get("ok")
+            ),
+            "invalid_attempts": sum(
+                1
+                for record in model_records
+                if record.get("ok") and not record.get("valid")
+            ),
+            "successful_frames": len(
+                {
+                    record.get("frame_id")
+                    for record in selected.values()
+                    if record.get("frame_id")
+                }
+            ),
+            "evaluated_frames": len(evaluated_ids),
+            "latency_seconds_mean": round(mean(latencies), 3) if latencies else None,
+            "list_cost_usd_total": round(sum(costs), 8) if costs else None,
+            "person_present": _classification_metrics(person_pairs),
+            "head_direction": _classification_metrics(head_pairs),
+            "object_use": {
+                obj: _object_use_metrics(pairs)
+                for obj, pairs in object_pairs.items()
+            },
+            "diagnostics": {
+                "observed_action": dict(observed_actions),
+                "primary_evidence": dict(primary_evidence),
+            },
+            "per_frame": per_frame,
+        }
+    return summary
+
+
+def render_targeted_facts_report(
+    run_dir: Path,
+    *,
+    output_path: Path | None = None,
+    prompt_version: str = FACT_PROMPT_VERSION,
+) -> Path:
+    """Render targeted_facts_report.md for Stage 2-2 predeclared scenes."""
+    run_dir = Path(run_dir)
+    summary = summarize_targeted_predictions(
+        run_dir, prompt_version=prompt_version
+    )
+    report_path = output_path or (run_dir / "targeted_facts_report.md")
+    lines: list[str] = [
+        "# 追加シーン（段階2-2）カメラ事実レポート",
+        "",
+        f"- run: `{run_dir.name}`",
+        f"- 生成時刻: {now_aware().isoformat(timespec='seconds')}",
+        f"- プロンプト版: `{summary['prompt_version']}`",
+        f"- 対象フレーム: {summary['frames_total']}",
+        f"- 予測レコード: {summary['prediction_records']}",
+        "",
+        "撮影前に固定した期待事実との比較です。使用中（in_use）と置いてあるだけ（placed_only）を"
+        "分けて集計します。",
+        "",
+    ]
+    if not summary["models"]:
+        lines.extend(["予測結果がありません。", ""])
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text("\n".join(lines), encoding="utf-8")
+        return report_path
+
+    lines.extend(
+        [
+            "## モデル別の実行状況",
+            "",
+            "| モデル | 試行 | 失敗 | 形式不正 | 成功フレーム | 評価対象 | 平均応答 | 費用合計 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for model, model_summary in summary["models"].items():
+        latency = model_summary.get("latency_seconds_mean")
+        cost = model_summary.get("list_cost_usd_total")
+        lines.append(
+            "| {model} | {attempts} | {failed} | {invalid} | {success} | {evaluated} | {latency} | {cost} |".format(
+                model=_md_cell(model),
+                attempts=model_summary["attempts"],
+                failed=model_summary["failed_attempts"],
+                invalid=model_summary["invalid_attempts"],
+                success=model_summary["successful_frames"],
+                evaluated=model_summary["evaluated_frames"],
+                latency=(
+                    f"{latency:.2f}s"
+                    if isinstance(latency, (int, float))
+                    else "-"
+                ),
+                cost=(
+                    f"${cost:.6f}"
+                    if isinstance(cost, (int, float))
+                    else "-"
+                ),
+            )
+        )
+    lines.append("")
+
+    for model, model_summary in summary["models"].items():
+        lines.extend([f"## {model}", ""])
+        lines.append(f"- 評価フレーム: {model_summary['evaluated_frames']}")
+        lines.append("")
+        person = model_summary["person_present"]
+        head = model_summary["head_direction"]
+        lines.append(
+            "| 属性 | 評価数 | 期待が確実 | 一致 | 断定不一致率 |"
+        )
+        lines.append("|---|---:|---:|---:|---:|")
+        for key, item in (
+            ("person_present", person),
+            ("head_direction（診断用）", head),
+        ):
+            lines.append(
+                "| {key} | {total} | {known} | {acc} | {dmr} |".format(
+                    key=key,
+                    total=item["total"],
+                    known=item["human_known"],
+                    acc=_format_rate(item["accuracy_human_known"]),
+                    dmr=_format_rate(item["definite_mismatch_rate"]),
+                )
+            )
+        lines.append("")
+        lines.extend(
+            [
+                "| 対象 | 評価数 | 正解一致 | in_use正解 | 検出 | 見逃し | placed_only正解 | 誤検出(in_use) | in_use→placed_only | モデルunknown |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for obj, item in model_summary["object_use"].items():
+            lines.append(
+                "| {obj} | {total} | {acc} | {ei} | {det} | {miss} | {po} | {fp} | {to_po} | {unk} |".format(
+                    obj=obj,
+                    total=item["total"],
+                    acc=_format_rate(item["accuracy"]),
+                    ei=item["expected_in_use"],
+                    det=item["in_use_detected"],
+                    miss=item["in_use_missed"],
+                    po=item["placed_only_detected"],
+                    fp=item["placed_only_as_in_use"],
+                    to_po=item["in_use_as_placed_only"],
+                    unk=item["model_unknown"],
+                )
+            )
+        lines.append("")
+        lines.append("### フレーム別")
+        lines.append("")
+        object_headers = {
+            "smartphone": "スマホ",
+            "tablet": "タブレット",
+            "tableware": "食器",
+            "book_paper": "書籍/紙",
+        }
+        lines.append(
+            "| frame | scenario | 人物 期待→予測 | 向き 期待→予測 | "
+            + " | ".join(
+                f"{object_headers.get(obj, obj)} 期待→予測"
+                for obj in MODEL_HAND_OBJECTS
+            )
+            + " |"
+        )
+        lines.append("|---|---|---|---|" + "---|" * len(MODEL_HAND_OBJECTS))
+        for row in model_summary["per_frame"]:
+            expected_objects = row.get("expected_object_use") or {}
+            predicted_objects = row.get("predicted_object_use") or {}
+            object_cells = [
+                _md_cell(
+                    f"{expected_objects.get(obj)}→{predicted_objects.get(obj)}"
+                )
+                for obj in MODEL_HAND_OBJECTS
+            ]
+            lines.append(
+                "| {frame} | {scenario} | {person} | {head} | {objects} |".format(
+                    frame=row["frame_id"],
+                    scenario=_md_cell(row.get("scenario_id") or "-"),
+                    person=f"{row.get('expected_person')}→{row.get('predicted_person')}",
+                    head=f"{row.get('expected_head')}→{row.get('predicted_head')}",
+                    objects=" | ".join(object_cells),
+                )
+            )
+        lines.append("")
+        diagnostics = model_summary.get("diagnostics") or {}
+        lines.append(
+            "- 診断用のモデル分布: observed_action="
+            f"{diagnostics.get('observed_action') or {}}"
+        )
+        lines.append(
+            "- 診断用のモデル分布: primary_evidence="
+            f"{diagnostics.get('primary_evidence') or {}}"
+        )
+        lines.append("")
+    lines.extend(
+        [
+            "## 注意",
+            "",
+            "- 期待事実は撮影前にシナリオ定義へ固定したもので、撮影後ラベルではない。",
+            "- 自然日フレームとは別集計。自然日と混ぜる場合は run を分けて扱う。",
+            "- ローカル `ollama:*` は loopback の Ollama にのみ送信する。",
             "",
         ]
     )

@@ -22,9 +22,11 @@ from obsidian_ai_hub.activity.camera_validation.facts import (
     normalize_fact_answers,
     render_fact_label_page_html,
     render_facts_report,
+    render_targeted_facts_report,
     run_fact_extraction,
     save_facts,
     summarize_fact_predictions,
+    summarize_targeted_predictions,
 )
 from obsidian_ai_hub.activity.camera_validation.systemone import validate_answers
 
@@ -91,10 +93,10 @@ def _run_with_frames(
 def valid_answers(overrides: dict[str, str] | None = None):
     choices = {
         "person_present": "present",
-        "hand_smartphone": "yes",
-        "hand_tablet": "no",
-        "hand_tableware": "no",
-        "hand_book_paper": "no",
+        "use_smartphone": "in_use",
+        "use_tablet": "not_visible",
+        "use_tableware": "not_visible",
+        "use_book_paper": "not_visible",
         "head_direction": "hand",
         "observed_action": "holding_device",
         "image_quality": "good",
@@ -120,14 +122,21 @@ def valid_answers(overrides: dict[str, str] | None = None):
 
 def test_fact_questions_and_answer_normalization():
     questions = build_fact_questions()
-    answers = valid_answers({"person_present": "absent", "hand_smartphone": "no"})
+    answers = valid_answers(
+        {"person_present": "absent", "use_smartphone": "placed_only"}
+    )
     assert validate_answers(answers, questions) == []
     facts = normalize_fact_answers(answers)
     assert facts["person_present"] == "absent"
-    assert facts["hand_object_choices"]["smartphone"] == "no"
-    assert facts["hand_object_choices"]["tablet"] == "no"
-    assert facts["hand_objects"] == []
+    assert facts["object_use"]["smartphone"] == "placed_only"
+    assert facts["object_use"]["tablet"] == "not_visible"
+    assert facts["in_use_objects"] == []
+    assert facts["placed_only_objects"] == ["smartphone"]
     assert "activity" not in facts and "category" not in facts
+
+    v1_questions = build_fact_questions("facts-v1")
+    assert "hand_smartphone" in v1_questions
+    assert "use_smartphone" in questions
 
 
 def test_fact_label_template_validation_and_locking(tmp_path):
@@ -403,13 +412,13 @@ def test_summarize_fact_predictions_and_report(tmp_path):
 
     clock = FakeClock(datetime(2026, 12, 18, 10, 0, tzinfo=JST))
     responses = [
-        valid_answers({"hand_tablet": "yes"}),  # frame 0: tablet false positive
+        valid_answers({"use_tablet": "placed_only"}),  # tablet false positive
         valid_answers(
             {
                 "person_present": "present",
                 "head_direction": "pc",
-                "hand_tablet": "yes",  # false positive: human no
-                "hand_smartphone": "no",  # human unknown -> ignored
+                "use_tablet": "placed_only",
+                "use_smartphone": "not_visible",
                 "image_quality": "dark",
             }
         ),
@@ -417,7 +426,10 @@ def test_summarize_fact_predictions_and_report(tmp_path):
             {
                 "person_present": "absent",
                 "head_direction": "unknown",
-                "hand_smartphone": "no",
+                "use_smartphone": "not_visible",
+                "use_tablet": "not_visible",
+                "use_tableware": "not_visible",
+                "use_book_paper": "not_visible",
                 "image_quality": "out_of_frame",
             }
         ),
@@ -534,3 +546,114 @@ def test_cli_fact_label_page_import_and_report_roundtrip(tmp_path):
     )
     assert rc == 1
     assert not fact_prediction_path(run_dir, "jev-1.14").exists()
+
+
+def _write_targeted_run(tmp_path: Path):
+    frames = []
+    for frame_id, scenario_id, expected in [
+        (
+            "2026-12-18T10:00",
+            "pc_desk_idle",
+            {
+                "person_present": "present",
+                "head_direction": "pc",
+                "object_use": {
+                    "smartphone": "placed_only",
+                    "tablet": "placed_only",
+                    "tableware": "placed_only",
+                    "book_paper": "placed_only",
+                },
+            },
+        ),
+        (
+            "2026-12-18T10:01",
+            "smartphone_use",
+            {
+                "person_present": "present",
+                "head_direction": "hand",
+                "object_use": {
+                    "smartphone": "in_use",
+                    "tablet": "placed_only",
+                    "tableware": "placed_only",
+                    "book_paper": "placed_only",
+                },
+            },
+        ),
+    ]:
+        image = f"frames/2026-12-18/{frame_id}.jpg"
+        frames.append(
+            {
+                "frame_id": frame_id,
+                "captured_at": f"{frame_id}:00+09:00",
+                "camera_ok": True,
+                "camera_image": image,
+                "source": "targeted",
+                "scenario_id": scenario_id,
+                "expected_facts": expected,
+            }
+        )
+    run_dir = tmp_path / "phase2_targeted"
+    metadata = run_dir / "metadata"
+    metadata.mkdir(parents=True)
+    for frame in frames:
+        write_jpeg(run_dir / frame["camera_image"])
+    (metadata / "frames.jsonl").write_text(
+        "\n".join(json.dumps(frame) for frame in frames) + "\n"
+    )
+    return run_dir
+
+
+def test_summarize_targeted_predictions_and_report(tmp_path):
+    run_dir = _write_targeted_run(tmp_path)
+    clock = FakeClock(datetime(2026, 12, 18, 10, 0, tzinfo=JST))
+    responses = [
+        valid_answers(
+            {
+                "use_smartphone": "placed_only",
+                "use_tablet": "placed_only",
+                "use_tableware": "placed_only",
+                "use_book_paper": "placed_only",
+            }
+        ),
+        valid_answers(
+            {
+                "person_present": "present",
+                "head_direction": "hand",
+                "use_smartphone": "placed_only",
+                "use_tablet": "placed_only",
+                "use_tableware": "placed_only",
+                "use_book_paper": "placed_only",
+            }
+        ),
+    ]
+    remaining = list(responses)
+
+    def fake_ollama(**kwargs):
+        return {"model": "d3:4b", "answers": remaining.pop(0)}
+
+    run_fact_extraction(
+        run_dir,
+        models=("ollama:d3:4b",),
+        ollama_caller=fake_ollama,
+        now_provider=clock.now,
+    )
+    summary = summarize_targeted_predictions(run_dir)
+    assert summary["frames_total"] == 2
+    model_summary = summary["models"]["ollama:d3:4b"]
+    assert model_summary["evaluated_frames"] == 2
+    assert model_summary["person_present"]["exact_match"] == 2
+    smartphone = model_summary["object_use"]["smartphone"]
+    assert smartphone["expected_in_use"] == 1
+    assert smartphone["in_use_detected"] == 0
+    assert smartphone["in_use_missed"] == 1
+    assert smartphone["in_use_as_placed_only"] == 1
+    assert smartphone["placed_only_expected"] == 1
+    assert smartphone["placed_only_detected"] == 1
+    assert model_summary["object_use"]["tablet"]["placed_only_detected"] == 2
+
+    report_path = render_targeted_facts_report(run_dir)
+    assert report_path == run_dir / "targeted_facts_report.md"
+    markdown = report_path.read_text(encoding="utf-8")
+    assert "追加シーン（段階2-2）" in markdown
+    assert "in_use正解" in markdown
+    assert "pc_desk_idle" in markdown

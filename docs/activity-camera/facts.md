@@ -57,6 +57,11 @@ uv run python -m obsidian_ai_hub.activity.camera_validation import-facts \
 ## 2. ローカルモデルで事実抽出する
 
 既定ではローカル `ollama:d3:4b` のみを使う（loopback 限定、画像はローカル送信のみ）。
+プロンプト版は既定で `facts-v2`。
+
+- `facts-v1`: 物が「写っているか」（`hand_object_choices` / `hand_objects`）
+- `facts-v2`: 物を「使っているか／置いてあるだけか」（`object_use`: `in_use` / `placed_only` /
+  `not_visible` / `unknown`）
 
 ```bash
 # 全フレーム（ローカル）
@@ -69,10 +74,18 @@ uv run python -m obsidian_ai_hub.activity.camera_validation extract-facts \
   --run-label phase1 \
   --models ollama:d3:4b \
   --max-frames 5
+
+# 旧プロンプト版の再現・比較
+uv run python -m obsidian_ai_hub.activity.camera_validation extract-facts \
+  --run-label phase1 \
+  --models ollama:d3:4b \
+  --prompt-version facts-v1
 ```
 
 - 出力は `fact_predictions/<model>.jsonl` に追記する。モデル・プロンプト版・試行回数・生レスポンス・
   検証結果・構造化した事実・遅延・使用トークン・費用を記録する。
+- 集計はプロンプト版ごとに行う。`facts-report` は既定で `facts-v2` を見るため、
+  自然日（Phase 1）の `facts-v1` レポートを再生成する場合は `--prompt-version facts-v1` を付ける。
 - 一時的な通信失敗と形式不正（JSON不正・allowlist外）は、同じキーに対して最大 2 回目まで試行する。
   成功した初回結果は上書きしない。再実行時は成功済みキーをスキップする。
 - リモート候補（`jev-1.14`、`gpt-6-luna-decision`）で比較する場合は、
@@ -83,7 +96,8 @@ uv run python -m obsidian_ai_hub.activity.camera_validation extract-facts \
 
 ```bash
 uv run python -m obsidian_ai_hub.activity.camera_validation facts-report \
-  --run-label phase1
+  --run-label phase1 \
+  --prompt-version facts-v1
 ```
 
 `logs/activity_camera_validation/phase1/facts_report.md` が生成される。

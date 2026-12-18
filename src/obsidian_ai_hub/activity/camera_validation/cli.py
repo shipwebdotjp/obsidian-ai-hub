@@ -36,10 +36,13 @@ from obsidian_ai_hub.activity.camera_validation.labels import (
 from obsidian_ai_hub.activity.camera_validation.facts import (
     DEFAULT_FACT_MODELS,
     DEFAULT_FACT_TIMEOUT_SECONDS,
+    FACT_PROMPT_VERSION,
+    SUPPORTED_FACT_PROMPT_VERSIONS,
     build_fact_label_template,
     normalize_and_validate_facts,
     render_fact_label_page_html,
     render_facts_report,
+    render_targeted_facts_report,
     run_fact_extraction,
     save_facts,
 )
@@ -451,6 +454,7 @@ def _cmd_extract_facts(args: argparse.Namespace) -> int:
             max_frames=args.max_frames,
             allow_remote=args.allow_remote,
             timeout_seconds=args.timeout_seconds,
+            prompt_version=args.prompt_version,
         )
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
@@ -477,7 +481,29 @@ def _cmd_facts_report(args: argparse.Namespace) -> int:
         print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
         return 1
     try:
-        report_path = render_facts_report(run_dir)
+        report_path = render_facts_report(
+            run_dir, prompt_version=args.prompt_version
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(report_path)
+    return 0
+
+
+def _cmd_targeted_facts_report(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    try:
+        report_path = render_targeted_facts_report(
+            run_dir, prompt_version=args.prompt_version
+        )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -548,6 +574,19 @@ def _cmd_targeted_capture(args: argparse.Namespace) -> int:
         f"frames. State: {run_dir / 'metadata' / 'targeted_capture.json'}"
     )
     return 0
+
+
+def _add_prompt_version_argument(
+    parser: argparse.ArgumentParser,
+    *,
+    choices: tuple[str, ...] = SUPPORTED_FACT_PROMPT_VERSIONS,
+) -> None:
+    parser.add_argument(
+        "--prompt-version",
+        choices=choices,
+        default=FACT_PROMPT_VERSION,
+        help="Fact extraction prompt version",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -673,6 +712,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract_facts_parser.add_argument(
         "--timeout-seconds", type=float, default=DEFAULT_FACT_TIMEOUT_SECONDS
     )
+    _add_prompt_version_argument(extract_facts_parser)
     extract_facts_parser.add_argument(
         "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
     )
@@ -683,10 +723,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Render facts_report.md from fact labels and predictions",
     )
     facts_report_parser.add_argument("--run-label", required=True)
+    _add_prompt_version_argument(facts_report_parser)
     facts_report_parser.add_argument(
         "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
     )
     facts_report_parser.set_defaults(func=_cmd_facts_report)
+
+    targeted_facts_report_parser = subparsers.add_parser(
+        "targeted-facts-report",
+        help="Render targeted_facts_report.md for Stage 2-2 predeclared scenes",
+    )
+    targeted_facts_report_parser.add_argument("--run-label", required=True)
+    _add_prompt_version_argument(
+        targeted_facts_report_parser, choices=(FACT_PROMPT_VERSION,)
+    )
+    targeted_facts_report_parser.add_argument(
+        "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
+    )
+    targeted_facts_report_parser.set_defaults(func=_cmd_targeted_facts_report)
 
     targeted_parser = subparsers.add_parser(
         "targeted-capture",
