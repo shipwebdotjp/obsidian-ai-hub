@@ -239,3 +239,220 @@ def test_dismiss_unknown_candidate_and_restore_contract(
     assert [item["candidate_id"] for item in visible_again.json()["activity_candidates"]] == [
         candidate_id
     ]
+
+
+def _write_daily_camera_fact_day(
+    day: str,
+    *,
+    frame_id: str,
+    captured_at: str,
+    person_present: str,
+    object_use: dict | None = None,
+) -> Path:
+    facts_dir = Path(app_config.ACTIVITY_CAMERA_FACTS_DIR)
+    facts_dir.mkdir(parents=True, exist_ok=True)
+    path = facts_dir / f"{day}.jsonl"
+    record = {
+        "frame_id": frame_id,
+        "captured_at": captured_at,
+        "image_path": f"screenshots/{day.replace('-', '/')}/camera_{day}_09-05-00.jpg",
+        "status": "done",
+        "facts": {
+            "person_present": person_present,
+            "object_use": object_use
+            or {
+                "smartphone": "not_visible",
+                "tablet": "in_use",
+                "tableware": "not_visible",
+                "book_paper": "not_visible",
+            },
+            "head_direction": "hand",
+        },
+        "provenance": {
+            "provider": "ollama",
+            "model": "d3:4b",
+            "prompt_version": "facts-v2",
+            "attempt": 1,
+            "latency_seconds": 12.0,
+            "usage": {},
+            "list_cost_usd": None,
+        },
+        "error": None,
+    }
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return path
+
+
+def test_timeline_uses_daily_camera_facts_as_readonly_evidence(
+    test_memory_db_path, client, monkeypatch
+):
+    _bind_now(monkeypatch)
+    _write_pilot("2026-11-20", 9, 0, 20)
+    activity_store.add_activity(
+        activity_date="2026-11-20",
+        occurred_at="2026-11-20T09:00:00+09:00",
+        app_name="Code",
+        window_title="main.py",
+        category="開発",
+        summary="実装作業",
+    )
+    facts_path = _write_daily_camera_fact_day(
+        "2026-11-20",
+        frame_id="2026-11-20T09:05:00+09:00",
+        captured_at="2026-11-20T09:05:00+09:00",
+        person_present="present",
+    )
+    facts_before = facts_path.read_bytes()
+    logs_before = len(activity_store.get_activities_by_date("2026-11-20"))
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_empty_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    assert response.status_code == 200
+    candidate = response.json()["activity_candidates"][0]
+    assert candidate["status"] == "known"
+    assert candidate["confidence"] == "high"
+    assert candidate["evidence"]["camera"] == [
+        {
+            "observed_at": "2026-11-20T09:05:00+09:00",
+            "frame_id": "2026-11-20T09:05:00+09:00",
+            "person_present": "present",
+            "object_use": {
+                "smartphone": "not_visible",
+                "tablet": "in_use",
+                "tableware": "not_visible",
+                "book_paper": "not_visible",
+            },
+            "in_use_objects": ["tablet"],
+        }
+    ]
+    assert candidate["concurrent_activities"] == [
+        {
+            "object": "tablet",
+            "label": "タブレット操作",
+            "state": "in_use",
+            "source": "camera_facts",
+            "observed_at": "2026-11-20T09:05:00+09:00",
+        }
+    ]
+    assert "head_direction" not in json.dumps(candidate, ensure_ascii=False)
+    assert facts_path.read_bytes() == facts_before
+    assert len(activity_store.get_activities_by_date("2026-11-20")) == logs_before
+
+
+def test_timeline_marks_daily_camera_absent_conflict_without_auto_record(
+    test_memory_db_path, client, monkeypatch
+):
+    _bind_now(monkeypatch)
+    _write_pilot("2026-11-20", 9, 0, 20)
+    activity_store.add_activity(
+        activity_date="2026-11-20",
+        occurred_at="2026-11-20T09:00:00+09:00",
+        app_name="Code",
+        window_title="main.py",
+        category="開発",
+        summary="実装作業",
+    )
+    _write_daily_camera_fact_day(
+        "2026-11-20",
+        frame_id="2026-11-20T09:05:00+09:00",
+        captured_at="2026-11-20T09:05:00+09:00",
+        person_present="absent",
+        object_use={
+            "smartphone": "not_visible",
+            "tablet": "not_visible",
+            "tableware": "not_visible",
+            "book_paper": "not_visible",
+        },
+    )
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_empty_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    candidate = response.json()["activity_candidates"][0]
+    assert candidate["status"] == "unknown_conflict"
+    assert "observation_conflict" in candidate["evidence"]["unknown_reasons"]
+    assert candidate["concurrent_activities"] == []
+
+
+def test_timeline_reads_both_legacy_camera_run_and_daily_facts_dir(
+    test_memory_db_path, client, monkeypatch, tmp_path
+):
+    _bind_now(monkeypatch)
+    _write_pilot("2026-11-20", 9, 0, 20)
+    activity_store.add_activity(
+        activity_date="2026-11-20",
+        occurred_at="2026-11-20T09:00:00+09:00",
+        app_name="Code",
+        window_title="main.py",
+        category="開発",
+        summary="実装作業",
+    )
+    _write_daily_camera_fact_day(
+        "2026-11-20",
+        frame_id="2026-11-20T09:05:00+09:00",
+        captured_at="2026-11-20T09:05:00+09:00",
+        person_present="present",
+    )
+    legacy_run = tmp_path / "legacy_camera_run"
+    metadata = legacy_run / "metadata"
+    metadata.mkdir(parents=True)
+    (metadata / "frames.jsonl").write_text(
+        json.dumps(
+            {
+                "frame_id": "2026-11-20T09:06:00+09:00",
+                "captured_at": "2026-11-20T09:06:00+09:00",
+                "camera_ok": True,
+            }
+        )
+        + "\n"
+    )
+    predictions = legacy_run / "fact_predictions"
+    predictions.mkdir()
+    (predictions / "ollama_d3_4b.jsonl").write_text(
+        json.dumps(
+            {
+                "key": "2026-11-20T09:06:00+09:00:ollama:d3:4b:facts-v2",
+                "attempt": 1,
+                "prompt_version": "facts-v2",
+                "model": "ollama:d3:4b",
+                "frame_id": "2026-11-20T09:06:00+09:00",
+                "ok": True,
+                "valid": True,
+                "facts": {
+                    "person_present": "present",
+                    "object_use": {
+                        "smartphone": "not_visible",
+                        "tablet": "not_visible",
+                        "tableware": "not_visible",
+                        "book_paper": "in_use",
+                    },
+                },
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(app_config, "ACTIVITY_CAMERA_RUN_DIR", legacy_run)
+
+    with patch(
+        "obsidian_ai_hub.web.services.planner.apple.get_external_data",
+        side_effect=_empty_external,
+    ):
+        response = client.get(
+            "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
+        )
+    assert response.status_code == 200
+    camera = response.json()["activity_candidates"][0]["evidence"]["camera"]
+    assert [item["frame_id"] for item in camera] == [
+        "2026-11-20T09:05:00+09:00",
+        "2026-11-20T09:06:00+09:00",
+    ]

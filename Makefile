@@ -12,9 +12,11 @@ EMBEDDING_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.embedding.plis
 EMBEDDING_LABEL=jp.shipweb.obsidian-ai-hub.embedding
 ACTIVITY_SAMPLER_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.activity-sampler.plist
 ACTIVITY_SAMPLER_LABEL=jp.shipweb.obsidian-ai-hub.activity-sampler
+ACTIVITY_CAMERA_SAMPLER_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.activity-camera-sampler.plist
+ACTIVITY_CAMERA_SAMPLER_LABEL=jp.shipweb.obsidian-ai-hub.activity-camera-sampler
 DOMAIN=gui/$(shell id -u)
 
-.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding install-activity-sampler setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding restart-activity-sampler reload reload-hitl-worker reload-web reload-tts reload-embedding reload-activity-sampler enable enable-hitl-worker enable-web enable-tts enable-embedding enable-activity-sampler disable disable-hitl-worker disable-web disable-tts disable-embedding disable-activity-sampler status status-hitl-worker status-web status-tts status-embedding status-activity-sampler logs logs-hitl-worker logs-web logs-tts logs-embedding logs-activity-sampler errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding errorlogs-activity-sampler activity-pilot-report build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
+.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding install-activity-sampler install-activity-camera setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding restart-activity-sampler restart-activity-camera reload reload-hitl-worker reload-web reload-tts reload-embedding reload-activity-sampler reload-activity-camera enable enable-hitl-worker enable-web enable-tts enable-embedding enable-activity-sampler enable-activity-camera disable disable-hitl-worker disable-web disable-tts disable-embedding disable-activity-sampler disable-activity-camera status status-hitl-worker status-web status-tts status-embedding status-activity-sampler status-activity-camera logs logs-hitl-worker logs-web logs-tts logs-embedding logs-activity-sampler logs-activity-camera errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding errorlogs-activity-sampler errorlogs-activity-camera activity-pilot-report build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
 
 # インストール（初回のみ）
 install:
@@ -45,6 +47,10 @@ install-embedding:
 install-activity-sampler:
 	bash ./install.sh activity-sampler
 
+# デスクカメラ観測サンプラーのみインストール（任意）
+install-activity-camera:
+	bash ./install.sh activity-camera
+
 # 読み上げエンジン本体（mlx-audio の uv tool venv）をセットアップ
 setup-tts:
 	bash ./scripts/setup_tts_engine.sh
@@ -73,6 +79,7 @@ restart: restart-base restart-hitl-worker
 	-$(MAKE) restart-web
 	-$(MAKE) restart-embedding
 	-$(MAKE) restart-activity-sampler
+	-$(MAKE) restart-activity-camera
 
 # job_runner 再起動
 restart-base:
@@ -97,6 +104,10 @@ restart-embedding:
 # 活動ログ・シャドー計測サンプラー再起動（コード変更時）
 restart-activity-sampler:
 	launchctl kickstart -k $(DOMAIN)/$(ACTIVITY_SAMPLER_LABEL)
+
+# デスクカメラ観測サンプラー再起動（コード・設定変更時）
+restart-activity-camera:
+	launchctl kickstart -k $(DOMAIN)/$(ACTIVITY_CAMERA_SAMPLER_LABEL)
 
 # plist再読み込み（設定変更時）
 reload:
@@ -128,6 +139,11 @@ reload-activity-sampler:
 	launchctl bootout $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST) || true
 	launchctl bootstrap $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST)
 
+# デスクカメラ観測サンプラー plist再読み込み
+reload-activity-camera:
+	launchctl bootout $(DOMAIN) $(ACTIVITY_CAMERA_SAMPLER_PLIST) || true
+	launchctl bootstrap $(DOMAIN) $(ACTIVITY_CAMERA_SAMPLER_PLIST)
+
 # 有効化（自動起動ON）
 enable:
 	launchctl bootstrap $(DOMAIN) $(PLIST)
@@ -151,6 +167,10 @@ enable-embedding:
 # 活動ログ・シャドー計測サンプラー有効化
 enable-activity-sampler:
 	launchctl bootstrap $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST)
+
+# デスクカメラ観測サンプラー有効化
+enable-activity-camera:
+	launchctl bootstrap $(DOMAIN) $(ACTIVITY_CAMERA_SAMPLER_PLIST)
 
 # 無効化（自動起動OFF）
 disable:
@@ -176,6 +196,10 @@ disable-embedding:
 disable-activity-sampler:
 	launchctl bootout $(DOMAIN) $(ACTIVITY_SAMPLER_PLIST)
 
+# デスクカメラ観測サンプラー無効化
+disable-activity-camera:
+	launchctl bootout $(DOMAIN) $(ACTIVITY_CAMERA_SAMPLER_PLIST)
+
 # 状態確認
 status:
 	launchctl list | grep $(LABEL) || true
@@ -191,6 +215,10 @@ status-tts:
 # 埋め込みサービス状態確認
 status-embedding:
 	@launchctl list | grep $(EMBEDDING_LABEL) || true
+
+# デスクカメラ観測サンプラー状態確認
+status-activity-camera:
+	@launchctl list | grep $(ACTIVITY_CAMERA_SAMPLER_LABEL) || true
 
 # 活動ログ・シャドー計測サンプラー状態確認
 status-activity-sampler:
@@ -216,6 +244,10 @@ logs-embedding:
 # 活動ログ・シャドー計測サンプラーのログ表示
 logs-activity-sampler:
 	tail -F logs/activity_pilot/sampler.log
+
+# デスクカメラ観測サンプラーのログ表示
+logs-activity-camera:
+	tail -F logs/activity_camera/camera_sampler.log
 
 # hitl-worker 標準ログ表示
 logs-hitl-worker:
@@ -248,6 +280,10 @@ errorlogs-embedding:
 # 活動ログ・シャドー計測サンプラーの警告・エラーログ表示
 errorlogs-activity-sampler:
 	tail -F logs/activity_pilot/sampler.log /tmp/obsidian_activity_sampler.err 2>&1 | grep --line-buffered -E "WARNING|ERROR|CRITICAL|Traceback"
+
+# デスクカメラ観測サンプラーの警告・エラーログ表示
+errorlogs-activity-camera:
+	tail -F logs/activity_camera/camera_sampler.log /tmp/obsidian_activity_camera_sampler.err 2>&1 | grep --line-buffered -E "WARNING|ERROR|CRITICAL|Traceback"
 
 # 活動ログ・シャドー計測の比較レポート（既定は全期間）
 activity-pilot-report:

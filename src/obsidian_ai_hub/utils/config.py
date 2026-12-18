@@ -1,8 +1,9 @@
 import os
 import atexit
 import json
+import math
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
@@ -259,6 +260,234 @@ def _config_optional_path(*config_keys):
     if value in (None, ""):
         return None
     return Path(str(value)).expanduser()
+
+
+ACTIVITY_CAMERA_DEFAULT_DEVICE_NAME = "HD Pro Webcam C920"
+ACTIVITY_CAMERA_DEFAULT_FACTS_DIR = (
+    (TEST_WORKSPACE / "logs" / "activity_camera")
+    if IS_TEST_ENV
+    else (BASE_DIR / "logs" / "activity_camera")
+)
+ACTIVITY_CAMERA_PROVIDERS = ("ollama", "opencode_go", "none")
+
+
+@dataclass(frozen=True)
+class ActivityCameraDeviceConfig:
+    name: str = ACTIVITY_CAMERA_DEFAULT_DEVICE_NAME
+    index: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class ActivityCameraInferenceConfig:
+    enabled: bool = True
+    provider: str = "ollama"
+    model: str = "d3:4b"
+    base_url: Optional[str] = None
+    allow_external: bool = False
+    prompt_version: str = "facts-v2"
+    timeout_seconds: float = 180.0
+    max_attempts: int = 2
+
+
+@dataclass(frozen=True)
+class ActivityCameraConfig:
+    enabled: bool = False
+    interval_seconds: float = 300.0
+    warmup_frames: int = 2
+    device: ActivityCameraDeviceConfig = field(default_factory=ActivityCameraDeviceConfig)
+    inference: ActivityCameraInferenceConfig = field(
+        default_factory=ActivityCameraInferenceConfig
+    )
+    facts_dir: Path = field(default_factory=lambda: ACTIVITY_CAMERA_DEFAULT_FACTS_DIR)
+
+
+def _camera_bool(value, default: bool, label: str) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{label} must be a boolean")
+
+
+def _camera_positive_number(value, default: float, label: str) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a number")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"{label} must be positive")
+    return number
+
+
+def _camera_nonnegative_int(value, default: int, label: str) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer")
+    return value
+
+
+def parse_activity_camera_config(
+    raw,
+    *,
+    default_facts_dir: Path = ACTIVITY_CAMERA_DEFAULT_FACTS_DIR,
+    base_dir: Path = BASE_DIR,
+) -> ActivityCameraConfig:
+    """Parse the ``activity_camera`` YAML section with strict validation."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("activity_camera must be a mapping")
+
+    enabled = _camera_bool(raw.get("enabled"), False, "activity_camera.enabled")
+    interval_seconds = _camera_positive_number(
+        raw.get("interval_seconds"),
+        300.0,
+        "activity_camera.interval_seconds",
+    )
+    warmup_frames = _camera_nonnegative_int(
+        raw.get("warmup_frames"), 2, "activity_camera.warmup_frames"
+    )
+
+    device_raw = raw.get("device")
+    if device_raw is None:
+        device_raw = {}
+    if not isinstance(device_raw, dict):
+        raise ValueError("activity_camera.device must be a mapping")
+    device_index = device_raw.get("index")
+    if device_index is not None:
+        if (
+            isinstance(device_index, bool)
+            or not isinstance(device_index, int)
+            or device_index < 0
+        ):
+            raise ValueError(
+                "activity_camera.device.index must be a non-negative integer or null"
+            )
+    name_value = device_raw.get("name")
+    device_name = (
+        ACTIVITY_CAMERA_DEFAULT_DEVICE_NAME
+        if name_value is None
+        else name_value
+    )
+    if not isinstance(device_name, str):
+        raise ValueError("activity_camera.device.name must be a string")
+    if device_index is None and not device_name.strip():
+        raise ValueError(
+            "activity_camera.device requires a name pattern or an index"
+        )
+
+    inference_raw = raw.get("inference")
+    if inference_raw is None:
+        inference_raw = {}
+    if not isinstance(inference_raw, dict):
+        raise ValueError("activity_camera.inference must be a mapping")
+    inference_enabled = _camera_bool(
+        inference_raw.get("enabled"),
+        True,
+        "activity_camera.inference.enabled",
+    )
+    provider_value = inference_raw.get("provider")
+    provider = "ollama" if provider_value is None else provider_value
+    if not isinstance(provider, str):
+        raise ValueError("activity_camera.inference.provider must be a string")
+    provider = provider.strip().lower()
+    if provider not in ACTIVITY_CAMERA_PROVIDERS:
+        raise ValueError(
+            "activity_camera.inference.provider must be one of: "
+            + ", ".join(ACTIVITY_CAMERA_PROVIDERS)
+        )
+    default_model = "d3:4b" if provider == "ollama" else ""
+    model_value = inference_raw.get("model")
+    model = default_model if model_value is None else model_value
+    if not isinstance(model, str):
+        raise ValueError("activity_camera.inference.model must be a string")
+    model = model.strip()
+    if inference_enabled and provider != "none" and not model:
+        raise ValueError(
+            f"activity_camera.inference.model is required for provider {provider!r}"
+        )
+    base_url = inference_raw.get("base_url")
+    if base_url is not None:
+        if not isinstance(base_url, str):
+            raise ValueError("activity_camera.inference.base_url must be a string")
+        base_url = base_url.strip() or None
+    allow_external = _camera_bool(
+        inference_raw.get("allow_external"),
+        False,
+        "activity_camera.inference.allow_external",
+    )
+    prompt_version_value = inference_raw.get("prompt_version")
+    prompt_version = (
+        "facts-v2" if prompt_version_value is None else prompt_version_value
+    )
+    if not isinstance(prompt_version, str) or not prompt_version.strip():
+        raise ValueError(
+            "activity_camera.inference.prompt_version must be a non-empty string"
+        )
+    timeout_seconds = _camera_positive_number(
+        inference_raw.get("timeout_seconds"),
+        180.0,
+        "activity_camera.inference.timeout_seconds",
+    )
+    max_attempts_value = inference_raw.get("max_attempts")
+    max_attempts = 2 if max_attempts_value is None else max_attempts_value
+    if (
+        isinstance(max_attempts, bool)
+        or not isinstance(max_attempts, int)
+        or not 1 <= max_attempts <= 2
+    ):
+        raise ValueError(
+            "activity_camera.inference.max_attempts must be 1 or 2"
+        )
+
+    storage_raw = raw.get("storage")
+    if storage_raw is None:
+        storage_raw = {}
+    if not isinstance(storage_raw, dict):
+        raise ValueError("activity_camera.storage must be a mapping")
+    facts_dir_value = storage_raw.get("facts_dir")
+    if isinstance(facts_dir_value, str):
+        facts_dir_value = facts_dir_value.strip()
+    if facts_dir_value in (None, ""):
+        facts_dir = Path(default_facts_dir)
+    elif isinstance(facts_dir_value, str):
+        facts_dir = Path(facts_dir_value).expanduser()
+        if not facts_dir.is_absolute():
+            facts_dir = base_dir / facts_dir
+    else:
+        raise ValueError("activity_camera.storage.facts_dir must be a string")
+
+    return ActivityCameraConfig(
+        enabled=enabled,
+        interval_seconds=interval_seconds,
+        warmup_frames=warmup_frames,
+        device=ActivityCameraDeviceConfig(name=device_name, index=device_index),
+        inference=ActivityCameraInferenceConfig(
+            enabled=inference_enabled,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            allow_external=allow_external,
+            prompt_version=prompt_version.strip(),
+            timeout_seconds=timeout_seconds,
+            max_attempts=max_attempts,
+        ),
+        facts_dir=facts_dir,
+    )
+
+
+def _load_activity_camera_settings(raw_config) -> tuple[ActivityCameraConfig, Optional[str]]:
+    if not isinstance(raw_config, dict):
+        return ActivityCameraConfig(), None
+    try:
+        return (
+            parse_activity_camera_config(raw_config.get("activity_camera")),
+            None,
+        )
+    except ValueError as exc:
+        return ActivityCameraConfig(), str(exc)
 
 
 AiAccess = Literal["none", "read", "write"]
@@ -620,6 +849,11 @@ else:
     ACTIVITY_CAMERA_RUN_DIR = _optional_path(
         "ACTIVITY_CAMERA_RUN_DIR", "activity", "camera_run_dir"
     )
+
+ACTIVITY_CAMERA_CONFIG, ACTIVITY_CAMERA_CONFIG_ERROR = (
+    _load_activity_camera_settings(yaml_config)
+)
+ACTIVITY_CAMERA_FACTS_DIR = ACTIVITY_CAMERA_CONFIG.facts_dir
 
 # Template for weekly notes
 WEEKLY_TEMPLATE_PATH = DAILY_PATH / TEMPLATE_DIR_NAME / WEEKLY_TEMPLATE_FILENAME

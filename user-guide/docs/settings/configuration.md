@@ -200,6 +200,7 @@ STT_API_KEY=...
 | `content_store` | Notebook の外部資料本文キャッシュの保存先（`root`。未設定時は `~/.config/obsidian-ai-hub/content-store`） |
 | `tts` | メッセージの読み上げ（[読み上げ](#読み上げ任意)） |
 | `stt` | 音声入力（[音声入力](#音声入力任意)） |
+| `activity_camera` | デスクカメラ観測（既定OFF）。明示設定時のみ取得・ローカル推論し、画像はスクリーンショットと同じ保存先に置く（[活動カメラ観測](#活動カメラ観測任意)） |
 | `system_maintenance` | システムメンテナンス診断のモデル・収集期間・stale 実行の猶予（[システムメンテナンス診断](../features/system-maintenance.md)） |
 | `youtube` | 文字起こし言語・Whisper モデル・要約チャンク文字数 |
 
@@ -283,6 +284,46 @@ OpenAI 互換プロバイダの設定例は
 [読み上げ（任意）](#読み上げ任意) と [音声入力（任意）](#音声入力任意) を参照してください。
 
 日次・週次・月次の構造化要約には長期記憶を注入しません。既存の `memory.purposes.summarize-day` / `summarize-week` / `summarize-month` の設定は要約生成では参照されないため、削除できます。
+
+## 活動カメラ観測（任意）
+
+デスクカメラから限定された事実（在席・手元の端末や食事の使用状態）を取得し、
+プランナーの活動候補の根拠・並行活動表示に使う任意機能です。既定は無効で、無効時は
+カメラを開かず画像・事実を作りません。プランナー候補生成はカメラなしでも動きます。
+
+```yaml
+activity_camera:
+  enabled: true                  # 既定 false
+  interval_seconds: 300
+  warmup_frames: 2
+  device:
+    name: "HD Pro Webcam C920"   # 正規化部分一致
+    index: null                  # 指定時は index を優先
+  inference:
+    enabled: true
+    provider: ollama             # ollama | opencode_go | none
+    model: d3:4b
+    base_url: http://127.0.0.1:11434
+    allow_external: false        # 外部送信は明示許可時のみ
+    prompt_version: facts-v2
+    timeout_seconds: 180
+    max_attempts: 2
+  storage:
+    facts_dir: logs/activity_camera
+```
+
+- 画像は既存のスクリーンショットと同じ `SCREENSHOT_PATH/YYYY/MM/DD/` に
+  `camera_YYYY-MM-DD_HH-MM-SS.jpg` として保存します。カメラ画像の自動保持期限・清掃は
+  ありません。
+- 画像取得は `make install-activity-camera` で任意の LaunchAgent を登録して使います。
+  `make restart-activity-camera` で設定を反映し、`make status-activity-camera` /
+  `make logs-activity-camera` で状態とログを確認できます。
+- 画面ロック中は撮影せずスキップします。カメラが見つからない・複数一致する場合は別の
+  カメラへ切り替えず、その回をスキップします。
+- 推論は既定でローカルの Ollama のみを使います。`provider: opencode_go` を使う場合だけ
+  `allow_external: true` を明示し、`OPENCODE_API_KEY` を `.env` に設定してください。
+  事実の生レスポンスは保存せず、`logs/activity_camera/YYYY-MM-DD.jsonl` に採用属性と
+  来歴だけを記録します。事実JSONLの自動削除もありません。
 
 ## 埋め込みモデル
 

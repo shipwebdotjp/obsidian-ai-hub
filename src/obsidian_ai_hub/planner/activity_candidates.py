@@ -350,9 +350,31 @@ def _observations_for_range(
             else None
         )
     camera_obs = (
-        observation_store.load_camera_observations(resolved_camera)
+        observation_store.load_camera_observations(
+            resolved_camera,
+            start_date=start_date,
+            end_date=end_date,
+        )
         if resolved_camera is not None
         else []
+    )
+    if camera_run_dir is None:
+        configured_facts = getattr(config, "ACTIVITY_CAMERA_FACTS_DIR", None)
+        if configured_facts is not None:
+            facts_path = Path(configured_facts).expanduser()
+            if (
+                resolved_camera is None
+                or facts_path.resolve() != resolved_camera.resolve()
+            ):
+                camera_obs.extend(
+                    observation_store.load_camera_observations(
+                        facts_path,
+                        start_date=start_date,
+                        end_date=end_date,
+                    )
+                )
+    camera_obs.sort(
+        key=lambda item: item.observed_at or datetime.min.replace(tzinfo=JST)
     )
     pc_by_day: defaultdict[date, list] = defaultdict(list)
     for observation in pc_obs:

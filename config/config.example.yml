@@ -360,3 +360,26 @@ stt:
   # provider: openai_compatible
   # base_url: https://stt.example.com/v1   # include /v1; /audio/transcriptions is appended
   # model: whisper-1
+
+# Desk-camera activity observation (see docs/activity-log/stage5-camera.md)
+# Disabled by default. Images are saved beside screen screenshots under
+# SCREENSHOT_PATH/YYYY/MM/DD/camera_*.jpg. Inference defaults to loopback
+# Ollama; opencode_go is allowed only with allow_external: true.
+activity_camera:
+  enabled: false
+  interval_seconds: 300
+  warmup_frames: 2
+  device:
+    name: "HD Pro Webcam C920"   # normalized substring match
+    index: null                  # preferred when set
+  inference:
+    enabled: true
+    provider: ollama             # ollama | opencode_go | none
+    model: d3:4b                 # e.g. jev-1.14 for opencode_go
+    base_url: http://127.0.0.1:11434
+    allow_external: false        # must be true to send images externally
+    prompt_version: facts-v2
+    timeout_seconds: 180
+    max_attempts: 2
+  storage:
+    facts_dir: logs/activity_camera

@@ -43,6 +43,19 @@ curl -s http://127.0.0.1:8770/health
 `openai_compatible` を使う場合、MLX のセットアップと LaunchAgent は不要です。
 `make install-all` と通常の `make restart` は MLX LaunchAgent を登録・再起動しません。
 
+デスクカメラ観測（`activity_camera.enabled: true`）を使う場合だけ、カメラ用の LaunchAgent を
+任意で登録します。既定の `make install-all` には含まれません。
+
+```bash
+make install-activity-camera   # 使う場合の初回登録
+make restart-activity-camera   # コード・設定変更時
+make status-activity-camera    # 状態
+make logs-activity-camera      # ログ
+```
+
+カメラ画像は既存スクリーンショットと同じ保存先に置かれ、自動清掃はありません。詳細な設定は
+[設定](settings/configuration.md#活動カメラ観測任意) を参照してください。
+
 ```bash
 make setup-tts            # 初回のみ（mlx-audio の venv・辞書）
 make install-tts          # MLX を使う場合の初回登録

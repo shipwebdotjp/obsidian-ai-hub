@@ -350,7 +350,7 @@
   - 画面要約は同一カテゴリで30分以内の間隔を1セッションにまとめ、末尾15分を延長として区間に注釈する。
   - ブロックはカテゴリ注釈ごとに30分ギャップまで連結し、5分未満の切り替えはブロックにせず根拠の `short_switches` 件数に留める。画面注釈のない短いギャップは前ブロックへ吸収する。
   - 画面注釈のない区間は `status='unknown'`、同時刻に PC が `active_input` かつカメラが `present=absent` の場合は `status='unknown_conflict'` とする。
-  - 任意のカメラ事実は `ACTIVITY_CAMERA_RUN_DIR` のローカル `facts-v2` から採用属性（`person_present` / `object_use`）のみを読み、並行活動・根拠の表示に使う。カメラ未設定・カメラなしでも生成できる。
+  - 任意のカメラ事実は `ACTIVITY_CAMERA_RUN_DIR`（検証フォルダ形式）または `ACTIVITY_CAMERA_FACTS_DIR`（5Bの日別JSONL、`activity_camera.storage.facts_dir`）のローカル `facts-v2` から採用属性（`person_present` / `object_use`）のみを読み、並行活動・根拠の表示に使う。カメラ未設定・カメラなしでも生成できる。
 - Activity pilot 区間がない日は従来どおり `activity_logs` の15分観測を同一カテゴリ・30分ギャップ・末尾15分でセッション化してフォールバックする。
 - 未来の候補、確定済み・却下済みの `source_ref` がある候補、確定記録と50%以上重なる候補は出さない。
 - カテゴリは `category_id` を保持し、表示名は現在の `categories.name`（ユーザー管理カテゴリ・独自カテゴリを含む）を使う。

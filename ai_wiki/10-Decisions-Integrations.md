@@ -1277,3 +1277,45 @@ Vault検索結果はファイル単位で重複チャンクをまとめ、見出
 - 元のカテゴリがない未確定候補は、カテゴリとタイトルを明示しない限り400で拒否し、書き込まない。
 - 却下は `status='skipped'` の行を作り、復元可能。`activity_logs`・観測ファイルは変更しない。
 - 自動確定はしない。カメラ事実による並行活動・背景情報は表示のみで永続化しない。
+
+## カメラ観測を日次JSONLで常設化する（段階5B）
+
+| 項目 | 内容 |
+|------|------|
+| 決定日 | 2026-12-18 |
+| カテゴリ | プランナー・活動ログ・時間記録・プライバシー |
+| 決定内容 | デスクカメラの取得・ローカル推論・保存を任意の常駐samplerとして実装する。設定は `config.yml` の `activity_camera`（既定OFF）で、カメラはindex優先・名前部分一致で選び、外部送信は `allow_external: true` の明示時だけ `opencode_go` を許可する。画像は既存スクリーンショットと同じ `SCREENSHOT_PATH/YYYY/MM/DD/`、事実は `logs/activity_camera/YYYY-MM-DD.jsonl` に保存する。 |
+
+### 結論に至った経緯
+
+段階5Aではカメラ事実を任意のローカル検証フォルダから読むだけで、日常運用の取得・推論・保存先がなかった。facts-v2の検証で在席と `object_use`（使用中／置いてあるだけ）は採用できる見込みが立ち、カメラが無効・エラー・ロック中の期間もPC時間層＋画面要約だけで候補生成が成立する構成にできる。一方、カメラ画像は本人や部屋の情報を含みうるため、既定でローカル完結とし、外部送信は明示的なオプトインに限る必要がある。
+
+画像は既存の画面スクリーンショットと同じ保存先に置くことで運用上の置き場所を増やさず、事実は日別JSONLに分けて5Aの読み取り専用アダプタから採用属性だけを読む。1フレームから区間全体を断定しない境界は5Aの候補ブロック方針を継承する。
+
+### 代替案
+
+- カメラ画像を専用フォルダへ分離する: 保存先が二重になり、既存の画像運用と分断される。
+- 取得・推論を15分観測やjob_runnerへ同居させる: カメラ権限・ffmpeg・長時間推論が既存のバッチやWebプロセスを巻き込み、任意機能として切り離せない。
+- 既定で外部プロバイダーを使う: 応答は速いが画像が外部送信されるため、既定ローカルの方針に反する。
+- カメラ画像・事実JSONLの自動保持期限や清掃ジョブを同時に導入する: 既存スクリーンショットの保持・清掃主体が未整備で、削除対象の境界を先に決める必要がある。今回は自動削除を設けず、既存の画像運用と本人による手動削除に委ねる。
+- 外部送信の日次件数・費用上限を独自に設ける: 明示有効化とモデル側制御で足り、設定と状態管理を増やさない。
+
+### 境界とデータ
+
+- 取得プロセスは `activity/camera_sampler.py`、日別事実ストアは `activity/camera_store.py`。`activity_logs`・プランナーDB・既存APIは書き換えない。
+- 画像は `camera_YYYY-MM-DD_HH-MM-SS.jpg` として一時ファイル経由で原子配置し、失敗時に部分ファイルを残さない。画面ロック中はデバイスを開かず `capture_skipped` を記録する。
+- カメラ選択は `device.index` を優先し、なければ正規化部分一致。見つからない・複数一致・権限不足は別カメラへフォールバックせずスキップする。
+- 事実JSONLは1フレーム1行で、`frame_id`、`captured_at`、`image_path`、`status`、採用属性 `person_present` / `object_use`、来歴（provider/model/prompt_version/attempt/latency/usage/list_cost_usd）、`error` だけを持つ。生レスポンス全文と `head_direction` などの診断属性は保存しない。
+- 設定は `activity_camera.enabled`（既定false）、`interval_seconds`（既定300）、`warmup_frames`、`device`、`inference`（`enabled` / `provider` / `model` / `base_url` / `allow_external` / `prompt_version` / `timeout_seconds` / `max_attempts`）、`storage.facts_dir`。不正設定は取得を無効化してフェイルクローズする。
+- 5Aの観測アダプタは `ACTIVITY_CAMERA_FACTS_DIR`（`activity_camera.storage.facts_dir` 由来）の `status=done` 行だけを採用属性に限定して読み、従来の `ACTIVITY_CAMERA_RUN_DIR` 検証フォルダ形式も維持する。
+- 事実JSONLの保持期限、画像の自動清掃、外部送信の独自上限、ロック中撮影は今回の対象外。
+
+### 操作シナリオ契約
+
+詳細は [stage5-camera.md](../docs/activity-log/stage5-camera.md) を正とする。要点:
+
+- 無効時はカメラデバイスを開かず、画像・事実を作らない。
+- ロック中・カメラ選択失敗・取得失敗は撮影せず、部分ファイルを残さず理由を記録する。
+- ローカル推論は loopback Ollama のみ。外部送信は `opencode_go` かつ `allow_external: true` かつ実行時の外部アクセス許可がある場合だけ、正規化・EXIF除去済み画像1枚と最小限の時刻文脈を送る。
+- 推論失敗・形式不正・allowlist外は推測補正せず最大2回で `failed`。設定不正は送信せず `inference_skipped`。生レスポンスは保存しない。
+- 候補生成は `facts_dir` を読み取り専用で参照し、画像を読まない。自動確定・自動却下はしない。既存の確定・却下契約は5Aのまま。

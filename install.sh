@@ -11,6 +11,7 @@ WEB="jp.shipweb.obsidian-ai-hub.web"
 TTS="jp.shipweb.obsidian-ai-hub.tts"
 EMBEDDING="jp.shipweb.obsidian-ai-hub.embedding"
 ACTIVITY_SAMPLER="jp.shipweb.obsidian-ai-hub.activity-sampler"
+ACTIVITY_CAMERA_SAMPLER="jp.shipweb.obsidian-ai-hub.activity-camera-sampler"
 
 args=("${@:-$BASE}")
 
@@ -29,13 +30,15 @@ for arg in "${args[@]}"; do
       names+=("$EMBEDDING") ;;
     "$ACTIVITY_SAMPLER"|activity-sampler|sampler)
       names+=("$ACTIVITY_SAMPLER") ;;
+    "$ACTIVITY_CAMERA_SAMPLER"|activity-camera|activity-camera-sampler)
+      names+=("$ACTIVITY_CAMERA_SAMPLER") ;;
     all)
-      # The MLX TTS engine and the activity pilot sampler are optional and
-      # installed explicitly with `tts` / `activity-sampler`.
+      # The MLX TTS engine and the activity pilot/camera samplers are optional
+      # and installed explicitly with `tts` / `activity-sampler` / `activity-camera`.
       names+=("$BASE" "$HITL" "$WEB" "$EMBEDDING") ;;
     *)
       echo "Unknown service: $arg" >&2
-      echo "Usage: $0 [base|hitl-worker|web|tts|embedding|activity-sampler|all]  (all = base + hitl-worker + web + embedding; TTS and the activity sampler are optional)" >&2
+      echo "Usage: $0 [base|hitl-worker|web|tts|embedding|activity-sampler|activity-camera|all]  (all = base + hitl-worker + web + embedding; TTS and the activity samplers are optional)" >&2
       exit 1 ;;
   esac
 done
