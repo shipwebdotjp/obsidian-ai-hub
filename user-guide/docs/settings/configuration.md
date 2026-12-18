@@ -315,9 +315,10 @@ activity_camera:
 - 画像は既存のスクリーンショットと同じ `SCREENSHOT_PATH/YYYY/MM/DD/` に
   `camera_YYYY-MM-DD_HH-MM-SS.jpg` として保存します。カメラ画像の自動保持期限・清掃は
   ありません。
-- 画像取得は `make install-activity-camera` で任意の LaunchAgent を登録して使います。
-  `make restart-activity-camera` で設定を反映し、`make status-activity-camera` /
-  `make logs-activity-camera` で状態とログを確認できます。
+- 画像取得は `make install-activity-camera` で任意の LaunchAgent を登録して使います
+  （plist の書き込みと登録をまとめて行います）。`make restart-activity-camera` で設定を反映し、
+  plist を変更したときは `make reload-activity-camera`、状態とログは
+  `make status-activity-camera` / `make logs-activity-camera` で確認できます。
 - 画面ロック中は撮影せずスキップします。カメラが見つからない・複数一致する場合は別の
   カメラへ切り替えず、その回をスキップします。
 - 推論は既定でローカルの Ollama のみを使います。`provider: opencode_go` を使う場合だけ

@@ -47,8 +47,9 @@ curl -s http://127.0.0.1:8770/health
 任意で登録します。既定の `make install-all` には含まれません。
 
 ```bash
-make install-activity-camera   # 使う場合の初回登録
+make install-activity-camera   # 使う場合の初回登録（plist書き込みとLaunchAgent登録）
 make restart-activity-camera   # コード・設定変更時
+make reload-activity-camera    # plist変更時の再登録
 make status-activity-camera    # 状態
 make logs-activity-camera      # ログ
 ```

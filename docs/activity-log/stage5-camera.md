@@ -141,7 +141,9 @@ logs/activity_camera/YYYY-MM-DD.jsonl
 
 - 既存の Activity pilot sampler と同じく、任意インストールの専用常駐プロセス
   `obsidian_ai_hub.activity.camera_sampler` を追加する
-  （`make install-activity-camera`、`make restart-activity-camera`、
+  （`make install-activity-camera` で plist を書き込み LaunchAgent へ登録、
+  `make restart-activity-camera` でコード・設定変更を反映、
+  `make reload-activity-camera` で plist 再読み込み、
   `make status-activity-camera`、`make logs-activity-camera`）。既定の `install-all`
   には含めず、`activity_camera.enabled: true` を設定した人だけが有効化する。
 - LaunchAgent は `jp.shipweb.obsidian-ai-hub.activity-camera-sampler`。

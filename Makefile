@@ -47,9 +47,10 @@ install-embedding:
 install-activity-sampler:
 	bash ./install.sh activity-sampler
 
-# デスクカメラ観測サンプラーのみインストール（任意）
+# デスクカメラ観測サンプラーのみインストールして登録（任意）
 install-activity-camera:
 	bash ./install.sh activity-camera
+	$(MAKE) reload-activity-camera
 
 # 読み上げエンジン本体（mlx-audio の uv tool venv）をセットアップ
 setup-tts:
