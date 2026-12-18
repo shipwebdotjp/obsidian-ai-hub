@@ -238,10 +238,13 @@ def save_facts(
             existing = None
         if existing == normalized:
             return facts_path, normalized, fact_label_progress(normalized)
-    if fact_predictions_exist(run_dir):
-        raise FileExistsError(
-            "Facts labels are locked because fact predictions already exist for this run"
-        )
+        if fact_predictions_exist(run_dir):
+            raise FileExistsError(
+                "Facts labels are locked because fact predictions already exist for this run"
+            )
+    # Initial creation is allowed even when local extraction was started before
+    # human labeling (the review page never shows predictions). Once a facts
+    # file exists, predictions lock further changes.
     temporary_path = facts_path.with_suffix(".json.tmp")
     temporary_path.write_text(
         json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8"

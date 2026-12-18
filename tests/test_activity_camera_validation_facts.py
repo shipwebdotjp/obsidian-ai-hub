@@ -203,6 +203,21 @@ def test_fact_label_template_validation_and_locking(tmp_path):
     with pytest.raises(FileExistsError):
         save_facts(run_dir, "2026-12-17", template, frames=frames)
 
+    # Initial creation is allowed even if predictions already exist.
+    other_frames = make_frames("2026-12-18")
+    other_run = _run_with_frames(tmp_path / "other", other_frames)
+    other_predictions = other_run / "fact_predictions"
+    other_predictions.mkdir(parents=True)
+    (other_predictions / "ollama_d3_4b.jsonl").write_text("{}\n")
+    other_template = build_fact_label_template(other_frames, "2026-12-18")
+    other_path, _saved, _progress = save_facts(
+        other_run, "2026-12-18", other_template, frames=other_frames
+    )
+    assert other_path.exists()
+    other_template["frames"][0]["person_present"] = "present"
+    with pytest.raises(FileExistsError):
+        save_facts(other_run, "2026-12-18", other_template, frames=other_frames)
+
 
 def test_render_fact_label_page_shows_one_frame_and_no_predictions(tmp_path):
     frames = make_frames()
