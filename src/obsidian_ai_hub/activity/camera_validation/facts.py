@@ -336,6 +336,7 @@ def render_fact_label_page_html(
   <div class="toolbar">
     <button id="downloadBtn" class="primary">JSONをダウンロード</button>
     <label>JSONを読み込む <input id="loadInput" type="file" accept="application/json"></label>
+    <label><input type="checkbox" id="autoCarry" checked> 次へ進むとき未回答なら前の回答を引き継ぐ</label>
     <span id="savedLabel" class="saved"></span>
     <span id="progress" class="progress"></span>
   </div>
@@ -380,6 +381,23 @@ def render_fact_label_page_html(
     if (!doc || doc.date !== data.date || doc.schema_version !== {FACT_LABEL_SCHEMA_VERSION} || !Array.isArray(doc.frames)) return false;
     if (doc.frames.length !== data.frames.length) return false;
     return doc.frames.every((f, i) => f.frame_id === data.frames[i].frame_id);
+  }}
+  function isUnanswered(frame) {{
+    return frame.person_present === null && frame.head_direction === null
+      && frame.hand_objects === null && frame.image_quality === null;
+  }}
+  function copyFrameAnswers(source, target) {{
+    target.person_present = source.person_present;
+    target.head_direction = source.head_direction;
+    target.hand_objects = source.hand_objects === null ? null : clone(source.hand_objects);
+    target.image_quality = source.image_quality;
+  }}
+  function carryFromPrevious(targetIndex, force) {{
+    if (targetIndex <= 0) return;
+    const target = labels.frames[targetIndex];
+    if (!force && !isUnanswered(target)) return;
+    copyFrameAnswers(labels.frames[targetIndex - 1], target);
+    saveLocal();
   }}
   function loadLabels() {{
     try {{
@@ -528,12 +546,27 @@ def render_fact_label_page_html(
     prev.textContent = '← 前へ';
     prev.disabled = currentIndex === 0;
     prev.addEventListener('click', () => {{ currentIndex -= 1; render(); }});
+    const carry = document.createElement('button');
+    carry.textContent = '前の回答を引き継ぐ';
+    carry.title = 'いま表示しているフレームの回答を前のフレームからコピーします（メモはコピーしません）';
+    carry.disabled = currentIndex === 0;
+    carry.addEventListener('click', () => {{
+      carryFromPrevious(currentIndex, true);
+      render();
+    }});
     const next = document.createElement('button');
     next.textContent = '次へ →';
     next.className = 'primary';
     next.disabled = currentIndex >= data.frames.length - 1;
-    next.addEventListener('click', () => {{ currentIndex += 1; render(); }});
-    nav.append(prev, next);
+    next.addEventListener('click', () => {{
+      const nextIndex = currentIndex + 1;
+      if (document.getElementById('autoCarry').checked) {{
+        carryFromPrevious(nextIndex, false);
+      }}
+      currentIndex = nextIndex;
+      render();
+    }});
+    nav.append(prev, carry, next);
     card.appendChild(nav);
     updateProgress();
   }}
