@@ -65,6 +65,9 @@ from obsidian_ai_hub.activity.camera_validation.shadow_recommendation import (
     default_db_path,
     generate_shadow_recommendations,
 )
+from obsidian_ai_hub.activity.camera_validation.collaborative_prototype import (
+    generate_collaborative_prototype,
+)
 
 RUN_LABEL_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 
@@ -609,6 +612,33 @@ def _cmd_shadow_recommendations(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collaborative_prototype(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+        date = validate_date_string(args.date)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    try:
+        result = generate_collaborative_prototype(
+            run_dir=run_dir,
+            day=date,
+            shadow_path=Path(args.shadow_file).expanduser()
+            if args.shadow_file
+            else None,
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Prototype HTML: {result['html_path']}")
+    print(f"Candidate cards: {result['cards_path']}")
+    print(f"Cards: {len(result['cards'])}")
+    return 0
+
+
 def _add_prompt_version_argument(
     parser: argparse.ArgumentParser,
     *,
@@ -823,6 +853,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     shadow_parser.add_argument("--frame-id", action="append", default=None)
     shadow_parser.set_defaults(func=_cmd_shadow_recommendations)
+
+    prototype_parser = subparsers.add_parser(
+        "collaborative-prototype",
+        help="Generate a local Stage 4 collaborative-recording prototype from shadow output",
+    )
+    prototype_parser.add_argument("--run-label", required=True)
+    prototype_parser.add_argument("--date", required=True)
+    prototype_parser.add_argument(
+        "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
+    )
+    prototype_parser.add_argument("--shadow-file", default=None)
+    prototype_parser.set_defaults(func=_cmd_collaborative_prototype)
 
     return parser
 
