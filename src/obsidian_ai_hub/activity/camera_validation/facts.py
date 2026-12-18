@@ -344,6 +344,8 @@ def render_fact_label_page_html(
 <main>
   <div class="note">
     画像から読み取れる事実だけを回答してください。記憶や推測で活動内容（例: 漫画、髭脱毛）を書かないでください。
+    手元の対象は、手に持っているものだけでなく、机の上など画像内で確認できるものもチェックしてください。
+    何も写っていないと確認できる場合だけ「該当なし」、暗さ・ブレ・画角外などで判別できない場合は「判別不能」を選んでください。
     判断できない項目は「判別不能」を選んでください。自動の品質指標は回答への誘導を避けるため表示していません。
   </div>
   <div id="card" class="card"></div>
@@ -411,7 +413,7 @@ def render_fact_label_page_html(
     const isUnknown = Array.isArray(value) && value.includes('unknown');
     const noneChecked = value === null ? '' : (isNone ? 'checked' : '');
     const items = [
-      `<label><input type="checkbox" id="handNone" ${{noneChecked}}> 該当なし（手元にない）</label>`,
+      `<label><input type="checkbox" id="handNone" ${{noneChecked}}> 該当なし（写っていない）</label>`,
       `<label><input type="checkbox" id="handUnknown" ${{isUnknown ? 'checked' : ''}}> 判別不能</label>`
     ].concat(objectOptions.map(([v, text]) =>
       `<label><input type="checkbox" class="handObj" value="${{v}}" ${{Array.isArray(value) && value.includes(v) ? 'checked' : ''}}> ${{text}}</label>`
@@ -473,7 +475,7 @@ def render_fact_label_page_html(
       frame.head_direction = input.value || null; saveLocal();
     }}));
 
-    const handFs = addFieldset('手元の対象（複数選択）', handHtml(frame.hand_objects));
+    const handFs = addFieldset('手元の対象（手元・机の上、複数選択）', handHtml(frame.hand_objects));
     const handNone = handFs.querySelector('#handNone');
     const handUnknown = handFs.querySelector('#handUnknown');
     const objectInputs = Array.from(handFs.querySelectorAll('.handObj'));
