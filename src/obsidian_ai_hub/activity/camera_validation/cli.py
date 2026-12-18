@@ -33,6 +33,16 @@ from obsidian_ai_hub.activity.camera_validation.labels import (
     validate_date_string,
     validation_categories,
 )
+from obsidian_ai_hub.activity.camera_validation.facts import (
+    DEFAULT_FACT_MODELS,
+    DEFAULT_FACT_TIMEOUT_SECONDS,
+    build_fact_label_template,
+    normalize_and_validate_facts,
+    render_fact_label_page_html,
+    render_facts_report,
+    run_fact_extraction,
+    save_facts,
+)
 from obsidian_ai_hub.activity.camera_validation.phase0 import (
     DEFAULT_CONDITION,
     DEFAULT_MAX_FRAMES,
@@ -321,6 +331,152 @@ def _cmd_import_labels(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_fact_label_page(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+        date = validate_date_string(args.date)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    frames = read_frames(run_dir)
+    try:
+        display_frames = build_fact_label_template(frames, date)["frames"]
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not display_frames:
+        print(f"No frames found for {date} in {run_dir}", file=sys.stderr)
+        return 1
+    facts_path = run_dir / "facts" / f"{date}.json"
+    if facts_path.exists():
+        try:
+            initial_labels = normalize_and_validate_facts(
+                json.loads(facts_path.read_text(encoding="utf-8")),
+                date=date,
+                frames=frames,
+            )
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(
+                f"Existing facts {facts_path} are unusable ({exc}); "
+                "starting from an empty template",
+                file=sys.stderr,
+            )
+            initial_labels = build_fact_label_template(frames, date)
+    else:
+        initial_labels = build_fact_label_template(frames, date)
+
+    page_path = run_dir / "facts" / f"{date}.review.html"
+    html = render_fact_label_page_html(
+        run_label=args.run_label,
+        date=date,
+        frames=frames,
+        initial_labels=initial_labels,
+        page_dir=page_path.parent,
+        run_dir=run_dir,
+    )
+    try:
+        page_path.parent.mkdir(parents=True, exist_ok=True)
+        page_path.write_text(html, encoding="utf-8")
+    except OSError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Fact review page: {page_path}")
+    print(f"Frames: {len(display_frames)}")
+    return 0
+
+
+def _cmd_import_facts(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+        date = validate_date_string(args.date)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    source_path = Path(args.file).expanduser()
+    if not source_path.exists():
+        print(f"Facts file does not exist: {source_path}", file=sys.stderr)
+        return 1
+    try:
+        document = json.loads(source_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Failed to read facts JSON: {exc}", file=sys.stderr)
+        return 1
+    try:
+        facts_path, _normalized, progress = save_facts(
+            run_dir, date, document
+        )
+    except (ValueError, FileExistsError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(
+        f"Saved facts: {facts_path} "
+        f"(frames={progress['frames_total']}, complete={progress['frames_complete']}, "
+        f"incomplete={progress['frames_incomplete']})"
+    )
+    return 0
+
+
+def _cmd_extract_facts(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if args.timeout_seconds <= 0:
+        print("--timeout-seconds must be positive", file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    models = tuple(model.strip() for model in args.models.split(",") if model.strip())
+    try:
+        results = run_fact_extraction(
+            run_dir,
+            frame_ids=args.frame_id or None,
+            models=models,
+            max_frames=args.max_frames,
+            allow_remote=args.allow_remote,
+            timeout_seconds=args.timeout_seconds,
+        )
+    except (ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    attempts = len(results)
+    valid = sum(1 for row in results if row.get("ok") and row.get("valid"))
+    failed = sum(1 for row in results if not row.get("ok"))
+    invalid = sum(1 for row in results if row.get("ok") and not row.get("valid"))
+    print(
+        f"Fact extraction: attempts={attempts} valid={valid} "
+        f"invalid={invalid} failed={failed}"
+    )
+    print(f"Predictions: {run_dir / 'fact_predictions'}")
+    return 0
+
+
+def _cmd_facts_report(args: argparse.Namespace) -> int:
+    try:
+        run_dir = resolve_run_dir(args.output_root, args.run_label)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not run_dir.exists():
+        print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
+        return 1
+    try:
+        report_path = render_facts_report(run_dir)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(report_path)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m obsidian_ai_hub.activity.camera_validation",
@@ -407,6 +563,57 @@ def build_parser() -> argparse.ArgumentParser:
     import_parser.add_argument("--file", required=True)
     import_parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
     import_parser.set_defaults(func=_cmd_import_labels)
+
+    fact_page_parser = subparsers.add_parser(
+        "fact-label-page",
+        help="Generate a one-frame-at-a-time fact labeling page for a date",
+    )
+    fact_page_parser.add_argument("--run-label", required=True)
+    fact_page_parser.add_argument("--date", required=True)
+    fact_page_parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
+    fact_page_parser.set_defaults(func=_cmd_fact_label_page)
+
+    import_facts_parser = subparsers.add_parser(
+        "import-facts", help="Validate and save downloaded fact label JSON"
+    )
+    import_facts_parser.add_argument("--run-label", required=True)
+    import_facts_parser.add_argument("--date", required=True)
+    import_facts_parser.add_argument("--file", required=True)
+    import_facts_parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
+    import_facts_parser.set_defaults(func=_cmd_import_facts)
+
+    extract_facts_parser = subparsers.add_parser(
+        "extract-facts",
+        help="Run bounded camera fact extraction and append prediction records",
+    )
+    extract_facts_parser.add_argument("--run-label", required=True)
+    extract_facts_parser.add_argument(
+        "--models", default=",".join(DEFAULT_FACT_MODELS)
+    )
+    extract_facts_parser.add_argument("--frame-id", action="append", default=None)
+    extract_facts_parser.add_argument("--max-frames", type=int, default=None)
+    extract_facts_parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Explicitly allow sending a small number of camera frames to remote models",
+    )
+    extract_facts_parser.add_argument(
+        "--timeout-seconds", type=float, default=DEFAULT_FACT_TIMEOUT_SECONDS
+    )
+    extract_facts_parser.add_argument(
+        "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
+    )
+    extract_facts_parser.set_defaults(func=_cmd_extract_facts)
+
+    facts_report_parser = subparsers.add_parser(
+        "facts-report",
+        help="Render facts_report.md from fact labels and predictions",
+    )
+    facts_report_parser.add_argument("--run-label", required=True)
+    facts_report_parser.add_argument(
+        "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
+    )
+    facts_report_parser.set_defaults(func=_cmd_facts_report)
 
     return parser
 

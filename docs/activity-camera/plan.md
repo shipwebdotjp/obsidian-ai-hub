@@ -8,6 +8,7 @@
 - 位置づけ: 本番の活動判定へ接続する前のシャドー検証。本体の `activity_logs`・プランナー候補・既存の定期処理には触れない
 - Phase 0 の実行手順: [phase0.md](phase0.md)
 - Phase 1 の実行手順: [phase1.md](phase1.md)
+- 段階 2-1 の事実ラベル・事実抽出の手順: [facts.md](facts.md)
 - 関連: [Activity pilot](../activity-pilot/README.md)、[不可逆変更の設計・実装品質ガイド](../development-quality-playbook.md)
 
 > この文書の「目的」以下にある自然日撮影、30 分ブロックの記憶ラベル、カテゴリ一致率による

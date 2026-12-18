@@ -75,6 +75,26 @@ The planner records are the closest available ground truth, but they are not
 complete. An "undeclared" pilot session is therefore a candidate for review,
 not automatically an error.
 
+The report also includes the time-flow sections added for Activity Log
+improvement:
+
+- **アプリ・サイト別の時間**: foreground time split into active input,
+  passive foreground display, idle, locked/away, and unknown. Browser windows
+  map to known sites (YouTube, X) when the title makes it clear; otherwise the
+  application name is used. Foreground display time is not treated as
+  attention time.
+- **短い切り替え・脱線**: engaged runs shorter than `--short-switch-seconds`
+  (default 300s), with the previous and next app/site.
+- **状態の時間帯別合計**: observation states aggregated by hour of day.
+- **アプリ遷移と脱線のきっかけ候補**: frequent app/site transitions and the
+  transitions that immediately precede short switches.
+- **未申告時間と境界ずれ**: observed engaged time not covered by any planner
+  entry, plus how far the observed activity boundaries shift from each record.
+- **15分観測（activity_logs）との突き合わせ**: whether short switches had a
+  nearby 15-minute observation of the same app/site, and how many existing
+  screen summaries can be attached to pilot intervals (read-only, no new LLM
+  calls).
+
 ## Tuning
 
 The defaults are deliberately simple:

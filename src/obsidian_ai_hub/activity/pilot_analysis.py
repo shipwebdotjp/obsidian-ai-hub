@@ -11,8 +11,10 @@ It is read-only with respect to the application database.
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import logging
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -34,6 +36,9 @@ DEFAULT_SESSION_GAP_SECONDS = 300.0
 DEFAULT_MIN_SESSION_SECONDS = 60.0
 DEFAULT_BASELINE_GAP_MINUTES = 30
 DEFAULT_BASELINE_TAIL_MINUTES = 15
+DEFAULT_SHORT_SWITCH_SECONDS = 300.0
+DEFAULT_TRANSITION_GAP_SECONDS = 1800.0
+DEFAULT_BASELINE_TOLERANCE_MINUTES = 7.5
 MIN_COMPARISON_OVERLAP_SECONDS = 300.0
 UNDECLARED_RATIO = 0.1
 LIFE_CATEGORIES_FOLDED = frozenset(item.casefold() for item in LIFE_CATEGORIES)
@@ -65,6 +70,27 @@ PASSIVE_TITLE_PATTERNS = (
     "u-next",
     "youtube",
 )
+
+BROWSER_APPS = frozenset(
+    {
+        "arc",
+        "brave browser",
+        "biscuit",
+        "chrome",
+        "firefox",
+        "google chrome",
+        "microsoft edge",
+        "opera",
+        "safari",
+        "vivaldi",
+    }
+)
+SITE_APP_LABELS = {
+    "youtube": "YouTube",
+    "x": "X",
+    "twitter": "X",
+}
+
 
 
 @dataclass(frozen=True)
@@ -335,6 +361,530 @@ def _overlap_seconds(
     latest_start = max(a_start, b_start)
     earliest_end = min(a_end, b_end)
     return max(0.0, (earliest_end - latest_start).total_seconds())
+
+
+def _site_from_title(window_title: str | None) -> str | None:
+    title = (window_title or "").strip()
+    if not title:
+        return None
+    lowered = title.casefold()
+    if re.search(
+        r"(^|[\s/(\-|])youtube(\.com)?($|[\s)\-|])|youtu\.be/", lowered
+    ):
+        return "YouTube"
+    if re.search(
+        r"(^|[\s(])(x\.com|twitter\.com)($|[\s/)])", lowered
+    ):
+        return "X"
+    if lowered in ("x", "twitter"):
+        return "X"
+    if re.search(r"(?:/|\s-\s|\s\|\s)\s*(?:x|twitter)\s*$", lowered):
+        return "X"
+    return None
+
+
+def classify_activity_label(
+    app_name: str | None, window_title: str | None
+) -> str:
+    """Return a coarse app/site label used for time breakdowns and transitions.
+
+    Browser windows are mapped to known sites when the window title makes it
+    unambiguous; otherwise the application name is used. Unknown names stay
+    ``Unknown`` rather than being guessed.
+    """
+    app = (app_name or "").strip()
+    app_key = app.casefold()
+    if app_key in SITE_APP_LABELS:
+        return SITE_APP_LABELS[app_key]
+    if app_key in BROWSER_APPS:
+        site = _site_from_title(window_title)
+        if site is not None:
+            return site
+    return app or "Unknown"
+
+
+def activity_time_breakdown(
+    intervals: Sequence[Interval], *, limit: int | None = None
+) -> list[dict[str, Any]]:
+    """Aggregate foreground/app/site time split by observation state.
+
+    ``active_input`` and ``passive_engaged`` are both foreground display time
+    but remain separate; ``idle_afk``, ``away`` and ``unknown`` are retained
+    separately so foreground time is not presented as attention time.
+    """
+    buckets: dict[str, dict[str, Any]] = {}
+    for interval in intervals:
+        label = classify_activity_label(interval.app_name, interval.window_title)
+        key = label.casefold()
+        bucket = buckets.setdefault(
+            key,
+            {
+                "label": label,
+                "active_seconds": 0.0,
+                "passive_seconds": 0.0,
+                "idle_seconds": 0.0,
+                "away_seconds": 0.0,
+                "unknown_seconds": 0.0,
+            },
+        )
+        field = {
+            "active_input": "active_seconds",
+            "passive_engaged": "passive_seconds",
+            "idle_afk": "idle_seconds",
+            "away": "away_seconds",
+            "unknown": "unknown_seconds",
+        }.get(interval.state, "unknown_seconds")
+        bucket[field] += interval.duration_seconds
+    rows: list[dict[str, Any]] = []
+    for bucket in buckets.values():
+        total = (
+            bucket["active_seconds"]
+            + bucket["passive_seconds"]
+            + bucket["idle_seconds"]
+            + bucket["away_seconds"]
+            + bucket["unknown_seconds"]
+        )
+        if total <= 0:
+            continue
+        rows.append(
+            {
+                **bucket,
+                "total_seconds": total,
+            }
+        )
+    rows.sort(key=lambda item: item["total_seconds"], reverse=True)
+    return rows[:limit] if limit is not None else rows
+
+
+def build_hourly_states(
+    intervals: Sequence[Interval],
+) -> list[dict[str, Any]]:
+    """Aggregate observation states by hour of day, splitting boundary intervals."""
+    buckets: dict[int, dict[str, float]] = defaultdict(
+        lambda: {
+            "active_input": 0.0,
+            "passive_engaged": 0.0,
+            "idle_afk": 0.0,
+            "away": 0.0,
+            "unknown": 0.0,
+        }
+    )
+    for interval in intervals:
+        cursor = interval.start
+        while cursor < interval.end:
+            next_hour = cursor.replace(
+                minute=0, second=0, microsecond=0
+            ) + timedelta(hours=1)
+            segment_end = min(interval.end, next_hour)
+            state = interval.state if interval.state in buckets[cursor.hour] else "unknown"
+            buckets[cursor.hour][state] += (segment_end - cursor).total_seconds()
+            cursor = segment_end
+    rows: list[dict[str, Any]] = []
+    for hour in sorted(buckets):
+        bucket = buckets[hour]
+        total = sum(bucket.values())
+        if total <= 0:
+            continue
+        rows.append(
+            {
+                "hour": hour,
+                "active_seconds": bucket["active_input"],
+                "passive_seconds": bucket["passive_engaged"],
+                "idle_seconds": bucket["idle_afk"],
+                "away_seconds": bucket["away"],
+                "unknown_seconds": bucket["unknown"],
+                "total_seconds": total,
+            }
+        )
+    return rows
+
+
+def _engaged_runs(
+    intervals: Sequence[Interval],
+    *,
+    gap_seconds: float = DEFAULT_SESSION_GAP_SECONDS,
+) -> list[dict[str, Any]]:
+    runs: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for interval in sorted(intervals, key=lambda item: item.start):
+        if interval.state not in ENGAGED_STATES:
+            continue
+        label = classify_activity_label(interval.app_name, interval.window_title)
+        if (
+            current is not None
+            and current["label"].casefold() == label.casefold()
+            and (interval.start - current["end"]).total_seconds() <= gap_seconds
+        ):
+            current["end"] = max(current["end"], interval.end)
+            current["engaged_seconds"] += interval.duration_seconds
+            if interval.state == "active_input":
+                current["active_seconds"] += interval.duration_seconds
+            else:
+                current["passive_seconds"] += interval.duration_seconds
+            current["interval_count"] += 1
+            continue
+        current = {
+            "start": interval.start,
+            "end": interval.end,
+            "label": label,
+            "engaged_seconds": interval.duration_seconds,
+            "active_seconds": interval.duration_seconds
+            if interval.state == "active_input"
+            else 0.0,
+            "passive_seconds": interval.duration_seconds
+            if interval.state == "passive_engaged"
+            else 0.0,
+            "interval_count": 1,
+        }
+        runs.append(current)
+    return runs
+
+
+def find_short_switches(
+    intervals: Sequence[Interval],
+    *,
+    max_seconds: float = DEFAULT_SHORT_SWITCH_SECONDS,
+    gap_seconds: float = DEFAULT_SESSION_GAP_SECONDS,
+) -> list[dict[str, Any]]:
+    """List engaged app/site runs shorter than ``max_seconds`` in time order."""
+    runs = _engaged_runs(intervals, gap_seconds=gap_seconds)
+    switches: list[dict[str, Any]] = []
+    for index, run in enumerate(runs):
+        if run["engaged_seconds"] >= max_seconds:
+            continue
+        previous_label = runs[index - 1]["label"] if index > 0 else None
+        next_label = (
+            runs[index + 1]["label"] if index + 1 < len(runs) else None
+        )
+        previous_gap_seconds = (
+            (run["start"] - runs[index - 1]["end"]).total_seconds()
+            if index > 0
+            else None
+        )
+        primary_state = (
+            "active_input"
+            if run["active_seconds"] >= run["passive_seconds"]
+            else "passive_engaged"
+        )
+        switches.append(
+            {
+                "start": run["start"].isoformat(timespec="seconds"),
+                "end": run["end"].isoformat(timespec="seconds"),
+                "duration_seconds": run["engaged_seconds"],
+                "label": run["label"],
+                "state": primary_state,
+                "active_seconds": run["active_seconds"],
+                "passive_seconds": run["passive_seconds"],
+                "previous_label": previous_label,
+                "next_label": next_label,
+                "previous_gap_seconds": previous_gap_seconds,
+            }
+        )
+    return switches
+
+
+def transition_analysis(
+    intervals: Sequence[Interval],
+    short_switches: Sequence[dict[str, Any]],
+    *,
+    gap_seconds: float = DEFAULT_TRANSITION_GAP_SECONDS,
+    session_gap_seconds: float = DEFAULT_SESSION_GAP_SECONDS,
+    limit: int = 15,
+) -> dict[str, Any]:
+    """Count app/site transitions and recurring detour triggers."""
+    runs = _engaged_runs(intervals, gap_seconds=session_gap_seconds)
+    transitions: Counter[tuple[str, str]] = Counter()
+    for previous, following in zip(runs, runs[1:]):
+        gap = (following["start"] - previous["end"]).total_seconds()
+        if gap > gap_seconds:
+            continue
+        if previous["label"].casefold() == following["label"].casefold():
+            continue
+        transitions[(previous["label"], following["label"])] += 1
+    trigger_counts: Counter[tuple[str, str]] = Counter()
+    for switch in short_switches:
+        previous_label = switch.get("previous_label")
+        label = switch.get("label")
+        if not previous_label or not label:
+            continue
+        previous_gap = switch.get("previous_gap_seconds")
+        if isinstance(previous_gap, (int, float)) and previous_gap > gap_seconds:
+            continue
+        if str(previous_label).casefold() == str(label).casefold():
+            continue
+        trigger_counts[(previous_label, label)] += 1
+    return {
+        "transition_count": sum(transitions.values()),
+        "top_transitions": [
+            {"from": source, "to": target, "count": count}
+            for (source, target), count in transitions.most_common(limit)
+        ],
+        "detour_trigger_candidates": [
+            {"from": source, "to": target, "count": count}
+            for (source, target), count in trigger_counts.most_common(limit)
+        ],
+    }
+
+
+def _merged_ranges(
+    ranges: Iterable[tuple[datetime, datetime]],
+) -> list[tuple[datetime, datetime]]:
+    cleaned = sorted(
+        (start, end) for start, end in ranges if end > start
+    )
+    if not cleaned:
+        return []
+    merged: list[tuple[datetime, datetime]] = [cleaned[0]]
+    for start, end in cleaned[1:]:
+        current_start, current_end = merged[-1]
+        if start <= current_end:
+            merged[-1] = (current_start, max(current_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _clip_range(
+    start: datetime,
+    end: datetime,
+    window: tuple[datetime, datetime] | None,
+) -> tuple[datetime, datetime]:
+    if window is not None:
+        start = max(start, window[0])
+        end = min(end, window[1])
+    return start, end
+
+
+def planner_time_gap_metrics(
+    intervals: Sequence[Interval],
+    entries: Sequence[dict[str, Any]],
+    *,
+    window: tuple[datetime, datetime] | None = None,
+    min_entry_seconds: float = MIN_COMPARISON_OVERLAP_SECONDS,
+) -> dict[str, Any]:
+    """Measure undeclared engaged time and planner boundary shift.
+
+    Unlike the session coverage metrics, this works on observed time directly:
+    engaged pilot seconds not covered by any recorded planner entry are
+    undeclared. Boundary shift compares each entry with the first/last engaged
+    interval overlapping it.
+    """
+    entry_ranges: list[tuple[datetime, datetime]] = []
+    for entry in entries:
+        start, end = _clip_range(
+            entry["start_at_dt"], entry["end_at_dt"], window
+        )
+        if end > start:
+            entry_ranges.append((start, end))
+    merged_entries = _merged_ranges(entry_ranges)
+    engaged_intervals = sorted(
+        (
+            interval
+            for interval in intervals
+            if interval.state in ENGAGED_STATES
+        ),
+        key=lambda item: item.start,
+    )
+    engaged_starts = [interval.start for interval in engaged_intervals]
+
+    engaged_seconds = 0.0
+    covered_seconds = 0.0
+    entry_index = 0
+    for interval in engaged_intervals:
+        start, end = _clip_range(interval.start, interval.end, window)
+        if end <= start:
+            continue
+        engaged_seconds += (end - start).total_seconds()
+        while (
+            entry_index < len(merged_entries)
+            and merged_entries[entry_index][1] <= start
+        ):
+            entry_index += 1
+        candidate = entry_index
+        while (
+            candidate < len(merged_entries)
+            and merged_entries[candidate][0] < end
+        ):
+            entry_start, entry_end = merged_entries[candidate]
+            overlap_start = max(start, entry_start)
+            overlap_end = min(end, entry_end)
+            if overlap_end > overlap_start:
+                covered_seconds += (overlap_end - overlap_start).total_seconds()
+            candidate += 1
+
+    start_deltas: list[float] = []
+    end_deltas: list[float] = []
+    entries_compared = 0
+    entries_without_activity = 0
+    for entry in entries:
+        start, end = _clip_range(
+            entry["start_at_dt"], entry["end_at_dt"], window
+        )
+        duration = (end - start).total_seconds()
+        if duration < min_entry_seconds:
+            continue
+        entries_compared += 1
+        left = bisect.bisect_left(engaged_starts, start)
+        while left > 0 and engaged_intervals[left - 1].end > start:
+            left -= 1
+        overlap_first: datetime | None = None
+        overlap_last: datetime | None = None
+        for index in range(left, len(engaged_intervals)):
+            interval = engaged_intervals[index]
+            if interval.start >= end:
+                break
+            if interval.end <= start:
+                continue
+            if overlap_first is None or interval.start < overlap_first:
+                overlap_first = interval.start
+            if overlap_last is None or interval.end > overlap_last:
+                overlap_last = interval.end
+        if overlap_first is None or overlap_last is None:
+            entries_without_activity += 1
+            continue
+        start_deltas.append((overlap_first - start).total_seconds() / 60)
+        end_deltas.append((overlap_last - end).total_seconds() / 60)
+
+    undeclared_seconds = max(0.0, engaged_seconds - covered_seconds)
+    return {
+        "engaged_seconds": engaged_seconds,
+        "covered_seconds": covered_seconds,
+        "undeclared_engaged_seconds": undeclared_seconds,
+        "undeclared_ratio": (
+            undeclared_seconds / engaged_seconds if engaged_seconds else None
+        ),
+        "entries_compared": entries_compared,
+        "entries_without_activity": entries_without_activity,
+        "boundary_start_signed_median_minutes": (
+            _median(start_deltas)
+        ),
+        "boundary_start_abs_median_minutes": (
+            _median([abs(value) for value in start_deltas])
+        ),
+        "boundary_end_signed_median_minutes": _median(end_deltas),
+        "boundary_end_abs_median_minutes": (
+            _median([abs(value) for value in end_deltas])
+        ),
+        "boundary_entry_count": len(start_deltas),
+    }
+
+
+def cross_check_short_switches_with_baseline(
+    short_switches: Sequence[dict[str, Any]],
+    baseline_rows: Sequence[dict[str, Any]],
+    *,
+    tolerance_minutes: float = DEFAULT_BASELINE_TOLERANCE_MINUTES,
+) -> dict[str, Any]:
+    """Check whether the existing 15-minute observations capture short runs."""
+    parsed_rows: list[tuple[datetime, str]] = []
+    for row in baseline_rows:
+        try:
+            occurred = parse_datetime(row.get("occurred_at"))
+        except (TypeError, ValueError):
+            continue
+        label = classify_activity_label(
+            row.get("app_name"), row.get("window_title")
+        )
+        parsed_rows.append((occurred, label.casefold()))
+    parsed_rows.sort(key=lambda item: item[0])
+    all_times = [occurred for occurred, _ in parsed_rows]
+    times_by_label: defaultdict[str, list[datetime]] = defaultdict(list)
+    for occurred, row_label in parsed_rows:
+        times_by_label[row_label].append(occurred)
+    tolerance = timedelta(minutes=max(0.0, tolerance_minutes))
+
+    def times_in_range(
+        times: Sequence[datetime], start: datetime, end: datetime
+    ) -> list[datetime]:
+        lower = bisect.bisect_left(times, start)
+        upper = bisect.bisect_right(times, end)
+        return list(times[lower:upper])
+
+    items: list[dict[str, Any]] = []
+    sampled_inside = 0
+    nearby_match = 0
+    for switch in short_switches:
+        try:
+            start = parse_datetime(switch.get("start"))
+            end = parse_datetime(switch.get("end"))
+        except (TypeError, ValueError):
+            continue
+        label = str(switch.get("label") or "Unknown").casefold()
+        inside = times_in_range(all_times, start, end)
+        near_match = times_in_range(
+            times_by_label.get(label, []),
+            start - tolerance,
+            end + tolerance,
+        )
+        if inside:
+            sampled_inside += 1
+        if near_match:
+            nearby_match += 1
+        items.append(
+            {
+                **switch,
+                "baseline_sampled_inside": bool(inside),
+                "baseline_nearby_label_match": bool(near_match),
+                "baseline_inside_times": [
+                    moment.isoformat(timespec="seconds") for moment in inside
+                ],
+                "baseline_nearby_match_times": [
+                    moment.isoformat(timespec="seconds") for moment in near_match
+                ],
+            }
+        )
+    return {
+        "summary": {
+            "short_switches": len(items),
+            "sampled_inside": sampled_inside,
+            "nearby_label_match": nearby_match,
+            "not_captured_nearby": max(0, len(items) - nearby_match),
+        },
+        "items": items,
+    }
+
+
+def attach_screen_summaries(
+    intervals: Sequence[Interval],
+    baseline_rows: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attach each existing 15-minute screen observation to a pilot interval."""
+    ordered = sorted(intervals, key=lambda item: item.start)
+    starts = [interval.start for interval in ordered]
+    overlays: list[dict[str, Any]] = []
+    for row in baseline_rows:
+        try:
+            occurred = parse_datetime(row.get("occurred_at"))
+        except (TypeError, ValueError):
+            continue
+        matched = None
+        index = bisect.bisect_right(starts, occurred) - 1
+        if index >= 0:
+            candidate = ordered[index]
+            if candidate.start <= occurred < candidate.end:
+                matched = candidate
+        overlays.append(
+            {
+                "occurred_at": occurred.isoformat(timespec="seconds"),
+                "matched": matched is not None,
+                "interval_start": (
+                    matched.start.isoformat(timespec="seconds")
+                    if matched
+                    else None
+                ),
+                "interval_end": (
+                    matched.end.isoformat(timespec="seconds")
+                    if matched
+                    else None
+                ),
+                "state": matched.state if matched else None,
+                "app_name": row.get("app_name"),
+                "window_title": row.get("window_title"),
+                "category": row.get("category"),
+                "summary": row.get("summary"),
+            }
+        )
+    return overlays
 
 
 def _app_key(app_name: str | None) -> str:
@@ -1077,6 +1627,8 @@ def analyze(
     tail_seconds: float = 0.0,
     baseline_gap_minutes: int = DEFAULT_BASELINE_GAP_MINUTES,
     baseline_tail_minutes: int = DEFAULT_BASELINE_TAIL_MINUTES,
+    short_switch_seconds: float = DEFAULT_SHORT_SWITCH_SECONDS,
+    transition_gap_seconds: float = DEFAULT_TRANSITION_GAP_SECONDS,
 ) -> dict[str, Any]:
     samples = load_samples(pilot_dir, start_date, end_date)
     if samples:
@@ -1158,6 +1710,25 @@ def analyze(
         sessions, key=lambda item: item.engaged_seconds, reverse=True
     )[:15]
 
+    short_switches = find_short_switches(
+        intervals,
+        max_seconds=short_switch_seconds,
+        gap_seconds=session_gap_seconds,
+    )
+    transitions = transition_analysis(
+        intervals,
+        short_switches,
+        gap_seconds=transition_gap_seconds,
+        session_gap_seconds=session_gap_seconds,
+    )
+    planner_time_gaps = planner_time_gap_metrics(
+        intervals, entries, window=pilot_window
+    )
+    baseline_crosscheck = cross_check_short_switches_with_baseline(
+        short_switches, baseline_rows
+    )
+    screen_summaries = attach_screen_summaries(intervals, baseline_rows)
+
     return {
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
@@ -1171,6 +1742,8 @@ def analyze(
             "tail_seconds": tail_seconds,
             "baseline_gap_minutes": baseline_gap_minutes,
             "baseline_tail_minutes": baseline_tail_minutes,
+            "short_switch_seconds": short_switch_seconds,
+            "transition_gap_seconds": transition_gap_seconds,
         },
         "pilot_window": (
             {
@@ -1193,6 +1766,18 @@ def analyze(
         "daily": build_daily_breakdown(samples, intervals, sessions),
         "session_stats": session_length_stats(sessions),
         "top_apps": top_apps(intervals),
+        "activity_breakdown": activity_time_breakdown(intervals),
+        "hourly_states": build_hourly_states(intervals),
+        "short_switches": short_switches,
+        "short_switch_count": len(short_switches),
+        "transitions": transitions,
+        "planner_time_gaps": planner_time_gaps,
+        "baseline_short_switch_crosscheck": baseline_crosscheck,
+        "screen_summaries": {
+            "total": len(screen_summaries),
+            "matched": sum(1 for item in screen_summaries if item["matched"]),
+            "items": screen_summaries,
+        },
         "comparison_available": comparison_available,
         "comparison": comparison,
         "comparison_all": comparison_all,
@@ -1294,6 +1879,184 @@ def render_markdown(report: dict[str, Any]) -> str:
                 switches=day["switches_per_active_hour"],
             )
         )
+    lines.append("")
+
+    lines.append("## 時間の流れ（アプリ・サイト別）")
+    lines.append("")
+    lines.append(
+        "前面表示の時間をアプリ・サイト別に集計します。"
+        "操作ありと前面表示（操作なし）は分けて表示し、前面に表示されていたことを注意の時間とは扱いません。"
+    )
+    lines.append("")
+    breakdown = report.get("activity_breakdown") or []
+    if breakdown:
+        lines.append(
+            "| アプリ・サイト | 操作あり | 前面・操作なし | 待機 | ロック・離席 | 不明 | 合計 |"
+        )
+        lines.append("|---|---:|---:|---:|---:|---:|---:|")
+        for item in breakdown[:20]:
+            lines.append(
+                "| {label} | {active} | {passive} | {idle} | {away} | {unknown} | {total} |".format(
+                    label=_md_cell(item["label"]),
+                    active=format_duration(item["active_seconds"]),
+                    passive=format_duration(item["passive_seconds"]),
+                    idle=format_duration(item["idle_seconds"]),
+                    away=format_duration(item["away_seconds"]),
+                    unknown=format_duration(item["unknown_seconds"]),
+                    total=format_duration(item["total_seconds"]),
+                )
+            )
+        lines.append("")
+
+    lines.append("## 短い切り替え・脱線")
+    lines.append("")
+    short_switch_seconds = report.get("parameters", {}).get(
+        "short_switch_seconds", DEFAULT_SHORT_SWITCH_SECONDS
+    )
+    short_switches = report.get("short_switches") or []
+    lines.append(
+        f"- {format_duration(short_switch_seconds)} 未満の連続したアプリ・サイト利用: {len(short_switches)}件"
+    )
+    lines.append("")
+    if short_switches:
+        lines.append("| 開始 | 終了 | アプリ・サイト | 継続 | 状態 | 直前 | 直後 |")
+        lines.append("|---|---|---|---:|---|---|---|")
+        for item in short_switches[:30]:
+            lines.append(
+                "| {start} | {end} | {label} | {duration} | {state} | {prev} | {next} |".format(
+                    start=item["start"][11:19],
+                    end=item["end"][11:19],
+                    label=_md_cell(item["label"]),
+                    duration=format_duration(item["duration_seconds"]),
+                    state=_md_cell(item["state"]),
+                    prev=_md_cell(item.get("previous_label") or "-"),
+                    next=_md_cell(item.get("next_label") or "-"),
+                )
+            )
+        if len(short_switches) > 30:
+            lines.append("")
+            lines.append(
+                f"（先頭30件を表示。全 {len(short_switches)} 件は JSON で確認できます）"
+            )
+        lines.append("")
+
+    hourly = report.get("hourly_states") or []
+    if hourly:
+        lines.append("## 状態の時間帯別合計（時間帯 = 時刻の時）")
+        lines.append("")
+        lines.append("| 時間帯 | 操作あり | 前面・操作なし | 待機 | ロック・離席 | 不明 |")
+        lines.append("|---|---:|---:|---:|---:|---:|")
+        for item in hourly:
+            lines.append(
+                "| {hour:02d}時 | {active} | {passive} | {idle} | {away} | {unknown} |".format(
+                    hour=item["hour"],
+                    active=format_duration(item["active_seconds"]),
+                    passive=format_duration(item["passive_seconds"]),
+                    idle=format_duration(item["idle_seconds"]),
+                    away=format_duration(item["away_seconds"]),
+                    unknown=format_duration(item["unknown_seconds"]),
+                )
+            )
+        lines.append("")
+
+    transitions = report.get("transitions") or {}
+    lines.append("## アプリ遷移と脱線のきっかけ候補")
+    lines.append("")
+    lines.append(
+        f"- 遷移数: {transitions.get('transition_count', 0)}"
+    )
+    lines.append("")
+    top_transitions = transitions.get("top_transitions") or []
+    if top_transitions:
+        lines.append("| 遷移元 | 遷移先 | 回数 |")
+        lines.append("|---|---|---:|")
+        for item in top_transitions:
+            lines.append(
+                f"| {_md_cell(item['from'])} | {_md_cell(item['to'])} | {item['count']} |"
+            )
+        lines.append("")
+    triggers = transitions.get("detour_trigger_candidates") or []
+    if triggers:
+        lines.append("短い切り替えの直前からの遷移（脱線のきっかけ候補）:")
+        lines.append("")
+        lines.append("| 遷移元 | 短い切り替え先 | 回数 |")
+        lines.append("|---|---|---:|")
+        for item in triggers[:10]:
+            lines.append(
+                f"| {_md_cell(item['from'])} | {_md_cell(item['to'])} | {item['count']} |"
+            )
+        lines.append("")
+
+    gaps = report.get("planner_time_gaps") or {}
+    lines.append("## 未申告時間と境界ずれ")
+    lines.append("")
+    lines.append(
+        "観測された操作・前面表示時間のうち、プランナー記録のいずれにも重ならない時間を未申告時間として集計します。"
+    )
+    lines.append("")
+    lines.append(f"- 観測時間（操作あり＋前面・操作なし）: {format_duration(gaps.get('engaged_seconds'))}")
+    lines.append(f"- 記録でカバーされた時間: {format_duration(gaps.get('covered_seconds'))}")
+    lines.append(
+        f"- 未申告時間: {format_duration(gaps.get('undeclared_engaged_seconds'))}"
+        f"（{format_percent(gaps.get('undeclared_ratio'))}）"
+    )
+    lines.append(
+        f"- 比較対象の記録: {gaps.get('entries_compared', 0)}件"
+        f"（うち観測と重ならない記録: {gaps.get('entries_without_activity', 0)}件）"
+    )
+    lines.append(
+        f"- 開始時刻のずれ（記録に対する観測開始の差）: 中央値 {format_minutes(gaps.get('boundary_start_signed_median_minutes'))}"
+        f" / 絶対値中央値 {format_minutes(gaps.get('boundary_start_abs_median_minutes'))}"
+    )
+    lines.append(
+        f"- 終了時刻のずれ（記録に対する観測終了の差）: 中央値 {format_minutes(gaps.get('boundary_end_signed_median_minutes'))}"
+        f" / 絶対値中央値 {format_minutes(gaps.get('boundary_end_abs_median_minutes'))}"
+    )
+    lines.append("")
+
+    crosscheck = report.get("baseline_short_switch_crosscheck") or {}
+    crosscheck_summary = crosscheck.get("summary") or {}
+    screen_summaries = report.get("screen_summaries") or {}
+    lines.append("## 15分観測（activity_logs）との突き合わせ")
+    lines.append("")
+    lines.append(
+        f"- {format_duration(short_switch_seconds)} 未満の短い切り替え: "
+        f"{crosscheck_summary.get('short_switches', 0)}件"
+    )
+    lines.append(
+        f"- その時間内に15分観測のサンプルがあった: {crosscheck_summary.get('sampled_inside', 0)}件"
+    )
+    lines.append(
+        f"- 前後 {DEFAULT_BASELINE_TOLERANCE_MINUTES:g} 分以内に同じアプリ・サイトの15分観測があった: "
+        f"{crosscheck_summary.get('nearby_label_match', 0)}件"
+    )
+    lines.append(
+        f"- 前後 {DEFAULT_BASELINE_TOLERANCE_MINUTES:g} 分以内に該当する15分観測がない: "
+        f"{crosscheck_summary.get('not_captured_nearby', 0)}件"
+    )
+    lines.append(
+        f"- 画面内容要約の重ね合わせ: 15分観測 {screen_summaries.get('total', 0)}件中 "
+        f"{screen_summaries.get('matched', 0)}件を時間層の区間に紐付け可能"
+    )
+    overlay_items = [
+        item
+        for item in (screen_summaries.get("items") or [])
+        if item.get("matched") and item.get("summary")
+    ]
+    if overlay_items:
+        lines.append("")
+        lines.append("| 観測時刻 | 状態 | アプリ | カテゴリ | 画面要約 |")
+        lines.append("|---|---|---|---|---|")
+        for item in overlay_items[-10:]:
+            lines.append(
+                "| {occurred} | {state} | {app} | {category} | {summary} |".format(
+                    occurred=str(item.get("occurred_at") or "")[11:19],
+                    state=_md_cell(item.get("state") or "-"),
+                    app=_md_cell(item.get("app_name") or "-"),
+                    category=_md_cell(item.get("category") or "-"),
+                    summary=_md_cell(str(item.get("summary") or "")[:60]),
+                )
+            )
     lines.append("")
 
     comparison = report["comparison"]
@@ -1542,6 +2305,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_BASELINE_TAIL_MINUTES,
     )
     parser.add_argument(
+        "--short-switch-seconds",
+        type=float,
+        default=DEFAULT_SHORT_SWITCH_SECONDS,
+        help="Engaged runs shorter than this are listed as short switches/detours",
+    )
+    parser.add_argument(
+        "--transition-gap-seconds",
+        type=float,
+        default=DEFAULT_TRANSITION_GAP_SECONDS,
+        help="Ignore transitions when the gap between runs exceeds this",
+    )
+    parser.add_argument(
         "--format",
         choices=("markdown", "json"),
         default="markdown",
@@ -1578,6 +2353,8 @@ def main(argv: list[str] | None = None) -> int:
         tail_seconds=args.tail_seconds,
         baseline_gap_minutes=args.baseline_gap_minutes,
         baseline_tail_minutes=args.baseline_tail_minutes,
+        short_switch_seconds=args.short_switch_seconds,
+        transition_gap_seconds=args.transition_gap_seconds,
     )
     if args.format == "json":
         print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
