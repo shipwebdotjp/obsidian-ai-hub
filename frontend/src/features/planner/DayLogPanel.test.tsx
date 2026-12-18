@@ -418,6 +418,56 @@ describe("DayLogPanel activity candidates", () => {
     expect(props.onDismissCandidate).toHaveBeenCalledWith(candidate);
   });
 
+  it("shows candidate status, concurrent activities and evidence", () => {
+    renderPanel({
+      candidates: [
+        {
+          ...candidate,
+          status: "unknown_conflict",
+          confidence: "low",
+          concurrent_activities: [
+            {
+              object: "tablet",
+              label: "タブレット操作",
+              state: "in_use",
+              source: "camera_facts",
+              observed_at: "2020-01-01T09:10:00+09:00",
+            },
+          ],
+          background_info: [{ label: "YouTube（BGM）", source: "screen_summary" }],
+          evidence: {
+            screen: [
+              {
+                observed_at: "2020-01-01T09:05:00+09:00",
+                category: "開発",
+                summary: "実装中",
+              },
+            ],
+            pc: {
+              state_seconds: { active_input: 300 },
+              short_switch_count: 2,
+            },
+            camera: [
+              {
+                observed_at: "2020-01-01T09:10:00+09:00",
+                frame_id: "2020-01-01T09:10",
+                person_present: "absent",
+                in_use_objects: [],
+              },
+            ],
+            unknown_reasons: ["observation_conflict", "camera_unused"],
+          },
+        },
+      ],
+    });
+    expect(screen.getByTestId("planner-candidate-row")).toHaveAttribute(
+      "data-candidate-status",
+      "unknown_conflict",
+    );
+    expect(screen.getByTestId("planner-candidate-concurrent")).toBeInTheDocument();
+    expect(screen.getByTestId("planner-candidate-evidence")).toBeInTheDocument();
+  });
+
   it("confirms a candidate with editable values", async () => {
     const user = userEvent.setup();
     const { props } = renderPanel({ candidates: [candidate] });

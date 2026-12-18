@@ -364,13 +364,30 @@ def confirm_planner_activity_candidate(candidate_id: str, payload: dict) -> dict
             )
         raise LookupError(f"Activity candidate not found: {candidate_id}")
 
+    payload_category_id = payload.get("category_id")
+    if payload_category_id is None:
+        payload_category_id = candidate.get("category_id")
+    if candidate.get("category_id") is None:
+        if not (
+            isinstance(payload_category_id, str) and payload_category_id.strip()
+        ):
+            raise ValueError(
+                "category_id is required when confirming an unknown activity candidate"
+            )
+        if not (
+            isinstance(payload.get("title"), str)
+            and payload["title"].strip()
+        ):
+            raise ValueError(
+                "title is required when confirming an unknown activity candidate"
+            )
     entry, overlaps = time_entries.create_activity_entry(
         candidate_id=candidate_id,
         candidate_date=candidate["date"],
         title=payload.get("title") or candidate["title"],
         start_at=payload.get("start_at") or candidate["start_at"],
         end_at=payload.get("end_at") or candidate["end_at"],
-        category_id=payload.get("category_id", candidate.get("category_id")),
+        category_id=payload_category_id,
         note=payload.get("note"),
     )
     return {"entry": _attach_category(entry), "overlaps": overlaps}

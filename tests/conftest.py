@@ -267,6 +267,12 @@ def _filesystem_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app_config, "PEOPLE_PATH", vault / app_config.PEOPLE_DIR_NAME)
     monkeypatch.setattr(app_config, "DASHBOARD_PATH", vault / app_config.DASHBOARD_DIR_NAME)
     monkeypatch.setattr(app_config, "ACTIVITY_PATH", vault / "activity")
+    monkeypatch.setattr(
+        app_config,
+        "ACTIVITY_PILOT_DIR",
+        tmp_path / "logs" / "activity_pilot",
+    )
+    monkeypatch.setattr(app_config, "ACTIVITY_CAMERA_RUN_DIR", None)
     monkeypatch.setattr(app_config, "RESEARCH_OUTPUT_DIR", vault / app_config.RESEARCH_DIR_NAME)
     monkeypatch.setattr(app_config, "KNOWLEDGE_SYNC_FOLDER", vault / app_config.KNOWLEDGE_DIR_NAME)
     monkeypatch.setattr(app_config, "WEBCLIP_PATH", vault / app_config.WEBCLIP_DIR_NAME)

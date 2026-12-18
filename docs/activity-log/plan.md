@@ -1,11 +1,13 @@
 # Activity Log 改善の方向性プラン
 
-- 状態: 方向性のドラフト（2026-12-18）。実装・本番接続の決定ではない
+- 状態: 段階5A実装中（2026-12-18）。3-2と試作改善は省略し、限定接続の判断へ移行。
+  本番接続の決定記録は [ai_wiki/10-Decisions-Integrations.md](../../ai_wiki/10-Decisions-Integrations.md) を参照
 - 目的: 既存の 15 分観測、Activity pilot、デスクカメラ検証、2026-12-17〜18 の壁打ちを踏まえ、
   これから投資する範囲と順序を定める
 - 実装 ToDo: [todo.md](todo.md)
 - 段階 3 シャドー推薦の試作手順: [shadow-recommendation.md](shadow-recommendation.md)
 - 段階 3-1 共通観測レコードと粗い候補ブロック: [shadow-candidates.md](shadow-candidates.md)
+- 段階 5A 本番接続の仕様・操作シナリオ契約: [stage5-connection.md](stage5-connection.md)
 - 段階 4 協調記録の表現仕様・試作手順: [collaborative-recording.md](collaborative-recording.md)
 - 関連: [Activity pilot](../activity-pilot/README.md)、
   [デスクカメラ検証計画](../activity-camera/plan.md)、

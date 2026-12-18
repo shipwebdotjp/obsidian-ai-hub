@@ -1659,6 +1659,11 @@ class PlannerActivityCandidate(BaseModel):
     sample_count: int
     summary: Optional[str] = None
     keywords: list[str] = []
+    status: Literal["known", "unknown", "unknown_conflict"] = "known"
+    confidence: Literal["high", "medium", "low"] = "medium"
+    concurrent_activities: list[dict[str, Any]] = Field(default_factory=list)
+    background_info: list[dict[str, Any]] = Field(default_factory=list)
+    evidence: dict[str, Any] = Field(default_factory=dict)
 
 
 class PlannerActivityCandidateConfirmRequest(BaseModel):

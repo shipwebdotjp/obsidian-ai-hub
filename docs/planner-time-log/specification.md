@@ -342,18 +342,23 @@
 - 未来の occurrence を先に「やらなかった」にした場合も、同じ `source_ref` の skipped 行を作る。
 - 取り消しは復元APIで行う。未来の occurrence は skipped 行を削除して予定に戻し、過去の occurrence は `status='recorded'` に戻す。
 
-### 活動ログ候補（B3）
+### 活動ログ候補（B3 / 段階5A接続）
 
-- `activity_logs` を日付順に読み、同一カテゴリで30分以内の間隔のサンプルを1セッションにまとめる。
-- セッションの終了は最終サンプル + 15分。開始は最初のサンプル。
-- 未来のセッション、確定記録と50%以上重なるセッションは出さない。
-- セッションのカテゴリは `category_id` で保持し、表示名は現在の `categories.name` を使う。C2では `activity_logs.category` を `stable_key` → `name` の順で解決する。C3では `activity_logs.category_id` を使う。
-- 候補IDは `act_<date>_<start HHMM>_<sha1(stable_key)[:8]>`。開始時刻をキーにするため、セッションが後ろに伸びても同じIDを保つ。カテゴリをリネームしても `stable_key` が変わらないため、IDも変わらない。
-- 同一カテゴリのサンプルは、間に別カテゴリが挟まっても30分以内なら同じセッションに連結する。セッション同士は重なってよい。
-- 確定・却下済みの `source_ref` がある候補は再導出しない。確定行が後から編集されて候補と重ならなくなっても、同じ候補は復活しない。
-- 確定時は `source='activity'`、`status='recorded'` の行を作る。初期タイトルはカテゴリ名、時間は候補の範囲。ユーザーが編集できる。
-- 却下時は `source='activity'`、`status='skipped'` の行を作り、再導出で同じIDを出さない。
-- `activity_logs` は読み取り専用。候補の確定・却下で書き換えない。
+- 候補生成は読み取り専用。`activity_logs`、Activity pilot ファイル、カメラ検証ファイルを書き換えない。
+- その日の Activity pilot 区間（`logs/activity_pilot/<date>.jsonl`、`ACTIVITY_PILOT_DIR`）がある日は、PC時間層を時間軸に15分画面要約を注釈した粗い候補ブロックを使う（`activity/shadow_candidates.py`）。
+  - PC区間の状態は `active_input` / `passive_engaged` / `idle_afk` / `away` / `unknown` を区別する。
+  - 画面要約は同一カテゴリで30分以内の間隔を1セッションにまとめ、末尾15分を延長として区間に注釈する。
+  - ブロックはカテゴリ注釈ごとに30分ギャップまで連結し、5分未満の切り替えはブロックにせず根拠の `short_switches` 件数に留める。画面注釈のない短いギャップは前ブロックへ吸収する。
+  - 画面注釈のない区間は `status='unknown'`、同時刻に PC が `active_input` かつカメラが `present=absent` の場合は `status='unknown_conflict'` とする。
+  - 任意のカメラ事実は `ACTIVITY_CAMERA_RUN_DIR` のローカル `facts-v2` から採用属性（`person_present` / `object_use`）のみを読み、並行活動・根拠の表示に使う。カメラ未設定・カメラなしでも生成できる。
+- Activity pilot 区間がない日は従来どおり `activity_logs` の15分観測を同一カテゴリ・30分ギャップ・末尾15分でセッション化してフォールバックする。
+- 未来の候補、確定済み・却下済みの `source_ref` がある候補、確定記録と50%以上重なる候補は出さない。
+- カテゴリは `category_id` を保持し、表示名は現在の `categories.name`（ユーザー管理カテゴリ・独自カテゴリを含む）を使う。
+- 候補IDは `act_<date>_<start HHMM>_<sha1(stable_keyまたはblock_id)[:8]>`。同じ日・開始時刻・ブロックから同じIDを再導出できる。
+- 候補は既存項目に加えて `status`、`confidence`、`concurrent_activities`、`background_info`、`evidence`（画面要約・PC状態・カメラ観測・不明理由）を返す。並行活動・背景情報は表示・根拠のみで初期接続ではDBに保存しない。
+- 確定時は `source='activity'`、`status='recorded'` の1行を作る。主カテゴリ・タイトル・時刻（および既存の任意 note）を保存し、元々カテゴリのない未確定候補は本人が明示したカテゴリとタイトルがなければ400で拒否する。二重確定・既処理は409。
+- 却下時は `source='activity'`、`status='skipped'` の1行を作る。復元は行を削除して候補を再表示する。
+- 操作シナリオ契約の詳細は [案内](../activity-log/stage5-connection.md) を参照。
 
 ### テンプレート（B4）
 

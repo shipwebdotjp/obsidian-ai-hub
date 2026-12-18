@@ -28,7 +28,6 @@ from obsidian_ai_hub.activity.observations import (
     DEFAULT_ADOPTED_CAMERA_ATTRIBUTES,
     Observation,
 )
-from obsidian_ai_hub.planner import activity_candidates
 
 logger = logging.getLogger(__name__)
 JST = ZoneInfo("Asia/Tokyo")
@@ -693,6 +692,8 @@ def load_current_candidates(
     uri = path.resolve().as_uri() + "?mode=ro"
     conn: sqlite3.Connection | None = None
     try:
+        from obsidian_ai_hub.planner import activity_candidates
+
         conn = sqlite3.connect(uri, uri=True)
         conn.row_factory = sqlite3.Row
         return activity_candidates.list_activity_candidates(

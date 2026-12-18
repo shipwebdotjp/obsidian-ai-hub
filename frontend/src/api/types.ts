@@ -1013,6 +1013,38 @@ export type PlannerTimeEntrySource =
   | "apple";
 export type PlannerTimeEntryStatus = "recorded" | "skipped" | "deleted";
 
+export interface PlannerActivityCandidateConcurrentActivity {
+  object?: string;
+  label: string;
+  state?: string;
+  source?: string;
+  observed_at?: string | null;
+}
+
+export interface PlannerActivityCandidateEvidence {
+  screen?: {
+    observed_at?: string | null;
+    category?: string | null;
+    category_id?: string | null;
+    summary?: string | null;
+    app_name?: string | null;
+    window_title?: string | null;
+  }[];
+  pc?: {
+    state_seconds?: Record<string, number>;
+    top_foreground?: { label: string; seconds: number }[];
+    short_switch_count?: number;
+  };
+  camera?: {
+    observed_at?: string | null;
+    frame_id?: string;
+    person_present?: string | null;
+    object_use?: Record<string, string>;
+    in_use_objects?: string[];
+  }[];
+  unknown_reasons?: string[];
+}
+
 export interface PlannerActivityCandidate {
   candidate_id: string;
   date: string;
@@ -1026,6 +1058,11 @@ export interface PlannerActivityCandidate {
   sample_count: number;
   summary: string | null;
   keywords: string[];
+  status?: "known" | "unknown" | "unknown_conflict";
+  confidence?: "high" | "medium" | "low";
+  concurrent_activities?: PlannerActivityCandidateConcurrentActivity[];
+  background_info?: { label: string; source?: string }[];
+  evidence?: PlannerActivityCandidateEvidence;
 }
 
 export interface PlannerActivityCandidateConfirmPayload {

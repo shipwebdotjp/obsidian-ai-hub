@@ -58,6 +58,8 @@ _APP_ENV_VARS = [
     "SUMMARIZE_WEEK_PROMPT_PATH",
     "SUMMARIZE_MONTH_PROMPT_PATH",
     "ACTIVITY_CLASSIFICATION_PROMPT_PATH",
+    "ACTIVITY_PILOT_DIR",
+    "ACTIVITY_CAMERA_RUN_DIR",
     "LINE_INBOX_SCAN_PROMPT_PATH",
     "MEMORY_EXTRACTOR_PROMPT_PATH",
     "PERSON_MEMORY_EXTRACTOR_PROMPT_PATH",
@@ -605,6 +607,19 @@ SCREENSHOT_PATH = (
     SCREENSHOT_DIR if SCREENSHOT_DIR is not None else (VAULT_PATH / "screenshots")
 )
 ACTIVITY_PATH = VAULT_PATH / "activity"
+_ACTIVITY_PILOT_DIR_RAW = _optional_path(
+    "ACTIVITY_PILOT_DIR", "activity", "pilot_dir"
+)
+if IS_TEST_ENV:
+    ACTIVITY_PILOT_DIR = TEST_WORKSPACE / "logs" / "activity_pilot"
+    ACTIVITY_CAMERA_RUN_DIR = None
+else:
+    ACTIVITY_PILOT_DIR = _ACTIVITY_PILOT_DIR_RAW or (
+        BASE_DIR / "logs" / "activity_pilot"
+    )
+    ACTIVITY_CAMERA_RUN_DIR = _optional_path(
+        "ACTIVITY_CAMERA_RUN_DIR", "activity", "camera_run_dir"
+    )
 
 # Template for weekly notes
 WEEKLY_TEMPLATE_PATH = DAILY_PATH / TEMPLATE_DIR_NAME / WEEKLY_TEMPLATE_FILENAME

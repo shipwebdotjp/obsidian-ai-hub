@@ -145,14 +145,72 @@ function formForEntry(entry: PlannerTimeEntry): FormState {
 function formForCandidate(candidate: PlannerActivityCandidate): FormState {
   const start = parseJstDateTime(candidate.start_at);
   const end = parseJstDateTime(candidate.end_at);
+  const needsExplicitTitle =
+    candidate.status === "unknown" ||
+    candidate.status === "unknown_conflict" ||
+    candidate.title === "未確定";
   return {
-    title: candidate.title,
+    title: needsExplicitTitle ? "" : candidate.title,
     categoryId: candidate.category_id ?? "",
     startTime: start ? minutesToTimeInput(start.minutes) : "09:00",
     endTime: end ? minutesToTimeInput(Math.min(end.minutes, 23 * 60 + 55)) : "09:30",
     note: "",
     endNextDay: false,
   };
+}
+
+const CANDIDATE_STATUS_CLASSES: Record<string, string> = {
+  known: "border-slate-400 bg-slate-50",
+  unknown: "border-amber-400 bg-amber-50",
+  unknown_conflict: "border-rose-400 bg-rose-50",
+};
+
+const CANDIDATE_STATUS_BADGES: Record<
+  string,
+  { label: string; className: string }
+> = {
+  unknown: { label: "未確定", className: "bg-amber-200 text-amber-900" },
+  unknown_conflict: { label: "観測競合", className: "bg-rose-200 text-rose-800" },
+};
+
+const CANDIDATE_CONFIDENCE_META: Record<
+  string,
+  { label: string; className: string }
+> = {
+  high: {
+    label: "確かさ 高",
+    className: "bg-emerald-100 text-emerald-800",
+  },
+  medium: {
+    label: "確かさ 中",
+    className: "bg-sky-100 text-sky-800",
+  },
+  low: {
+    label: "確かさ 低",
+    className: "bg-orange-100 text-orange-800",
+  },
+};
+
+const CANDIDATE_UNKNOWN_REASON_LABELS: Record<string, string> = {
+  no_screen_annotation: "画面要約なし",
+  camera_unused: "カメラ未使用",
+  observation_conflict: "観測競合",
+  camera_presence_unknown: "カメラ在席判別不能",
+};
+
+function formatSeconds(seconds: number): string {
+  const rounded = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(rounded / 60);
+  if (minutes > 0) return `${minutes}m`;
+  return `${rounded}s`;
+}
+
+function formatScreenSource(
+  appName: string | null | undefined,
+  windowTitle: string | null | undefined,
+): string {
+  if (!appName) return "";
+  return windowTitle ? `（${appName} / ${windowTitle}）` : `（${appName}）`;
 }
 
 function formForPlan(plan: PlannerTimePlan): FormState {
@@ -537,6 +595,15 @@ export default function DayLogPanel({
   const validateAndBuild = (): PlannerTimeEntryCreatePayload | null => {
     if (!form.title.trim()) {
       setError("タイトルを入力してください");
+      return null;
+    }
+    if (
+      mode === "confirm" &&
+      confirming &&
+      confirming.category_id === null &&
+      !form.categoryId
+    ) {
+      setError("カテゴリを選択してください");
       return null;
     }
     const start = timeInputToMinutes(form.startTime);
@@ -925,13 +992,49 @@ export default function DayLogPanel({
                   {candidates.map((candidate) => {
                     const start = parseJstDateTime(candidate.start_at);
                     const end = parseJstDateTime(candidate.end_at);
+                    const status = candidate.status ?? "known";
+                    const confidence = candidate.confidence;
+                    const evidence = candidate.evidence;
+                    const concurrent = candidate.concurrent_activities ?? [];
+                    const background = candidate.background_info ?? [];
+                    const screenEvidence = evidence?.screen ?? [];
+                    const cameraEvidence = evidence?.camera ?? [];
+                    const unknownReasons = evidence?.unknown_reasons ?? [];
+                    const statusBadge = CANDIDATE_STATUS_BADGES[status];
+                    const confidenceMeta = confidence
+                      ? CANDIDATE_CONFIDENCE_META[confidence]
+                      : null;
+                    const pcParts: string[] = [];
+                    const stateParts = Object.entries(
+                      evidence?.pc?.state_seconds ?? {},
+                    )
+                      .filter(([, seconds]) => seconds > 0)
+                      .map(([state, seconds]) => `${state}=${formatSeconds(seconds)}`);
+                    if (stateParts.length > 0) pcParts.push(stateParts.join(", "));
+                    const topParts = (evidence?.pc?.top_foreground ?? [])
+                      .filter((item) => item.seconds > 0)
+                      .map(
+                        (item) => `${item.label}=${formatSeconds(item.seconds)}`,
+                      );
+                    if (topParts.length > 0) pcParts.push(`上位 ${topParts.join(", ")}`);
+                    if (
+                      typeof evidence?.pc?.short_switch_count === "number"
+                    ) {
+                      pcParts.push(
+                        `短い切替 ${evidence.pc.short_switch_count}件`,
+                      );
+                    }
                     return (
                       <div
                         key={candidate.candidate_id}
                         data-testid="planner-candidate-row"
-                        className="rounded border border-dashed border-slate-400 bg-slate-50 p-2 text-xs"
+                        data-candidate-status={status}
+                        className={`rounded border border-dashed p-2 text-xs ${
+                          CANDIDATE_STATUS_CLASSES[status] ??
+                          "border-slate-400 bg-slate-50"
+                        }`}
                       >
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                           <span className="font-medium text-slate-700">
                             {start
                               ? `${formatMinutes(start.minutes)}–${
@@ -942,6 +1045,21 @@ export default function DayLogPanel({
                           <span className="rounded bg-slate-200 px-1 text-[10px] text-slate-600">
                             {candidate.category}
                           </span>
+                          {statusBadge ? (
+                            <span
+                              data-testid="planner-candidate-status"
+                              className={`rounded px-1 text-[10px] ${statusBadge.className}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          ) : null}
+                          {confidenceMeta ? (
+                            <span
+                              className={`rounded px-1 text-[10px] ${confidenceMeta.className}`}
+                            >
+                              {confidenceMeta.label}
+                            </span>
+                          ) : null}
                           <span className="ml-auto text-[10px] text-slate-500">
                             {formatDuration(candidate.duration_minutes)}
                           </span>
@@ -951,6 +1069,82 @@ export default function DayLogPanel({
                             {candidate.summary}
                           </div>
                         ) : null}
+                        {concurrent.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] text-slate-500">並行:</span>
+                            {concurrent.map((item, index) => (
+                              <span
+                                key={`${item.object ?? item.label}-${index}`}
+                                data-testid="planner-candidate-concurrent"
+                                className="rounded bg-indigo-100 px-1 text-[10px] text-indigo-800"
+                              >
+                                {item.label}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                        {background.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] text-slate-500">背景:</span>
+                            {background.map((item, index) => (
+                              <span
+                                key={`${item.label}-${index}`}
+                                className="rounded bg-slate-200 px-1 text-[10px] text-slate-700"
+                              >
+                                {item.label}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                        {unknownReasons.length > 0 ? (
+                          <div className="mt-1 text-[10px] text-slate-600">
+                            不明・注意:{" "}
+                            {unknownReasons
+                              .map(
+                                (reason) =>
+                                  CANDIDATE_UNKNOWN_REASON_LABELS[reason] ?? reason,
+                              )
+                              .join(" / ")}
+                          </div>
+                        ) : null}
+                        {(screenEvidence.length > 0 ||
+                          cameraEvidence.length > 0 ||
+                          pcParts.length > 0) && (
+                          <details
+                            className="mt-1 text-[10px] text-slate-600"
+                            data-testid="planner-candidate-evidence"
+                          >
+                            <summary className="cursor-pointer text-slate-500">
+                              根拠を表示
+                            </summary>
+                            <div className="mt-1 flex flex-col gap-0.5">
+                              {screenEvidence.map((item, index) => (
+                                <div key={`screen-${index}`}>
+                                  画面 {item.observed_at?.slice(11, 16) ?? ""}:{" "}
+                                  {item.category ?? "不明"}
+                                  {formatScreenSource(
+                                    item.app_name,
+                                    item.window_title,
+                                  )}
+                                  {item.summary ? ` / ${item.summary}` : ""}
+                                </div>
+                              ))}
+                              {pcParts.length > 0 ? (
+                                <div>PC: {pcParts.join(" / ")}</div>
+                              ) : null}
+                              {cameraEvidence.map((item, index) => (
+                                <div key={`camera-${index}`}>
+                                  カメラ {item.observed_at?.slice(11, 16) ?? ""}:
+                                  在席={item.person_present ?? "不明"}
+                                  {item.in_use_objects &&
+                                  item.in_use_objects.length > 0
+                                    ? ` / 使用中=${item.in_use_objects.join("、")}`
+                                    : ""}
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
                         <div className="mt-1 flex justify-end gap-1">
                           <button
                             type="button"

@@ -11,12 +11,17 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from typing import Iterable, Optional
 
+from obsidian_ai_hub.activity import observations as observation_store
+from obsidian_ai_hub.activity import shadow_candidates
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.planner import time_entries
+from obsidian_ai_hub.utils import config
 
 JST = timezone(timedelta(hours=9))
 SESSION_GAP_MINUTES = 30
@@ -24,6 +29,12 @@ SESSION_TAIL_MINUTES = 15
 OVERLAP_DISMISS_RATIO = 0.5
 DEFAULT_CATEGORY = "その他"
 CANDIDATE_ID_RE = re.compile(r"^act_(\d{4}-\d{2}-\d{2})_(\d{4})_([0-9a-f]{8})$")
+CONCURRENT_OBJECT_LABELS = {
+    "smartphone": "スマホ操作",
+    "tablet": "タブレット操作",
+    "tableware": "飲食",
+    "book_paper": "読書・紙",
+}
 
 
 def _normalize_now(now: Optional[datetime] = None) -> datetime:
@@ -179,6 +190,118 @@ def _build_session(
         "sample_count": len(samples),
         "summary": summary.strip() if isinstance(summary, str) else None,
         "keywords": keywords[:5],
+        "status": "known",
+        "confidence": "medium",
+        "concurrent_activities": [],
+        "background_info": [],
+        "evidence": {},
+    }
+
+
+def _block_to_candidate(block: dict) -> dict:
+    """Convert a coarse shadow block into the planner candidate API shape."""
+    primary = block.get("primary_activity") or {}
+    detail = block.get("detail_layer") or {}
+    category = primary.get("category") or primary.get("category_id")
+    category_id = primary.get("category_id")
+    display_category = category or "未確定"
+    start_dt = time_entries.normalize_datetime(block["start_at"])
+    end_dt = time_entries.normalize_datetime(block["end_at"])
+    candidate_id = candidate_id_for(
+        block["date"], start_dt, str(block.get("block_id") or block["start_at"])
+    )
+
+    concurrent: list[dict] = []
+    seen_concurrent: set[str] = set()
+    for item in block.get("off_pc_facts") or []:
+        facts = item.get("facts") or {}
+        object_use = facts.get("object_use")
+        if not isinstance(object_use, dict):
+            continue
+        for obj, state in object_use.items():
+            if state != "in_use":
+                continue
+            label = CONCURRENT_OBJECT_LABELS.get(str(obj), str(obj))
+            key = str(obj)
+            if key in seen_concurrent:
+                continue
+            seen_concurrent.add(key)
+            concurrent.append(
+                {
+                    "object": obj,
+                    "label": label,
+                    "state": "in_use",
+                    "source": "camera_facts",
+                    "observed_at": item.get("observed_at"),
+                }
+            )
+
+    screens = [
+        {
+            "observed_at": item.get("observed_at"),
+            "category": item.get("category"),
+            "category_id": item.get("category_id"),
+            "summary": item.get("summary"),
+            "app_name": item.get("app_name"),
+            "window_title": item.get("window_title"),
+        }
+        for item in block.get("screen_observations") or []
+    ]
+    cameras = [
+        {
+            "observed_at": item.get("observed_at"),
+            "frame_id": item.get("frame_id"),
+            "person_present": (item.get("facts") or {}).get("person_present"),
+            "object_use": (item.get("facts") or {}).get("object_use") or {},
+            "in_use_objects": [
+                obj
+                for obj, state in (
+                    ((item.get("facts") or {}).get("object_use") or {})
+                ).items()
+                if state == "in_use"
+            ],
+        }
+        for item in block.get("off_pc_facts") or []
+    ]
+    foreground = [
+        {
+            "label": row.get("label"),
+            "seconds": float(row.get("active_seconds") or 0.0)
+            + float(row.get("passive_seconds") or 0.0),
+        }
+        for row in (detail.get("foreground_breakdown") or [])[:5]
+    ]
+    evidence = {
+        "screen": screens,
+        "pc": {
+            "state_seconds": detail.get("state_seconds") or {},
+            "top_foreground": foreground,
+            "short_switch_count": len(detail.get("short_switches") or []),
+        },
+        "camera": cameras,
+        "unknown_reasons": list(block.get("unknown_reasons") or []),
+    }
+    duration_minutes = max(
+        1, int((end_dt - start_dt).total_seconds() // 60)
+    )
+    return {
+        "candidate_id": candidate_id,
+        "date": block["date"],
+        "title": display_category,
+        "category_id": category_id,
+        "category": display_category,
+        "category_color": None,
+        "start_at": start_dt.isoformat(timespec="seconds"),
+        "end_at": end_dt.isoformat(timespec="seconds"),
+        "duration_minutes": duration_minutes,
+        "sample_count": len(screens) + len(cameras),
+        "summary": primary.get("summary"),
+        "keywords": [],
+        "status": block.get("status") or "known",
+        "confidence": block.get("confidence") or "low",
+        "concurrent_activities": concurrent,
+        "background_info": list(block.get("background") or []),
+        "evidence": evidence,
     }
 
 
@@ -193,14 +316,76 @@ def _overlap_seconds(start: datetime, end: datetime, entry: dict) -> float:
     return max(0.0, (earliest_end - latest_start).total_seconds())
 
 
+def _observations_for_range(
+    start_date: date,
+    end_date: date,
+    *,
+    conn,
+    pilot_dir: Optional[Path] = None,
+    camera_run_dir: Optional[Path] = None,
+) -> tuple[
+    dict[date, list],
+    dict[date, list],
+    dict[date, list],
+]:
+    resolved_pilot = (
+        Path(pilot_dir).expanduser()
+        if pilot_dir is not None
+        else Path(config.ACTIVITY_PILOT_DIR).expanduser()
+    )
+    pc_obs = observation_store.load_pc_observations(
+        resolved_pilot, start_date, end_date
+    )
+    screen_obs = observation_store.load_screen_observations(
+        None, start_date, end_date, conn=conn
+    )
+    resolved_camera: Optional[Path]
+    if camera_run_dir is not None:
+        resolved_camera = Path(camera_run_dir).expanduser()
+    else:
+        configured_camera = getattr(config, "ACTIVITY_CAMERA_RUN_DIR", None)
+        resolved_camera = (
+            Path(configured_camera).expanduser()
+            if configured_camera is not None
+            else None
+        )
+    camera_obs = (
+        observation_store.load_camera_observations(resolved_camera)
+        if resolved_camera is not None
+        else []
+    )
+    pc_by_day: defaultdict[date, list] = defaultdict(list)
+    for observation in pc_obs:
+        if observation.valid_from is not None:
+            pc_by_day[observation.valid_from.date()].append(observation)
+    screen_by_day: defaultdict[date, list] = defaultdict(list)
+    for observation in screen_obs:
+        if observation.observed_at is not None:
+            screen_by_day[observation.observed_at.date()].append(observation)
+    camera_by_day: defaultdict[date, list] = defaultdict(list)
+    for observation in camera_obs:
+        if observation.observed_at is not None:
+            camera_by_day[observation.observed_at.date()].append(observation)
+    return pc_by_day, screen_by_day, camera_by_day
+
+
 def list_activity_candidates(
     start_date: date,
     end_date: date,
     *,
     now: Optional[datetime] = None,
     conn=None,
+    pilot_dir: Optional[Path] = None,
+    camera_run_dir: Optional[Path] = None,
 ) -> list[dict]:
-    """Return past activity sessions that are not confirmed, dismissed, or overlapped."""
+    """Return past activity candidate blocks that are not handled or overlapped.
+
+    Days with Activity pilot samples use the PC-time-axis coarse blocks from
+    Stage 3-1. Days without pilot samples fall back to the legacy 15-minute
+    activity_logs sessions so the planner keeps working without the sampler.
+    Candidate generation is read-only; confirming/dismissing happens only in
+    planner_time_entries.
+    """
     if start_date > end_date:
         return []
     now_dt = _normalize_now(now)
@@ -210,18 +395,39 @@ def list_activity_candidates(
         close_conn = True
     try:
         rows = _load_rows(start_date, end_date, conn)
-
-        sessions: list[dict] = []
         by_date: dict[str, list[dict]] = {}
         for row in rows:
             occurred = _parse_occurred_at(row.get("occurred_at"))
             if occurred is None:
                 continue
             by_date.setdefault(occurred.date().isoformat(), []).append(row)
-        for day_text, day_rows in by_date.items():
-            day = date.fromisoformat(day_text)
-            day_end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=JST)
-            sessions.extend(_sessions_for_day(day_rows, day_end, conn))
+
+        pc_by_day, screen_by_day, camera_by_day = _observations_for_range(
+            start_date,
+            end_date,
+            conn=conn,
+            pilot_dir=pilot_dir,
+            camera_run_dir=camera_run_dir,
+        )
+        candidates: list[dict] = []
+        cursor = start_date
+        while cursor <= end_date:
+            day_rows = by_date.get(cursor.isoformat(), [])
+            pc_day = pc_by_day.get(cursor, [])
+            if pc_day:
+                blocks = shadow_candidates.build_candidate_blocks(
+                    day=cursor,
+                    pc_observations=pc_day,
+                    screen_observations=screen_by_day.get(cursor, []),
+                    camera_observations=camera_by_day.get(cursor, []),
+                )
+                candidates.extend(_block_to_candidate(block) for block in blocks)
+            elif day_rows:
+                day_end = datetime.combine(
+                    cursor + timedelta(days=1), time.min, tzinfo=JST
+                )
+                candidates.extend(_sessions_for_day(day_rows, day_end, conn))
+            cursor += timedelta(days=1)
 
         persisted = conn.execute(
             "SELECT source_ref, status FROM planner_time_entries "
@@ -232,28 +438,28 @@ def list_activity_candidates(
         entries = time_entries.list_entries(
             start_date, end_date, statuses=("recorded",), conn=conn
         )
-        candidates: list[dict] = []
-        for session in sessions:
-            if session["candidate_id"] in hidden:
+        result: list[dict] = []
+        for candidate in candidates:
+            if candidate["candidate_id"] in hidden:
                 continue
-            start_dt = time_entries.normalize_datetime(session["start_at"])
-            end_dt = time_entries.normalize_datetime(session["end_at"])
+            start_dt = time_entries.normalize_datetime(candidate["start_at"])
+            end_dt = time_entries.normalize_datetime(candidate["end_at"])
             if end_dt > now_dt:
                 continue
             duration = max(1.0, (end_dt - start_dt).total_seconds())
             covered = sum(
                 _overlap_seconds(start_dt, end_dt, entry)
                 for entry in entries
-                if entry.get("entry_date") == session["date"]
+                if entry.get("entry_date") == candidate["date"]
             )
             if covered / duration >= OVERLAP_DISMISS_RATIO:
                 continue
-            if session["duration_minutes"] < time_entries.MIN_DURATION_MINUTES:
+            if candidate["duration_minutes"] < time_entries.MIN_DURATION_MINUTES:
                 continue
-            candidates.append(session)
+            result.append(candidate)
 
-        candidates.sort(key=lambda item: (item["date"], item["start_at"]))
-        return candidates
+        result.sort(key=lambda item: (item["date"], item["start_at"]))
+        return result
     finally:
         if close_conn:
             conn.close()

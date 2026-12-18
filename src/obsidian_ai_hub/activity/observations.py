@@ -159,18 +159,26 @@ def load_screen_observations(
     db_path: Path | None,
     start_date: date,
     end_date: date,
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> list[Observation]:
     """Load existing 15-minute screen summaries read-only as point observations."""
-    if db_path is None:
-        return []
-    path = Path(db_path).expanduser()
-    if not path.exists():
-        logger.warning("screen observation database does not exist: %s", path)
-        return []
-    uri = path.resolve().as_uri() + "?mode=ro"
-    conn: sqlite3.Connection | None = None
+    owns_connection = False
+    if conn is None:
+        if db_path is None:
+            return []
+        path = Path(db_path).expanduser()
+        if not path.exists():
+            logger.warning("screen observation database does not exist: %s", path)
+            return []
+        uri = path.resolve().as_uri() + "?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True)
+        except sqlite3.Error as exc:
+            logger.warning("Cannot open screen observation database: %s", exc)
+            return []
+        owns_connection = True
     try:
-        conn = sqlite3.connect(uri, uri=True)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             """
@@ -186,7 +194,7 @@ def load_screen_observations(
         logger.warning("Cannot read activity_logs read-only: %s", exc)
         return []
     finally:
-        if conn is not None:
+        if owns_connection and conn is not None:
             conn.close()
 
     observations: list[Observation] = []
