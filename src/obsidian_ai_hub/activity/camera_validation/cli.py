@@ -622,6 +622,7 @@ def _cmd_collaborative_prototype(args: argparse.Namespace) -> int:
     if not run_dir.exists():
         print(f"Run dir does not exist: {run_dir}", file=sys.stderr)
         return 1
+    db_path = Path(args.db).expanduser() if args.db else default_db_path()
     try:
         result = generate_collaborative_prototype(
             run_dir=run_dir,
@@ -629,6 +630,7 @@ def _cmd_collaborative_prototype(args: argparse.Namespace) -> int:
             shadow_path=Path(args.shadow_file).expanduser()
             if args.shadow_file
             else None,
+            db_path=db_path,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(str(exc), file=sys.stderr)
@@ -864,6 +866,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-root", default=str(DEFAULT_OUTPUT_ROOT)
     )
     prototype_parser.add_argument("--shadow-file", default=None)
+    prototype_parser.add_argument(
+        "--db",
+        default=None,
+        help="Application SQLite path for reading user categories (read-only)",
+    )
     prototype_parser.set_defaults(func=_cmd_collaborative_prototype)
 
     return parser

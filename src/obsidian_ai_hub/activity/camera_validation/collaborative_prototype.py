@@ -12,11 +12,15 @@ from __future__ import annotations
 import copy
 import html
 import json
+import logging
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from obsidian_ai_hub.planner.category_defaults import DEFAULT_CATEGORIES
+
+logger = logging.getLogger(__name__)
 
 OBJECT_ACTIVITY_LABELS = {
     "smartphone": "スマホ操作",
@@ -35,6 +39,32 @@ SINGLE_FRAME_NOTE_PREFIX = "単発フレームの観測"
 
 def category_names() -> list[str]:
     return [str(item["name"]) for item in DEFAULT_CATEGORIES]
+
+
+def load_category_options(db_path: Path | None) -> list[str]:
+    """Load active planner categories read-only, including user-created ones."""
+    if db_path is None:
+        return category_names()
+    path = Path(db_path).expanduser()
+    if not path.exists():
+        return category_names()
+    uri = path.resolve().as_uri() + "?mode=ro"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        rows = conn.execute(
+            "SELECT name FROM categories WHERE archived = 0 "
+            "ORDER BY sort_order ASC, category_id ASC"
+        ).fetchall()
+        names = [str(row[0]) for row in rows if row and row[0]]
+        if names:
+            return names
+    except sqlite3.Error as exc:
+        logger.warning("Falling back to default categories: %s", exc)
+    finally:
+        if conn is not None:
+            conn.close()
+    return category_names()
 
 
 def _parse_dt(value: str) -> datetime:
@@ -386,11 +416,12 @@ def render_prototype_html(
     run_label: str,
     date: str,
     cards: list[dict[str, Any]],
+    categories: Sequence[str] | None = None,
 ) -> str:
     bootstrap = {
         "run_label": run_label,
         "date": date,
-        "categories": category_names(),
+        "categories": list(categories) if categories else category_names(),
         "cards": cards,
     }
     template = json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/")
@@ -458,6 +489,10 @@ def render_prototype_html(
   const data = JSON.parse(document.getElementById('bootstrap').textContent);
   const storageKey = `activity-collab-prototype:${{data.run_label}}:${{data.date}}`;
   const cardsById = Object.fromEntries(data.cards.map(card => [card.candidate_id, card]));
+  const categoryChoices = Array.from(new Set([
+    ...data.categories,
+    ...data.cards.map(card => card.primary_activity.category).filter(Boolean)
+  ]));
 
   function clone(v) {{ return JSON.parse(JSON.stringify(v)); }}
   function initialCardState(card) {{
@@ -570,7 +605,7 @@ def render_prototype_html(
       cardState.concurrent_activities.push({{ label: oldTitle, source: 'primary_swap', removable: true }});
     }}
     cardState.primary_title = item.label;
-    cardState.primary_category = data.categories.includes(item.label) ? item.label : null;
+    cardState.primary_category = categoryChoices.includes(item.label) ? item.label : null;
     state.metrics.swaps += 1;
     saveState();
     render();
@@ -598,7 +633,7 @@ def render_prototype_html(
     noneOpt.value = '';
     noneOpt.textContent = card.primary_activity.is_placeholder ? `未確定（${{card.primary_activity.title}}）` : '未選択';
     select.appendChild(noneOpt);
-    for (const category of data.categories) {{
+    for (const category of categoryChoices) {{
       const opt = document.createElement('option');
       opt.value = category;
       opt.textContent = category;
@@ -787,6 +822,7 @@ def generate_collaborative_prototype(
     day: str,
     shadow_path: Path | None = None,
     output_dir: Path | None = None,
+    db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Generate Stage 4 prototype JSON/HTML from Stage 3 shadow output."""
     run_dir = Path(run_dir)
@@ -797,6 +833,7 @@ def generate_collaborative_prototype(
     )
     document = json.loads(source.read_text(encoding="utf-8"))
     cards = build_candidate_cards(document)
+    categories = load_category_options(db_path)
     target_dir = (
         Path(output_dir) if output_dir else run_dir / "prototype" / day
     )
@@ -809,6 +846,7 @@ def generate_collaborative_prototype(
                 "run_label": run_dir.name,
                 "date": day,
                 "source_shadow": str(source),
+                "categories": categories,
                 "cards": cards,
             },
             ensure_ascii=False,
@@ -818,7 +856,10 @@ def generate_collaborative_prototype(
     )
     html_path.write_text(
         render_prototype_html(
-            run_label=run_dir.name, date=day, cards=cards
+            run_label=run_dir.name,
+            date=day,
+            cards=cards,
+            categories=categories,
         ),
         encoding="utf-8",
     )

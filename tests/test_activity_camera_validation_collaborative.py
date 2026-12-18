@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from pathlib import Path
 
 from obsidian_ai_hub.activity.camera_validation.collaborative_prototype import (
     build_candidate_cards,
+    category_names,
     generate_collaborative_prototype,
+    load_category_options,
     render_prototype_html,
 )
 
@@ -226,6 +229,60 @@ def test_candidate_cards_presence_variants_are_not_mixed():
     assert merged["status"] == "present_with_in_use"
     assert merged["confidence"] == "high"
     assert merged["quick_choices"] == []
+
+
+def test_load_category_options_reads_active_user_categories(tmp_path):
+    db_path = tmp_path / "memory.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE categories (category_id TEXT, name TEXT, archived INTEGER, sort_order INTEGER)"
+    )
+    conn.executemany(
+        "INSERT INTO categories VALUES (?, ?, ?, ?)",
+        [
+            ("c01", "開発", 0, 10),
+            ("c14", "奉仕", 0, 130),
+            ("c15", "集会", 0, 140),
+            ("c99", "旧カテゴリ", 1, 5),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    assert load_category_options(db_path) == ["開発", "奉仕", "集会"]
+    assert load_category_options(tmp_path / "missing.sqlite3") == category_names()
+
+
+def test_generate_collaborative_prototype_uses_db_categories(tmp_path):
+    run_dir = tmp_path / "phase1"
+    shadow_dir = run_dir / "shadow" / "2026-12-17"
+    shadow_dir.mkdir(parents=True)
+    (shadow_dir / "shadow_recommendations.json").write_text(
+        json.dumps(_shadow_report(), ensure_ascii=False)
+    )
+    db_path = tmp_path / "memory.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE categories (category_id TEXT, name TEXT, archived INTEGER, sort_order INTEGER)"
+    )
+    conn.execute(
+        "INSERT INTO categories VALUES ('c14', '奉仕', 0, 130)"
+    )
+    conn.commit()
+    conn.close()
+    result = generate_collaborative_prototype(
+        run_dir=run_dir, day="2026-12-17", db_path=db_path
+    )
+    html = Path(result["html_path"]).read_text(encoding="utf-8")
+    match = re.search(
+        r'<script id="bootstrap" type="application/json">(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    assert match is not None
+    embedded = json.loads(match.group(1).replace("<\\/", "</"))
+    assert "奉仕" in embedded["categories"]
+    saved = json.loads(Path(result["cards_path"]).read_text())
+    assert "奉仕" in saved["categories"]
 
 
 def test_generate_collaborative_prototype_writes_outputs(tmp_path):

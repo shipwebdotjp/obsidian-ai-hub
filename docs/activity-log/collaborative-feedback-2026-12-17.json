@@ -1,0 +1,1098 @@
+{
+  "run_label": "phase1",
+  "date": "2026-12-17",
+  "generated_at": "2026-12-18T07:31:18.514Z",
+  "metrics": {
+    "primary_changes": 5,
+    "swaps": 0,
+    "concurrent_added": 3,
+    "concurrent_removed": 0,
+    "background_added": 1,
+    "background_removed": 0,
+    "cards_total": 7,
+    "cards_modified": 6,
+    "decisions": {
+      "record": 7,
+      "dismiss": 0,
+      "later": 0
+    },
+    "recalled_texts": 0
+  },
+  "initial_cards": [
+    {
+      "candidate_id": "proto_2026-12-17T19:32",
+      "date": "2026-12-17",
+      "frame_id": "2026-12-17T19:32",
+      "frame_ids": [
+        "2026-12-17T19:32"
+      ],
+      "captured_at": "2026-12-17T19:32:51+09:00",
+      "time_label": "19:30〜19:45",
+      "time_source": "current_candidate",
+      "status": "present",
+      "confidence": "high",
+      "primary_activity": {
+        "category": "学習",
+        "title": "学習",
+        "suggested_screen_category": "学習",
+        "is_placeholder": false
+      },
+      "concurrent_activities": [],
+      "background_info": [],
+      "evidence": {
+        "screen": {
+          "observed_at": "2026-12-17T19:30:40+09:00",
+          "distance_minutes": 2.17,
+          "category": "学習",
+          "summary": "JW Libraryで聖書や集会資料を読み、聖書の信頼性に関する公開講演準備のメモを確認・整理している。"
+        },
+        "screens": [
+          {
+            "observed_at": "2026-12-17T19:30:40+09:00",
+            "distance_minutes": 2.17,
+            "category": "学習",
+            "summary": "JW Libraryで聖書や集会資料を読み、聖書の信頼性に関する公開講演準備のメモを確認・整理している。"
+          }
+        ],
+        "pc": {
+          "observed_at": "2026-12-17T19:32:51+09:00",
+          "state": "active_input",
+          "app_name": "JW Library",
+          "state_seconds": {
+            "active_input": 478,
+            "passive_engaged": 0,
+            "idle_afk": 122,
+            "away": 0,
+            "unknown": 0
+          },
+          "top_foreground": [
+            {
+              "label": "JW Library",
+              "seconds": 376
+            },
+            {
+              "label": "Obsidian",
+              "seconds": 102
+            }
+          ]
+        },
+        "pcs": [
+          {
+            "observed_at": "2026-12-17T19:32:51+09:00",
+            "state": "active_input",
+            "app_name": "JW Library",
+            "state_seconds": {
+              "active_input": 478,
+              "passive_engaged": 0,
+              "idle_afk": 122,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "JW Library",
+                "seconds": 376
+              },
+              {
+                "label": "Obsidian",
+                "seconds": 102
+              }
+            ]
+          }
+        ],
+        "camera": {
+          "observed_at": "2026-12-17T19:32:51+09:00",
+          "scope": "single_frame",
+          "person_present": "present",
+          "in_use_objects": [],
+          "object_use": {
+            "smartphone": "placed_only",
+            "tablet": "placed_only",
+            "tableware": "placed_only",
+            "book_paper": "not_visible"
+          },
+          "head_direction_diagnostic": "pc"
+        },
+        "cameras": [
+          {
+            "observed_at": "2026-12-17T19:32:51+09:00",
+            "scope": "single_frame",
+            "person_present": "present",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "placed_only",
+              "tablet": "placed_only",
+              "tableware": "placed_only",
+              "book_paper": "not_visible"
+            },
+            "head_direction_diagnostic": "pc"
+          }
+        ],
+        "unknowns": [
+          "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない"
+        ]
+      },
+      "quick_choices": [],
+      "headline": "画面では学習（JW Libraryで聖書や集会資料を読み、聖書の信頼性に関する公開講演準備のメモを確認・整理している。）。19:32の撮影時点では在席を確認。"
+    },
+    {
+      "candidate_id": "proto_2026-12-17T20:17",
+      "date": "2026-12-17",
+      "frame_id": "2026-12-17T20:17",
+      "frame_ids": [
+        "2026-12-17T20:17"
+      ],
+      "captured_at": "2026-12-17T20:17:51+09:00",
+      "time_label": "20:15〜20:30",
+      "time_source": "screen_block",
+      "status": "present",
+      "confidence": "medium",
+      "primary_activity": {
+        "category": "創作・執筆",
+        "title": "創作・執筆",
+        "suggested_screen_category": "創作・執筆",
+        "is_placeholder": false
+      },
+      "concurrent_activities": [],
+      "background_info": [],
+      "evidence": {
+        "screen": {
+          "observed_at": "2026-12-17T20:15:27+09:00",
+          "distance_minutes": 2.39,
+          "category": "創作・執筆",
+          "summary": "SafariでObsidian AI HubのAIエージェントを開き、公開講演No.175「聖書は信頼できる」の結論部分や司会用メモの案を執筆・推敲している。"
+        },
+        "screens": [
+          {
+            "observed_at": "2026-12-17T20:15:27+09:00",
+            "distance_minutes": 2.39,
+            "category": "創作・執筆",
+            "summary": "SafariでObsidian AI HubのAIエージェントを開き、公開講演No.175「聖書は信頼できる」の結論部分や司会用メモの案を執筆・推敲している。"
+          }
+        ],
+        "pc": {
+          "observed_at": "2026-12-17T20:17:51+09:00",
+          "state": "active_input",
+          "app_name": "Obsidian",
+          "state_seconds": {
+            "active_input": 600,
+            "passive_engaged": 0,
+            "idle_afk": 0,
+            "away": 0,
+            "unknown": 0
+          },
+          "top_foreground": [
+            {
+              "label": "Obsidian",
+              "seconds": 411
+            },
+            {
+              "label": "Safari",
+              "seconds": 168
+            },
+            {
+              "label": "Orca",
+              "seconds": 21
+            }
+          ]
+        },
+        "pcs": [
+          {
+            "observed_at": "2026-12-17T20:17:51+09:00",
+            "state": "active_input",
+            "app_name": "Obsidian",
+            "state_seconds": {
+              "active_input": 600,
+              "passive_engaged": 0,
+              "idle_afk": 0,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "Obsidian",
+                "seconds": 411
+              },
+              {
+                "label": "Safari",
+                "seconds": 168
+              },
+              {
+                "label": "Orca",
+                "seconds": 21
+              }
+            ]
+          }
+        ],
+        "camera": {
+          "observed_at": "2026-12-17T20:17:51+09:00",
+          "scope": "single_frame",
+          "person_present": "present",
+          "in_use_objects": [],
+          "object_use": {
+            "smartphone": "unknown",
+            "tablet": "placed_only",
+            "tableware": "placed_only",
+            "book_paper": "unknown"
+          },
+          "head_direction_diagnostic": "pc"
+        },
+        "cameras": [
+          {
+            "observed_at": "2026-12-17T20:17:51+09:00",
+            "scope": "single_frame",
+            "person_present": "present",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "unknown",
+              "tablet": "placed_only",
+              "tableware": "placed_only",
+              "book_paper": "unknown"
+            },
+            "head_direction_diagnostic": "pc"
+          }
+        ],
+        "unknowns": [
+          "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない",
+          "一部の手元の物は判別不能"
+        ]
+      },
+      "quick_choices": [],
+      "headline": "画面では創作・執筆（SafariでObsidian AI HubのAIエージェントを開き、公開講演No.175「聖書は信頼できる」の結論部分や司会用メモの案を執）。20:17の撮影時点では在席を確認。"
+    },
+    {
+      "candidate_id": "proto_2026-12-17T20:32",
+      "date": "2026-12-17",
+      "frame_id": "2026-12-17T20:32",
+      "frame_ids": [
+        "2026-12-17T20:32"
+      ],
+      "captured_at": "2026-12-17T20:32:51+09:00",
+      "time_label": "20:30〜20:45",
+      "time_source": "current_candidate",
+      "status": "unknown_conflict",
+      "confidence": "low",
+      "primary_activity": {
+        "category": null,
+        "title": "未確定（観測競合）",
+        "suggested_screen_category": "事務・記録",
+        "is_placeholder": true
+      },
+      "concurrent_activities": [],
+      "background_info": [],
+      "evidence": {
+        "screen": {
+          "observed_at": "2026-12-17T20:30:59+09:00",
+          "distance_minutes": 1.86,
+          "category": "事務・記録",
+          "summary": "Safariで「Obsidian AI Hub 通知」を開き、リマインダーやシステム保守などの要対応通知を確認している。"
+        },
+        "screens": [
+          {
+            "observed_at": "2026-12-17T20:30:59+09:00",
+            "distance_minutes": 1.86,
+            "category": "事務・記録",
+            "summary": "Safariで「Obsidian AI Hub 通知」を開き、リマインダーやシステム保守などの要対応通知を確認している。"
+          }
+        ],
+        "pc": {
+          "observed_at": "2026-12-17T20:32:51+09:00",
+          "state": "active_input",
+          "app_name": "Orca",
+          "state_seconds": {
+            "active_input": 386,
+            "passive_engaged": 0,
+            "idle_afk": 214,
+            "away": 0,
+            "unknown": 0
+          },
+          "top_foreground": [
+            {
+              "label": "Orca",
+              "seconds": 172
+            },
+            {
+              "label": "Safari",
+              "seconds": 111
+            },
+            {
+              "label": "YouTube",
+              "seconds": 52
+            },
+            {
+              "label": "Finder",
+              "seconds": 51
+            }
+          ]
+        },
+        "pcs": [
+          {
+            "observed_at": "2026-12-17T20:32:51+09:00",
+            "state": "active_input",
+            "app_name": "Orca",
+            "state_seconds": {
+              "active_input": 386,
+              "passive_engaged": 0,
+              "idle_afk": 214,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "Orca",
+                "seconds": 172
+              },
+              {
+                "label": "Safari",
+                "seconds": 111
+              },
+              {
+                "label": "YouTube",
+                "seconds": 52
+              },
+              {
+                "label": "Finder",
+                "seconds": 51
+              }
+            ]
+          }
+        ],
+        "camera": {
+          "observed_at": "2026-12-17T20:32:51+09:00",
+          "scope": "single_frame",
+          "person_present": "absent",
+          "in_use_objects": [],
+          "object_use": {
+            "smartphone": "not_visible",
+            "tablet": "not_visible",
+            "tableware": "not_visible",
+            "book_paper": "not_visible"
+          },
+          "head_direction_diagnostic": "unknown"
+        },
+        "cameras": [
+          {
+            "observed_at": "2026-12-17T20:32:51+09:00",
+            "scope": "single_frame",
+            "person_present": "absent",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "not_visible",
+              "tablet": "not_visible",
+              "tableware": "not_visible",
+              "book_paper": "not_visible"
+            },
+            "head_direction_diagnostic": "unknown"
+          }
+        ],
+        "unknowns": [
+          "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない",
+          "同一時刻にPC操作あり（Orca）とカメラ不在の観測が競合"
+        ]
+      },
+      "quick_choices": [
+        {
+          "label": "画面候補を採用（事務・記録）",
+          "action": "accept_screen",
+          "category": "事務・記録"
+        },
+        {
+          "label": "入浴",
+          "action": "set_category",
+          "category": "入浴"
+        },
+        {
+          "label": "休憩",
+          "action": "set_category",
+          "category": "趣味・休憩"
+        },
+        {
+          "label": "その他",
+          "action": "set_category",
+          "category": "その他"
+        },
+        {
+          "label": "記録しない",
+          "action": "dismiss"
+        }
+      ],
+      "headline": "未確定: 画面では事務・記録が表示され、PC状態はPC操作ありだったが、20:32の撮影時点では在席を確認できず、観測が競合している。"
+    },
+    {
+      "candidate_id": "proto_2026-12-17T21:12",
+      "date": "2026-12-17",
+      "frame_id": "2026-12-17T21:12",
+      "frame_ids": [
+        "2026-12-17T21:12"
+      ],
+      "captured_at": "2026-12-17T21:12:51+09:00",
+      "time_label": "21:02〜21:17",
+      "time_source": "current_candidate",
+      "status": "likely_away",
+      "confidence": "low",
+      "primary_activity": {
+        "category": null,
+        "title": "離席の可能性",
+        "suggested_screen_category": "開発",
+        "is_placeholder": true
+      },
+      "concurrent_activities": [],
+      "background_info": [
+        {
+          "label": "YouTube（BGM）",
+          "source": "screen_summary",
+          "removable": true
+        }
+      ],
+      "evidence": {
+        "screen": {
+          "observed_at": "2026-12-17T21:15:32+09:00",
+          "distance_minutes": 2.7,
+          "category": "開発",
+          "summary": "SafariでObsidian AI Hubの「定期記録（定期イベント管理）」画面を開いて動作を確認しつつ、YouTubeのエロゲソングピアノメドレーを作業用BGMとして再生している。"
+        },
+        "screens": [
+          {
+            "observed_at": "2026-12-17T21:15:32+09:00",
+            "distance_minutes": 2.7,
+            "category": "開発",
+            "summary": "SafariでObsidian AI Hubの「定期記録（定期イベント管理）」画面を開いて動作を確認しつつ、YouTubeのエロゲソングピアノメドレーを作業用BGMとして再生している。"
+          }
+        ],
+        "pc": {
+          "observed_at": "2026-12-17T21:12:51+09:00",
+          "state": "idle_afk",
+          "app_name": "Safari",
+          "state_seconds": {
+            "active_input": 366,
+            "passive_engaged": 0,
+            "idle_afk": 234,
+            "away": 0,
+            "unknown": 0
+          },
+          "top_foreground": [
+            {
+              "label": "Safari",
+              "seconds": 295
+            },
+            {
+              "label": "YouTube",
+              "seconds": 71
+            }
+          ]
+        },
+        "pcs": [
+          {
+            "observed_at": "2026-12-17T21:12:51+09:00",
+            "state": "idle_afk",
+            "app_name": "Safari",
+            "state_seconds": {
+              "active_input": 366,
+              "passive_engaged": 0,
+              "idle_afk": 234,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "Safari",
+                "seconds": 295
+              },
+              {
+                "label": "YouTube",
+                "seconds": 71
+              }
+            ]
+          }
+        ],
+        "camera": {
+          "observed_at": "2026-12-17T21:12:51+09:00",
+          "scope": "single_frame",
+          "person_present": "absent",
+          "in_use_objects": [],
+          "object_use": {
+            "smartphone": "placed_only",
+            "tablet": "placed_only",
+            "tableware": "placed_only",
+            "book_paper": "not_visible"
+          },
+          "head_direction_diagnostic": "unknown"
+        },
+        "cameras": [
+          {
+            "observed_at": "2026-12-17T21:12:51+09:00",
+            "scope": "single_frame",
+            "person_present": "absent",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "placed_only",
+              "tablet": "placed_only",
+              "tableware": "placed_only",
+              "book_paper": "not_visible"
+            },
+            "head_direction_diagnostic": "unknown"
+          }
+        ],
+        "unknowns": [
+          "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない"
+        ]
+      },
+      "quick_choices": [
+        {
+          "label": "入浴",
+          "action": "set_category",
+          "category": "入浴"
+        },
+        {
+          "label": "休憩",
+          "action": "set_category",
+          "category": "趣味・休憩"
+        },
+        {
+          "label": "その他",
+          "action": "set_category",
+          "category": "その他"
+        },
+        {
+          "label": "記録しない",
+          "action": "dismiss"
+        }
+      ],
+      "headline": "離席の可能性: 画面では開発が表示されていたが、21:12の撮影時点では在席を確認できなかった。"
+    },
+    {
+      "candidate_id": "proto_2026-12-17T21:47",
+      "date": "2026-12-17",
+      "frame_id": "2026-12-17T21:47",
+      "frame_ids": [
+        "2026-12-17T21:47"
+      ],
+      "captured_at": "2026-12-17T21:47:51+09:00",
+      "time_label": "21:45〜22:00",
+      "time_source": "current_candidate",
+      "status": "present",
+      "confidence": "high",
+      "primary_activity": {
+        "category": "インプット・読書",
+        "title": "インプット・読書",
+        "suggested_screen_category": "インプット・読書",
+        "is_placeholder": false
+      },
+      "concurrent_activities": [],
+      "background_info": [],
+      "evidence": {
+        "screen": {
+          "observed_at": "2026-12-17T21:45:37+09:00",
+          "distance_minutes": 2.22,
+          "category": "インプット・読書",
+          "summary": "YouTubeでフェルミ漫画大学による書籍『NO NEW THINGS』の要約動画を視聴している。"
+        },
+        "screens": [
+          {
+            "observed_at": "2026-12-17T21:45:37+09:00",
+            "distance_minutes": 2.22,
+            "category": "インプット・読書",
+            "summary": "YouTubeでフェルミ漫画大学による書籍『NO NEW THINGS』の要約動画を視聴している。"
+          }
+        ],
+        "pc": {
+          "observed_at": "2026-12-17T21:47:51+09:00",
+          "state": "active_input",
+          "app_name": "Orca",
+          "state_seconds": {
+            "active_input": 223,
+            "passive_engaged": 204,
+            "idle_afk": 173,
+            "away": 0,
+            "unknown": 0
+          },
+          "top_foreground": [
+            {
+              "label": "YouTube",
+              "seconds": 254
+            },
+            {
+              "label": "Orca",
+              "seconds": 173
+            }
+          ]
+        },
+        "pcs": [
+          {
+            "observed_at": "2026-12-17T21:47:51+09:00",
+            "state": "active_input",
+            "app_name": "Orca",
+            "state_seconds": {
+              "active_input": 223,
+              "passive_engaged": 204,
+              "idle_afk": 173,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "YouTube",
+                "seconds": 254
+              },
+              {
+                "label": "Orca",
+                "seconds": 173
+              }
+            ]
+          }
+        ],
+        "camera": {
+          "observed_at": "2026-12-17T21:47:51+09:00",
+          "scope": "single_frame",
+          "person_present": "present",
+          "in_use_objects": [],
+          "object_use": {
+            "smartphone": "placed_only",
+            "tablet": "placed_only",
+            "tableware": "placed_only",
+            "book_paper": "not_visible"
+          },
+          "head_direction_diagnostic": "unknown"
+        },
+        "cameras": [
+          {
+            "observed_at": "2026-12-17T21:47:51+09:00",
+            "scope": "single_frame",
+            "person_present": "present",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "placed_only",
+              "tablet": "placed_only",
+              "tableware": "placed_only",
+              "book_paper": "not_visible"
+            },
+            "head_direction_diagnostic": "unknown"
+          }
+        ],
+        "unknowns": [
+          "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない"
+        ]
+      },
+      "quick_choices": [],
+      "headline": "画面ではインプット・読書（YouTubeでフェルミ漫画大学による書籍『NO NEW THINGS』の要約動画を視聴している。）。21:47の撮影時点では在席を確認。"
+    },
+    {
+      "candidate_id": "proto_2026-12-17T22:17",
+      "date": "2026-12-17",
+      "frame_id": "2026-12-17T22:17",
+      "frame_ids": [
+        "2026-12-17T22:17"
+      ],
+      "captured_at": "2026-12-17T22:17:51+09:00",
+      "time_label": "22:02〜22:30",
+      "time_source": "current_candidate",
+      "status": "present",
+      "confidence": "high",
+      "primary_activity": {
+        "category": "開発",
+        "title": "開発",
+        "suggested_screen_category": "開発",
+        "is_placeholder": false
+      },
+      "concurrent_activities": [],
+      "background_info": [],
+      "evidence": {
+        "screen": {
+          "observed_at": "2026-12-17T22:15:05+09:00",
+          "distance_minutes": 2.76,
+          "category": "開発",
+          "summary": "Obsidian AI Hubプロジェクトで、secretaryのStep 2計画をWiki内Markdownの月次読み物として見直し、opencodeで編集・コミットしている。"
+        },
+        "screens": [
+          {
+            "observed_at": "2026-12-17T22:15:05+09:00",
+            "distance_minutes": 2.76,
+            "category": "開発",
+            "summary": "Obsidian AI Hubプロジェクトで、secretaryのStep 2計画をWiki内Markdownの月次読み物として見直し、opencodeで編集・コミットしている。"
+          }
+        ],
+        "pc": {
+          "observed_at": "2026-12-17T22:17:51+09:00",
+          "state": "active_input",
+          "app_name": "Alacritty",
+          "state_seconds": {
+            "active_input": 488,
+            "passive_engaged": 112,
+            "idle_afk": 0,
+            "away": 0,
+            "unknown": 0
+          },
+          "top_foreground": [
+            {
+              "label": "YouTube",
+              "seconds": 234
+            },
+            {
+              "label": "Orca",
+              "seconds": 215
+            },
+            {
+              "label": "Alacritty",
+              "seconds": 131
+            },
+            {
+              "label": "Safari",
+              "seconds": 20
+            }
+          ]
+        },
+        "pcs": [
+          {
+            "observed_at": "2026-12-17T22:17:51+09:00",
+            "state": "active_input",
+            "app_name": "Alacritty",
+            "state_seconds": {
+              "active_input": 488,
+              "passive_engaged": 112,
+              "idle_afk": 0,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "YouTube",
+                "seconds": 234
+              },
+              {
+                "label": "Orca",
+                "seconds": 215
+              },
+              {
+                "label": "Alacritty",
+                "seconds": 131
+              },
+              {
+                "label": "Safari",
+                "seconds": 20
+              }
+            ]
+          }
+        ],
+        "camera": {
+          "observed_at": "2026-12-17T22:17:51+09:00",
+          "scope": "single_frame",
+          "person_present": "present",
+          "in_use_objects": [],
+          "object_use": {
+            "smartphone": "placed_only",
+            "tablet": "placed_only",
+            "tableware": "placed_only",
+            "book_paper": "not_visible"
+          },
+          "head_direction_diagnostic": "pc"
+        },
+        "cameras": [
+          {
+            "observed_at": "2026-12-17T22:17:51+09:00",
+            "scope": "single_frame",
+            "person_present": "present",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "placed_only",
+              "tablet": "placed_only",
+              "tableware": "placed_only",
+              "book_paper": "not_visible"
+            },
+            "head_direction_diagnostic": "pc"
+          }
+        ],
+        "unknowns": [
+          "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない"
+        ]
+      },
+      "quick_choices": [],
+      "headline": "画面では開発（Obsidian AI Hubプロジェクトで、secretaryのStep 2計画をWiki内Markdownの月次読み物として見直し、op）。22:17の撮影時点では在席を確認。"
+    },
+    {
+      "candidate_id": "proto_2026-12-17T23:02",
+      "date": "2026-12-17",
+      "frame_id": "2026-12-17T23:02",
+      "frame_ids": [
+        "2026-12-17T23:02",
+        "2026-12-17T23:27"
+      ],
+      "captured_at": "2026-12-17T23:02:51+09:00",
+      "time_label": "23:02〜23:30",
+      "time_source": "current_candidate",
+      "status": "mixed_observations",
+      "confidence": "low",
+      "primary_activity": {
+        "category": "開発",
+        "title": "開発",
+        "suggested_screen_category": "開発",
+        "is_placeholder": false
+      },
+      "concurrent_activities": [],
+      "background_info": [],
+      "evidence": {
+        "screen": {
+          "observed_at": "2026-12-17T23:02:57+09:00",
+          "distance_minutes": 0.1,
+          "category": "開発",
+          "summary": "Alacritty上で「obsidian-ai-hub」のAIエージェント向けStep 2・Step 3の設計プランをレビューし、既存WorkflowやAgent Nodeで実現可能か検討している。"
+        },
+        "screens": [
+          {
+            "observed_at": "2026-12-17T23:02:57+09:00",
+            "distance_minutes": 0.1,
+            "category": "開発",
+            "summary": "Alacritty上で「obsidian-ai-hub」のAIエージェント向けStep 2・Step 3の設計プランをレビューし、既存WorkflowやAgent Nodeで実現可能か検討している。"
+          },
+          {
+            "observed_at": "2026-12-17T23:30:27+09:00",
+            "distance_minutes": 2.6,
+            "category": "その他",
+            "summary": "macOSのシステム設定でロック画面の設定を確認・調整しつつ、アクティビティモニタでメモリ使用状況も確認している。"
+          }
+        ],
+        "pc": {
+          "observed_at": "2026-12-17T23:02:51+09:00",
+          "state": "idle_afk",
+          "app_name": "Alacritty",
+          "state_seconds": {
+            "active_input": 390,
+            "passive_engaged": 0,
+            "idle_afk": 210,
+            "away": 0,
+            "unknown": 0
+          },
+          "top_foreground": [
+            {
+              "label": "Safari",
+              "seconds": 264
+            },
+            {
+              "label": "Alacritty",
+              "seconds": 71
+            },
+            {
+              "label": "Orca",
+              "seconds": 55
+            }
+          ]
+        },
+        "pcs": [
+          {
+            "observed_at": "2026-12-17T23:02:51+09:00",
+            "state": "idle_afk",
+            "app_name": "Alacritty",
+            "state_seconds": {
+              "active_input": 390,
+              "passive_engaged": 0,
+              "idle_afk": 210,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "Safari",
+                "seconds": 264
+              },
+              {
+                "label": "Alacritty",
+                "seconds": 71
+              },
+              {
+                "label": "Orca",
+                "seconds": 55
+              }
+            ]
+          },
+          {
+            "observed_at": "2026-12-17T23:27:51+09:00",
+            "state": "idle_afk",
+            "app_name": "システム設定",
+            "state_seconds": {
+              "active_input": 206,
+              "passive_engaged": 0,
+              "idle_afk": 394,
+              "away": 0,
+              "unknown": 0
+            },
+            "top_foreground": [
+              {
+                "label": "システム設定",
+                "seconds": 102
+              },
+              {
+                "label": "Orca",
+                "seconds": 64
+              },
+              {
+                "label": "YouTube",
+                "seconds": 10
+              },
+              {
+                "label": "Safari",
+                "seconds": 10
+              },
+              {
+                "label": "Alacritty",
+                "seconds": 10
+              }
+            ]
+          }
+        ],
+        "camera": {
+          "observed_at": "2026-12-17T23:02:51+09:00",
+          "scope": "single_frame",
+          "person_present": "present",
+          "in_use_objects": [],
+          "object_use": {
+            "smartphone": "not_visible",
+            "tablet": "placed_only",
+            "tableware": "placed_only",
+            "book_paper": "not_visible"
+          },
+          "head_direction_diagnostic": "pc"
+        },
+        "cameras": [
+          {
+            "observed_at": "2026-12-17T23:02:51+09:00",
+            "scope": "single_frame",
+            "person_present": "present",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "not_visible",
+              "tablet": "placed_only",
+              "tableware": "placed_only",
+              "book_paper": "not_visible"
+            },
+            "head_direction_diagnostic": "pc"
+          },
+          {
+            "observed_at": "2026-12-17T23:27:51+09:00",
+            "scope": "single_frame",
+            "person_present": "absent",
+            "in_use_objects": [],
+            "object_use": {
+              "smartphone": "not_visible",
+              "tablet": "not_visible",
+              "tableware": "not_visible",
+              "book_paper": "not_visible"
+            },
+            "head_direction_diagnostic": "unknown"
+          }
+        ],
+        "unknowns": [
+          "単発フレームの観測であり、この時刻以外の区間全体の在席・離席は確定しない"
+        ]
+      },
+      "quick_choices": [
+        {
+          "label": "入浴",
+          "action": "set_category",
+          "category": "入浴"
+        },
+        {
+          "label": "休憩",
+          "action": "set_category",
+          "category": "趣味・休憩"
+        },
+        {
+          "label": "その他",
+          "action": "set_category",
+          "category": "その他"
+        },
+        {
+          "label": "記録しない",
+          "action": "dismiss"
+        }
+      ],
+      "headline": "区間内で観測が混在: 画面では開発。撮影時点の観測: 23:02 在席確認 / 23:27 在席を確認できず（単発観測）。"
+    }
+  ],
+  "user_cards": {
+    "proto_2026-12-17T19:32": {
+      "primary_category": "学習",
+      "primary_title": "学習",
+      "concurrent_activities": [],
+      "background_info": [],
+      "decision": "record",
+      "recalled_text": ""
+    },
+    "proto_2026-12-17T20:17": {
+      "primary_category": "学習",
+      "primary_title": "学習",
+      "concurrent_activities": [],
+      "background_info": [],
+      "decision": "record",
+      "recalled_text": ""
+    },
+    "proto_2026-12-17T20:32": {
+      "primary_category": "身支度",
+      "primary_title": "身支度",
+      "concurrent_activities": [],
+      "background_info": [],
+      "decision": "record",
+      "recalled_text": ""
+    },
+    "proto_2026-12-17T21:12": {
+      "primary_category": "身支度",
+      "primary_title": "身支度",
+      "concurrent_activities": [
+        {
+          "label": "開発",
+          "source": "manual",
+          "removable": true
+        }
+      ],
+      "background_info": [
+        {
+          "label": "YouTube（BGM）",
+          "source": "screen_summary",
+          "removable": true
+        }
+      ],
+      "decision": "record",
+      "recalled_text": ""
+    },
+    "proto_2026-12-17T21:47": {
+      "primary_category": "身支度",
+      "primary_title": "身支度",
+      "concurrent_activities": [
+        {
+          "label": "開発",
+          "source": "manual",
+          "removable": true
+        }
+      ],
+      "background_info": [
+        {
+          "label": "Youtube",
+          "source": "manual",
+          "removable": true
+        }
+      ],
+      "decision": "record",
+      "recalled_text": ""
+    },
+    "proto_2026-12-17T22:17": {
+      "primary_category": "開発",
+      "primary_title": "開発",
+      "concurrent_activities": [
+        {
+          "label": "漫画",
+          "source": "manual",
+          "removable": true
+        }
+      ],
+      "background_info": [],
+      "decision": "record",
+      "recalled_text": ""
+    },
+    "proto_2026-12-17T23:02": {
+      "primary_category": "趣味・休憩",
+      "primary_title": "趣味・休憩",
+      "concurrent_activities": [],
+      "background_info": [],
+      "decision": "record",
+      "recalled_text": ""
+    }
+  }
+}
