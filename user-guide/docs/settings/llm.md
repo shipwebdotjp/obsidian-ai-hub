@@ -72,7 +72,7 @@ llm:
 | `line_inbox_scan` | LINE の未読候補抽出 |
 | `research.*` | リサーチのルーター・検索・タイトル・本文生成（下記） |
 
-プロンプトだけを差し替えるキーもあります（`summarize_day` / `summarize_week` / `summarize_month`、`activity_classification`、`inbox_transcript_correction`、`inbox_youtube_chunk_summary`）。これらはプロンプトのパスだけを設定し、プロバイダとモデルは関連する用途のキーを使います。
+プロンプトだけを差し替えるキーもあります（`summarize_day` / `summarize_week` / `summarize_month`、`activity_segment_interpretation`、`inbox_transcript_correction`、`inbox_youtube_chunk_summary`）。これらはプロンプトのパスだけを設定し、プロバイダとモデルは関連する用途のキーを使います。
 
 ## リトライ
 

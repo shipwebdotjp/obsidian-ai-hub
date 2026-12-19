@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from obsidian_ai_hub.activity import store as activity_store
+from obsidian_ai_hub.activity import segment_store as activity_store
 from obsidian_ai_hub.planner import (
     activity_candidates,
     categories,
@@ -74,9 +74,9 @@ def test_rename_cascades_cached_names_and_keeps_stable_key():
     template = time_templates.create_template(
         title="開発テンプレート", category_id="c01", now=NOW
     )
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-11-22",
-        occurred_at="2026-11-22T09:00:00+09:00",
+        start_at="2026-11-22T09:00:00+09:00",
         summary="開発",
         category_id="c01",
     )
@@ -134,15 +134,9 @@ def test_unknown_category_id_is_rejected():
 
 
 def test_activity_candidate_id_is_stable_across_rename():
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-11-22",
-        occurred_at="2026-11-22T09:00:00+09:00",
-        summary="実装",
-        category="開発",
-    )
-    activity_store.add_activity(
-        activity_date="2026-11-22",
-        occurred_at="2026-11-22T09:15:00+09:00",
+        start_at="2026-11-22T09:00:00+09:00",
         summary="実装",
         category="開発",
     )
@@ -150,8 +144,6 @@ def test_activity_candidate_id_is_stable_across_rename():
         date(2026, 11, 22), date(2026, 11, 22), now=NOW
     )
     assert len(before) == 1
-    expected_digest = hashlib.sha1("開発".encode("utf-8")).hexdigest()[:8]
-    assert before[0]["candidate_id"].endswith(expected_digest)
     assert before[0]["category_id"] == "c01"
 
     categories.update_category("c01", {"name": "Dev"}, now=NOW)
@@ -192,11 +184,13 @@ def test_legacy_category_names_are_backfilled_into_archived_rows():
     )
     conn.execute(
         """
-        INSERT INTO activity_logs (
-            activity_id, activity_date, occurred_at, category, summary
+        INSERT INTO activity_segments (
+            segment_id, activity_date, start_at, end_at, category, summary,
+            created_at, updated_at
         ) VALUES (
-            'act_legacy', '2026-11-01', '2026-11-01T09:00:00+09:00',
-            '旧活動カテゴリ', '旧'
+            'seg_legacy', '2026-11-01', '2026-11-01T09:00:00+09:00',
+            '2026-11-01T09:15:00+09:00', '旧活動カテゴリ', '旧',
+            '2026-11-01T09:00:00+09:00', '2026-11-01T09:00:00+09:00'
         )
         """
     )
@@ -217,8 +211,8 @@ def test_legacy_category_names_are_backfilled_into_archived_rows():
     assert planner_category["archived"] is True
 
     log = conn.execute(
-        "SELECT category_id, category FROM activity_logs "
-        "WHERE activity_id = 'act_legacy'"
+        "SELECT category_id, category FROM activity_segments "
+        "WHERE segment_id = 'seg_legacy'"
     ).fetchone()
     assert log["category_id"] is not None
     assert log["category"] == "旧活動カテゴリ"
@@ -246,9 +240,9 @@ def test_reorder_categories_is_atomic():
 
 
 def test_unknown_activity_category_falls_back_to_default():
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-11-22",
-        occurred_at="2026-11-22T09:00:00+09:00",
+        start_at="2026-11-22T09:00:00+09:00",
         summary="不明",
         category="存在しない活動カテゴリ",
     )

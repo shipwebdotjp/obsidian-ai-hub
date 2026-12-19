@@ -619,7 +619,7 @@ def find_top_similar(theme: str, embedder, k: int = 5, conn: Optional[sqlite3.Co
 
 
 def list_recent_activity_days(days: int = 30) -> list[dict]:
-    from obsidian_ai_hub.activity.store import get_recent_activities
+    from obsidian_ai_hub.activity.segment_store import get_recent_activities
 
     try:
         db_activities = get_recent_activities(days=days)

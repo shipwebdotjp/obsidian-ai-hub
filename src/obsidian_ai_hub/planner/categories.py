@@ -388,9 +388,9 @@ def _cascade_category_name(
             f"UPDATE {table} SET category = ? WHERE category_id = ?",
             (name, category_id),
         )
-    if _table_has_column(conn, "activity_logs", "category_id"):
+    if _table_has_column(conn, "activity_segments", "category_id"):
         conn.execute(
-            "UPDATE activity_logs SET category = ? WHERE category_id = ?",
+            "UPDATE activity_segments SET category = ? WHERE category_id = ?",
             (name, category_id),
         )
 
@@ -657,42 +657,54 @@ def backfill_planner_category_ids(
 
 
 def backfill_activity_category_ids(
-    conn: sqlite3.Connection, *, now: Optional[datetime] = None
+    conn: sqlite3.Connection,
+    *,
+    now: Optional[datetime] = None,
+    tables: tuple[str, ...] = ("activity_logs", "activity_segments"),
 ) -> None:
-    """Backfill activity logs from their legacy category names."""
-    if not _table_has_column(conn, "activity_logs", "category_id"):
-        return
+    """Backfill activity category ids from legacy category names.
+
+    ``tables`` scopes which activity tables are touched: the v89 migration
+    uses the default (legacy ``activity_logs``; ``activity_segments`` does
+    not exist yet and is skipped), while v103 passes only
+    ``activity_segments`` so the legacy table stays untouched.
+    """
     timestamp = _timestamp(now)
-    rows = conn.execute(
-        "SELECT DISTINCT category FROM activity_logs "
-        "WHERE category IS NOT NULL AND TRIM(category) != ''"
-    ).fetchall()
-    for row in rows:
-        name = str(row["category"]).strip()
-        category = _resolve_or_create_archived(
-            conn,
-            name,
-            activity_enabled=True,
-            timestamp=timestamp,
-        )
+    if not _table_has_column(conn, "categories", "category_id"):
+        return
+    for table in tables:
+        if not _table_has_column(conn, table, "category_id"):
+            continue
+        rows = conn.execute(
+            f"SELECT DISTINCT category FROM {table} "
+            "WHERE category IS NOT NULL AND TRIM(category) != ''"
+        ).fetchall()
+        for row in rows:
+            name = str(row["category"]).strip()
+            category = _resolve_or_create_archived(
+                conn,
+                name,
+                activity_enabled=True,
+                timestamp=timestamp,
+            )
+            conn.execute(
+                f"UPDATE {table} SET category_id = ?, category = ? "
+                "WHERE category_id IS NULL AND category = ?",
+                (category["category_id"], category["name"], row["category"]),
+            )
+        # A category may have been renamed after planner C2; make the cached
+        # names in already-linked rows follow the current category name.
         conn.execute(
-            "UPDATE activity_logs SET category_id = ?, category = ? "
-            "WHERE category_id IS NULL AND category = ?",
-            (category["category_id"], category["name"], row["category"]),
+            f"""
+            UPDATE {table}
+            SET category = (
+                SELECT categories.name FROM categories
+                WHERE categories.category_id = {table}.category_id
+            )
+            WHERE category_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM categories
+                WHERE categories.category_id = {table}.category_id
+              )
+            """
         )
-    # A category may have been renamed after planner C2; make the cached names
-    # in already-linked activity logs follow the current category name.
-    conn.execute(
-        """
-        UPDATE activity_logs
-        SET category = (
-            SELECT categories.name FROM categories
-            WHERE categories.category_id = activity_logs.category_id
-        )
-        WHERE category_id IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM categories
-            WHERE categories.category_id = activity_logs.category_id
-          )
-        """
-    )

@@ -1,6 +1,7 @@
 import type { DashboardHomeResponse, SummaryDetail } from "../../api/types";
 import { formatYmdWithDow } from "../../utils/date";
 import { formatPeriodKey } from "./utils";
+import { formatActivityRange } from "./activityTime";
 
 export function HomeTab({
   data,
@@ -155,8 +156,8 @@ export function HomeTab({
                 <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
                   {data.today_activity.logs.map((log) => (
                     <tr key={log.activity_id} className="hover:bg-slate-50">
-                      <td className="py-2.5 pr-2 font-medium text-slate-500">
-                        {log.occurred_at.split("T")[1]?.slice(0, 5) || log.occurred_at}
+                      <td className="py-2.5 pr-2 font-medium text-slate-500 whitespace-nowrap">
+                        {formatActivityRange(log.occurred_at, log.end_at)}
                       </td>
                       <td className="py-2.5 pr-2 truncate max-w-[120px]">{log.app_name}</td>
                       <td className="py-2.5 pr-2 truncate max-w-[200px]" title={log.window_title || ""}>

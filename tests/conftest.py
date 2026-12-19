@@ -275,6 +275,9 @@ def _filesystem_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         app_config, "ACTIVITY_CAMERA_FACTS_DIR", tmp_path / "logs" / "activity_camera"
     )
+    monkeypatch.setattr(
+        app_config, "ACTIVITY_EVIDENCE_DIR", tmp_path / "logs" / "activity_evidence"
+    )
     monkeypatch.setattr(app_config, "RESEARCH_OUTPUT_DIR", vault / app_config.RESEARCH_DIR_NAME)
     monkeypatch.setattr(app_config, "KNOWLEDGE_SYNC_FOLDER", vault / app_config.KNOWLEDGE_DIR_NAME)
     monkeypatch.setattr(app_config, "WEBCLIP_PATH", vault / app_config.WEBCLIP_DIR_NAME)

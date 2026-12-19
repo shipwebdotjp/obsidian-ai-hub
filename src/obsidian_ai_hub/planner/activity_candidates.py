@@ -1,33 +1,30 @@
-"""Derive planner activity candidates from read-only activity logs.
+"""Derive planner activity candidates from activity segments.
 
-Activity logs are 15-minute observations, not time declarations. This module
-groups observations into sessions (same category, gaps up to 30 minutes) and
-turns them into candidate blocks for the weekly grid. Candidates are derived on
-demand; confirming or dismissing one writes only to ``planner_time_entries``.
-Activity logs are never modified.
+Segments are interval records with deterministic time accounting; candidates
+are a read-only projection of segments that are long enough, in the past, and
+not already covered by confirmed entries. Confirming or dismissing a
+candidate writes only to ``planner_time_entries``. Segment records are never
+modified here.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
-from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
-from obsidian_ai_hub.activity import observations as observation_store
-from obsidian_ai_hub.activity import shadow_candidates
+from obsidian_ai_hub.activity import segment_store
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.planner import time_entries
-from obsidian_ai_hub.utils import config
+
+logger = logging.getLogger(__name__)
 
 JST = timezone(timedelta(hours=9))
-SESSION_GAP_MINUTES = 30
-SESSION_TAIL_MINUTES = 15
 OVERLAP_DISMISS_RATIO = 0.5
-DEFAULT_CATEGORY = "その他"
 CANDIDATE_ID_RE = re.compile(r"^act_(\d{4}-\d{2}-\d{2})_(\d{4})_([0-9a-f]{8})$")
 CONCURRENT_OBJECT_LABELS = {
     "smartphone": "スマホ操作",
@@ -59,252 +56,6 @@ def parse_candidate_date(candidate_id: str) -> Optional[str]:
         return None
 
 
-def _parse_occurred_at(value: object) -> Optional[datetime]:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip())
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=JST)
-    return parsed.astimezone(JST)
-
-
-def _load_rows(
-    start_date: date, end_date: date, conn
-) -> list[dict]:
-    rows = conn.execute(
-        """
-        SELECT activity_date, occurred_at, category, category_id, summary, keywords
-        FROM activity_logs
-        WHERE activity_date >= ? AND activity_date <= ?
-        ORDER BY activity_date ASC, occurred_at ASC
-        """,
-        (start_date.isoformat(), end_date.isoformat()),
-    ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _resolve_row_category(row: dict, conn) -> dict:
-    category_id = row.get("category_id")
-    if category_id:
-        found = category_store.get_category(category_id, conn=conn)
-        if found is not None:
-            return found
-    name = (row.get("category") or "").strip()
-    if name:
-        found = category_store.find_by_stable_key_or_name(name, conn=conn)
-        if found is not None:
-            return found
-    fallback = category_store.get_fallback(conn=conn)
-    if fallback is not None:
-        return fallback
-    return {
-        "category_id": None,
-        "stable_key": name or DEFAULT_CATEGORY,
-        "name": name or DEFAULT_CATEGORY,
-        "color": None,
-    }
-
-
-def _sessions_for_day(
-    rows: Iterable[dict], day_end: datetime, conn
-) -> list[dict]:
-    by_category: dict[str, list[dict]] = {}
-    for row in rows:
-        occurred = _parse_occurred_at(row.get("occurred_at"))
-        if occurred is None:
-            continue
-        category = _resolve_row_category(row, conn)
-        key = category.get("category_id") or category.get("stable_key")
-        by_category.setdefault(str(key), []).append(
-            {**row, "occurred": occurred, "category_row": category}
-        )
-
-    sessions: list[dict] = []
-    for samples in by_category.values():
-        samples.sort(key=lambda item: item["occurred"])
-        current: list[dict] = []
-        last: Optional[datetime] = None
-        for sample in samples:
-            occurred = sample["occurred"]
-            if last is not None and (occurred - last) > timedelta(
-                minutes=SESSION_GAP_MINUTES
-            ):
-                sessions.append(
-                    _build_session(sample["category_row"], current, day_end)
-                )
-                current = []
-            current.append(sample)
-            last = occurred
-        if current:
-            sessions.append(
-                _build_session(current[0]["category_row"], current, day_end)
-            )
-    return sessions
-
-
-def _build_session(
-    category: dict, samples: list[dict], day_end: datetime
-) -> dict:
-    start_dt = samples[0]["occurred"].replace(second=0, microsecond=0)
-    end_dt = (samples[-1]["occurred"] + timedelta(minutes=SESSION_TAIL_MINUTES)).replace(
-        second=0, microsecond=0
-    )
-    if end_dt <= start_dt:
-        end_dt = start_dt + timedelta(minutes=SESSION_TAIL_MINUTES)
-    end_dt = min(end_dt, day_end)
-    day = start_dt.date().isoformat()
-    summary = next(
-        (
-            sample.get("summary")
-            for sample in reversed(samples)
-            if (sample.get("summary") or "").strip()
-        ),
-        None,
-    )
-    keywords: list[str] = []
-    for sample in samples:
-        raw = sample.get("keywords")
-        if isinstance(raw, str):
-            for keyword in raw.split(","):
-                text = keyword.strip().strip('"[]')
-                if text and text not in keywords:
-                    keywords.append(text)
-        elif isinstance(raw, list):
-            for keyword in raw:
-                if isinstance(keyword, str) and keyword and keyword not in keywords:
-                    keywords.append(keyword)
-    stable_key = category.get("stable_key") or category["name"]
-    return {
-        "candidate_id": candidate_id_for(day, start_dt, stable_key),
-        "date": day,
-        "title": category["name"],
-        "category_id": category.get("category_id"),
-        "category": category["name"],
-        "category_color": category.get("color"),
-        "start_at": start_dt.isoformat(timespec="seconds"),
-        "end_at": end_dt.isoformat(timespec="seconds"),
-        "duration_minutes": int((end_dt - start_dt).total_seconds() // 60),
-        "sample_count": len(samples),
-        "summary": summary.strip() if isinstance(summary, str) else None,
-        "keywords": keywords[:5],
-        "status": "known",
-        "confidence": "medium",
-        "concurrent_activities": [],
-        "background_info": [],
-        "evidence": {},
-    }
-
-
-def _block_to_candidate(block: dict) -> dict:
-    """Convert a coarse shadow block into the planner candidate API shape."""
-    primary = block.get("primary_activity") or {}
-    detail = block.get("detail_layer") or {}
-    category = primary.get("category") or primary.get("category_id")
-    category_id = primary.get("category_id")
-    display_category = category or "未確定"
-    start_dt = time_entries.normalize_datetime(block["start_at"])
-    end_dt = time_entries.normalize_datetime(block["end_at"])
-    candidate_id = candidate_id_for(
-        block["date"], start_dt, str(block.get("block_id") or block["start_at"])
-    )
-
-    concurrent: list[dict] = []
-    seen_concurrent: set[str] = set()
-    for item in block.get("off_pc_facts") or []:
-        facts = item.get("facts") or {}
-        object_use = facts.get("object_use")
-        if not isinstance(object_use, dict):
-            continue
-        for obj, state in object_use.items():
-            if state != "in_use":
-                continue
-            label = CONCURRENT_OBJECT_LABELS.get(str(obj), str(obj))
-            key = str(obj)
-            if key in seen_concurrent:
-                continue
-            seen_concurrent.add(key)
-            concurrent.append(
-                {
-                    "object": obj,
-                    "label": label,
-                    "state": "in_use",
-                    "source": "camera_facts",
-                    "observed_at": item.get("observed_at"),
-                }
-            )
-
-    screens = [
-        {
-            "observed_at": item.get("observed_at"),
-            "category": item.get("category"),
-            "category_id": item.get("category_id"),
-            "summary": item.get("summary"),
-            "app_name": item.get("app_name"),
-            "window_title": item.get("window_title"),
-        }
-        for item in block.get("screen_observations") or []
-    ]
-    cameras = [
-        {
-            "observed_at": item.get("observed_at"),
-            "frame_id": item.get("frame_id"),
-            "person_present": (item.get("facts") or {}).get("person_present"),
-            "object_use": (item.get("facts") or {}).get("object_use") or {},
-            "in_use_objects": [
-                obj
-                for obj, state in (
-                    ((item.get("facts") or {}).get("object_use") or {})
-                ).items()
-                if state == "in_use"
-            ],
-        }
-        for item in block.get("off_pc_facts") or []
-    ]
-    foreground = [
-        {
-            "label": row.get("label"),
-            "seconds": float(row.get("active_seconds") or 0.0)
-            + float(row.get("passive_seconds") or 0.0),
-        }
-        for row in (detail.get("foreground_breakdown") or [])[:5]
-    ]
-    evidence = {
-        "screen": screens,
-        "pc": {
-            "state_seconds": detail.get("state_seconds") or {},
-            "top_foreground": foreground,
-            "short_switch_count": len(detail.get("short_switches") or []),
-        },
-        "camera": cameras,
-        "unknown_reasons": list(block.get("unknown_reasons") or []),
-    }
-    duration_minutes = max(
-        1, int((end_dt - start_dt).total_seconds() // 60)
-    )
-    return {
-        "candidate_id": candidate_id,
-        "date": block["date"],
-        "title": display_category,
-        "category_id": category_id,
-        "category": display_category,
-        "category_color": None,
-        "start_at": start_dt.isoformat(timespec="seconds"),
-        "end_at": end_dt.isoformat(timespec="seconds"),
-        "duration_minutes": duration_minutes,
-        "sample_count": len(screens) + len(cameras),
-        "summary": primary.get("summary"),
-        "keywords": [],
-        "status": block.get("status") or "known",
-        "confidence": block.get("confidence") or "low",
-        "concurrent_activities": concurrent,
-        "background_info": list(block.get("background") or []),
-        "evidence": evidence,
-    }
-
-
 def _overlap_seconds(start: datetime, end: datetime, entry: dict) -> float:
     try:
         entry_start = time_entries.normalize_datetime(entry["start_at"])
@@ -316,51 +67,169 @@ def _overlap_seconds(start: datetime, end: datetime, entry: dict) -> float:
     return max(0.0, (earliest_end - latest_start).total_seconds())
 
 
-def _observations_for_range(
-    start_date: date,
-    end_date: date,
-    *,
-    conn,
-    pilot_dir: Optional[Path] = None,
-) -> tuple[
-    dict[date, list],
-    dict[date, list],
-    dict[date, list],
-]:
-    resolved_pilot = (
-        Path(pilot_dir).expanduser()
-        if pilot_dir is not None
-        else Path(config.ACTIVITY_PILOT_DIR).expanduser()
-    )
-    pc_obs = observation_store.load_pc_observations(
-        resolved_pilot, start_date, end_date
-    )
-    screen_obs = observation_store.load_screen_observations(
-        None, start_date, end_date, conn=conn
-    )
-    configured_facts = getattr(config, "ACTIVITY_CAMERA_FACTS_DIR", None)
-    camera_obs = (
-        observation_store.load_camera_observations(
-            Path(configured_facts).expanduser(),
-            start_date=start_date,
-            end_date=end_date,
+def _segment_to_candidate(segment: dict, conn) -> dict:
+    start_dt = time_entries.normalize_datetime(segment["start_at"])
+    end_dt = time_entries.normalize_datetime(segment["end_at"])
+    day = str(segment.get("activity_date") or start_dt.date().isoformat())
+    # Stable across re-segmentation evidence changes (unlike segment_id,
+    # which embeds end time and evidence ids): start + primary label only.
+    stable_key = f"{start_dt.isoformat(timespec='seconds')}|{segment.get('primary_label') or ''}"
+    candidate_id = candidate_id_for(day, start_dt, stable_key)
+
+    category_id = segment.get("category_id")
+    category_name = segment.get("category")
+    category_color = None
+    if category_id:
+        found = category_store.get_category(str(category_id), conn=conn)
+        if found is not None:
+            category_name = found.get("name") or category_name
+            category_color = found.get("color")
+    display_category = category_name or "未確定"
+
+    time_stats = segment.get("time_stats") if isinstance(segment.get("time_stats"), dict) else {}
+    evidence = segment.get("evidence") if isinstance(segment.get("evidence"), dict) else {}
+    interpretation_status = segment.get("interpretation_status")
+    status = str(segment.get("status") or "unknown")
+    if interpretation_status == "pending":
+        status = "unknown"
+    if status not in ("known", "unknown", "unknown_conflict"):
+        status = "unknown"
+    confidence = str(segment.get("confidence") or "low")
+    if confidence not in ("high", "medium", "low"):
+        confidence = "low"
+    if interpretation_status == "pending":
+        confidence = "low"
+    if status != "known":
+        category_id = None
+        category_color = None
+        display_category = "未確定"
+
+    unknown_reasons: list[str] = []
+    for source in (
+        time_stats.get("unknown_reasons"),
+        evidence.get("unknown_reasons"),
+        segment.get("unknown_reasons"),
+    ):
+        if isinstance(source, list):
+            for reason in source:
+                text = str(reason)
+                if text and text not in unknown_reasons:
+                    unknown_reasons.append(text)
+    if interpretation_status == "pending" and "interpretation_pending" not in unknown_reasons:
+        unknown_reasons.append("interpretation_pending")
+    if interpretation_status == "failed" and "interpretation_failed" not in unknown_reasons:
+        unknown_reasons.append("interpretation_failed")
+
+    concurrent: list[dict] = []
+    seen: set[str] = set()
+    for item in segment.get("parallel_activities") or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or CONCURRENT_OBJECT_LABELS.get(str(item.get("object")), ""))
+        key = str(item.get("object") or label)
+        if not label or key in seen:
+            continue
+        seen.add(key)
+        concurrent.append(
+            {
+                "object": item.get("object"),
+                "label": label,
+                "state": item.get("state") or "in_use",
+                "source": item.get("source") or "camera_facts",
+                "observed_at": item.get("observed_at"),
+            }
         )
-        if configured_facts is not None
-        else []
-    )
-    pc_by_day: defaultdict[date, list] = defaultdict(list)
-    for observation in pc_obs:
-        if observation.valid_from is not None:
-            pc_by_day[observation.valid_from.date()].append(observation)
-    screen_by_day: defaultdict[date, list] = defaultdict(list)
-    for observation in screen_obs:
-        if observation.observed_at is not None:
-            screen_by_day[observation.observed_at.date()].append(observation)
-    camera_by_day: defaultdict[date, list] = defaultdict(list)
-    for observation in camera_obs:
-        if observation.observed_at is not None:
-            camera_by_day[observation.observed_at.date()].append(observation)
-    return pc_by_day, screen_by_day, camera_by_day
+    if not concurrent:
+        for fact in evidence.get("camera_facts") or []:
+            if not isinstance(fact, dict):
+                continue
+            for obj, state in (fact.get("object_use") or {}).items():
+                if state != "in_use":
+                    continue
+                key = str(obj)
+                if key in seen:
+                    continue
+                seen.add(key)
+                concurrent.append(
+                    {
+                        "object": obj,
+                        "label": CONCURRENT_OBJECT_LABELS.get(key, key),
+                        "state": "in_use",
+                        "source": "camera_facts",
+                        "observed_at": fact.get("captured_at"),
+                    }
+                )
+
+    screens = [
+        {
+            "observed_at": item.get("captured_at"),
+            "evidence_id": item.get("evidence_id"),
+            "category": category_name if status == "known" else None,
+            "category_id": category_id,
+            "summary": (
+                str(item.get("ocr_excerpt") or "").splitlines()[0][:120]
+                if str(item.get("ocr_excerpt") or "").strip()
+                else None
+            ),
+            "app_name": item.get("app_name"),
+            "window_title": item.get("window_title"),
+        }
+        for item in (evidence.get("evidence") or [])
+        if isinstance(item, dict)
+    ]
+    cameras = [
+        {
+            "observed_at": item.get("captured_at"),
+            "frame_id": item.get("frame_id"),
+            "person_present": item.get("person_present"),
+            "object_use": item.get("object_use") or {},
+            "in_use_objects": [
+                obj
+                for obj, state in (item.get("object_use") or {}).items()
+                if state == "in_use"
+            ],
+        }
+        for item in (evidence.get("camera_facts") or [])
+        if isinstance(item, dict)
+    ]
+    foreground = [
+        {
+            "label": row.get("label"),
+            "seconds": float(row.get("seconds") or 0.0),
+        }
+        for row in (time_stats.get("foreground") or [])[:5]
+        if isinstance(row, dict)
+    ]
+    evidence_out = {
+        "screen": screens,
+        "pc": {
+            "state_seconds": time_stats.get("state_seconds") or {},
+            "top_foreground": foreground,
+            "short_switch_count": len(time_stats.get("short_switches") or []),
+        },
+        "camera": cameras,
+        "unknown_reasons": unknown_reasons,
+    }
+    duration_minutes = max(1, int((end_dt - start_dt).total_seconds() // 60))
+    return {
+        "candidate_id": candidate_id,
+        "date": day,
+        "title": display_category,
+        "category_id": category_id,
+        "category": display_category,
+        "category_color": category_color,
+        "start_at": start_dt.isoformat(timespec="seconds"),
+        "end_at": end_dt.isoformat(timespec="seconds"),
+        "duration_minutes": duration_minutes,
+        "sample_count": len(screens) + len(cameras),
+        "summary": segment.get("summary"),
+        "keywords": segment.get("keywords") or [],
+        "status": status,
+        "confidence": confidence,
+        "concurrent_activities": concurrent,
+        "background_info": [],
+        "evidence": evidence_out,
+    }
 
 
 def list_activity_candidates(
@@ -371,67 +240,56 @@ def list_activity_candidates(
     conn=None,
     pilot_dir: Optional[Path] = None,
 ) -> list[dict]:
-    """Return past activity candidate blocks that are not handled or overlapped.
+    """Return past segment candidates not handled or mostly covered by entries.
 
-    Days with Activity pilot samples use the PC-time-axis coarse blocks from
-    Stage 3-1. Days without pilot samples fall back to the legacy 15-minute
-    activity_logs sessions so the planner keeps working without the sampler.
-    Candidate generation is read-only; confirming/dismissing happens only in
-    planner_time_entries.
+    ``pilot_dir`` is accepted for call compatibility; segments are the sole
+    source and no observation fallback exists.
     """
     if start_date > end_date:
         return []
     now_dt = _normalize_now(now)
+    today = now_dt.date()
+    if start_date <= today <= end_date:
+        # Populate today's segments from observations before projecting
+        # candidates; interpretation stays with the nightly batch.
+        try:
+            from obsidian_ai_hub.activity.interpretation import (
+                ensure_segments_built,
+            )
+
+            ensure_segments_built(today)
+        except Exception:
+            logger.warning(
+                "on-demand segment build failed for today candidates", exc_info=True
+            )
     close_conn = False
     if conn is None:
         conn = get_db_connection()
         close_conn = True
     try:
-        rows = _load_rows(start_date, end_date, conn)
-        by_date: dict[str, list[dict]] = {}
-        for row in rows:
-            occurred = _parse_occurred_at(row.get("occurred_at"))
-            if occurred is None:
-                continue
-            by_date.setdefault(occurred.date().isoformat(), []).append(row)
-
-        pc_by_day, screen_by_day, camera_by_day = _observations_for_range(
-            start_date,
-            end_date,
-            conn=conn,
-            pilot_dir=pilot_dir,
-        )
-        candidates: list[dict] = []
-        cursor = start_date
-        while cursor <= end_date:
-            day_rows = by_date.get(cursor.isoformat(), [])
-            pc_day = pc_by_day.get(cursor, [])
-            if pc_day:
-                blocks = shadow_candidates.build_candidate_blocks(
-                    day=cursor,
-                    pc_observations=pc_day,
-                    screen_observations=screen_by_day.get(cursor, []),
-                    camera_observations=camera_by_day.get(cursor, []),
-                )
-                candidates.extend(_block_to_candidate(block) for block in blocks)
-            elif day_rows:
-                day_end = datetime.combine(
-                    cursor + timedelta(days=1), time.min, tzinfo=JST
-                )
-                candidates.extend(_sessions_for_day(day_rows, day_end, conn))
-            cursor += timedelta(days=1)
-
+        segments = segment_store.get_segments_by_range(start_date, end_date, conn=conn)
         persisted = conn.execute(
             "SELECT source_ref, status FROM planner_time_entries "
             "WHERE source = 'activity' AND source_ref IS NOT NULL"
         ).fetchall()
         hidden = {row["source_ref"] for row in persisted}
-
         entries = time_entries.list_entries(
             start_date, end_date, statuses=("recorded",), conn=conn
         )
+        # Dismissals from before segment-based ids (or after re-segmentation)
+        # may not match the current candidate_id; suppress by span overlap
+        # so a dismissed candidate does not reappear under a new id.
+        skipped_entries = [
+            entry
+            for entry in time_entries.list_entries(
+                start_date, end_date, statuses=("skipped",), conn=conn
+            )
+            if entry.get("source") == "activity"
+        ]
+
         result: list[dict] = []
-        for candidate in candidates:
+        for segment in segments:
+            candidate = _segment_to_candidate(segment, conn)
             if candidate["candidate_id"] in hidden:
                 continue
             start_dt = time_entries.normalize_datetime(candidate["start_at"])
@@ -439,6 +297,8 @@ def list_activity_candidates(
             if end_dt > now_dt:
                 continue
             duration = max(1.0, (end_dt - start_dt).total_seconds())
+            if duration < time_entries.MIN_DURATION_MINUTES * 60:
+                continue
             covered = sum(
                 _overlap_seconds(start_dt, end_dt, entry)
                 for entry in entries
@@ -446,7 +306,12 @@ def list_activity_candidates(
             )
             if covered / duration >= OVERLAP_DISMISS_RATIO:
                 continue
-            if candidate["duration_minutes"] < time_entries.MIN_DURATION_MINUTES:
+            dismissed_cover = sum(
+                _overlap_seconds(start_dt, end_dt, entry)
+                for entry in skipped_entries
+                if entry.get("entry_date") == candidate["date"]
+            )
+            if dismissed_cover / duration >= OVERLAP_DISMISS_RATIO:
                 continue
             result.append(candidate)
 

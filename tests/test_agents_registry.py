@@ -767,14 +767,14 @@ def test_run_shell_timeout():
 
 def test_context_timeline_tool_returns_day_events(test_memory_db_path):
     from obsidian_ai_hub import memory
-    from obsidian_ai_hub.activity import store as activity_store
+    from obsidian_ai_hub.activity import segment_store as activity_store
 
     conn = memory.get_db_connection()
     try:
-        activity_store.add_activity(
+        activity_store.add_segment(
             conn=conn,
             activity_date="2026-12-17",
-            occurred_at="2026-12-17T10:00:00",
+            start_at="2026-12-17T10:00:00",
             app_name="Code",
             summary="設計資料を読む",
             category="設計",

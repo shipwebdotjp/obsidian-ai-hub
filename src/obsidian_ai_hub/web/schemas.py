@@ -681,6 +681,9 @@ class SummaryListResponse(BaseModel):
 class DashboardActivityLog(BaseModel):
     activity_id: str
     occurred_at: str
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    duration_seconds: Optional[float] = None
     app_name: Optional[str] = None
     window_title: Optional[str] = None
     summary: Optional[str] = None

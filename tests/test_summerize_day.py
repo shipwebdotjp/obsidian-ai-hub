@@ -25,25 +25,29 @@ def test_load_activity_logs(mock_config):
     target_date = datetime(2023, 10, 27)
     mock_records = [
         {
-            "occurred_at": "2023-10-27T10:00:00",
-            "app_name": "App1",
-            "window_title": "Title1",
+            "start_at": "2023-10-27T10:00:00",
+            "end_at": "2023-10-27T10:15:00",
+            "duration_seconds": 900,
+            "primary_app_name": "App1",
+            "primary_window_title": "Title1",
             "summary": "Summary1",
             "category": None,
             "keywords": None,
             "extra": "data",
         },
         {
-            "occurred_at": "2023-10-27T11:00:00",
-            "app_name": "App2",
-            "window_title": "Title2",
+            "start_at": "2023-10-27T11:00:00",
+            "end_at": "2023-10-27T11:15:00",
+            "duration_seconds": 900,
+            "primary_app_name": "App2",
+            "primary_window_title": "Title2",
             "summary": "Summary2",
             "category": "開発",
             "keywords": ["python"],
         },
     ]
 
-    with patch("obsidian_ai_hub.summerize_day.get_activities_by_date") as mock_get:
+    with patch("obsidian_ai_hub.summerize_day.get_segments_by_date") as mock_get:
         mock_get.return_value = mock_records
         logs = load_activity_logs(target_date)
 

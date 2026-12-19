@@ -126,6 +126,7 @@ def test_db_initialization_and_indexes(clean_memory_env):
     assert "memories" in tables
     assert "memory_events" in tables
     assert "activity_logs" in tables
+    assert "activity_segments" in tables
     assert "summaries" in tables
     assert "summary_items" in tables
     assert "topics" in tables

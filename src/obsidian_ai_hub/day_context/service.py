@@ -1,11 +1,11 @@
 """Build day timelines and around-a-moment context snapshots.
 
 Rules (see docs/task-agent/secretary-step0-plan.md):
-- Confirmed planner entries win over activity observations covering the
-  same time; observations inside a confirmed entry are dropped.
-- Remaining observations are grouped per category (gap over 30 minutes
-  starts a new block; a block ends 15 minutes after its last observation),
-  matching ``planner.activity_candidates``.
+- Confirmed planner entries win over activity segments covering the
+  same time; overlapping segments are dropped.
+- Remaining segments are grouped per category (gap over 30 minutes
+  between segment end and next start starts a new block; block
+  boundaries are the segment boundaries themselves).
 - Sessions are auxiliary: they fill in metadata, never replace actuals.
 - Nothing is persisted and no LLM is called.
 """
@@ -22,11 +22,12 @@ from obsidian_ai_hub.day_context.models import (
     TimelineEvent,
     clip_text,
 )
-from obsidian_ai_hub.planner.activity_candidates import (
-    SESSION_GAP_MINUTES,
-    SESSION_TAIL_MINUTES,
-)
 from obsidian_ai_hub.utils.daily_note_context import CONTEXT_MARKER
+
+SESSION_GAP_MINUTES = 30
+# Fallback only when a segment has no usable end (should not happen for
+# stored segments); block boundaries otherwise come from the segments.
+BLOCK_FALLBACK_MINUTES = 15
 
 DEFAULT_BEFORE_MINUTES = 60
 DEFAULT_LOOKAHEAD_MINUTES = 120
@@ -107,8 +108,10 @@ def _truncate_around(
     return _sort_events(keep_actuals + keep_sessions + keep_planned), True
 
 
-def _inside_any(moment: datetime, intervals: list[tuple[datetime, datetime]]) -> bool:
-    return any(start <= moment < end for start, end in intervals)
+def _overlaps_any(
+    start: datetime, end: datetime, intervals: list[tuple[datetime, datetime]]
+) -> bool:
+    return any(start < other_end and other_start < end for other_start, other_end in intervals)
 
 
 def _activity_blocks(
@@ -120,7 +123,7 @@ def _activity_blocks(
     kept = [
         obs
         for obs in observations
-        if not _inside_any(obs["occurred_at"], recorded_intervals)
+        if not _overlaps_any(obs["occurred_at"], obs.get("end_at") or obs["occurred_at"], recorded_intervals)
     ]
     by_key: dict[str, list[dict]] = {}
     for obs in kept:
@@ -132,24 +135,28 @@ def _activity_blocks(
         samples.sort(key=lambda item: item["occurred_at"])
         groups: list[list[dict]] = []
         current: list[dict] = []
-        last: datetime | None = None
+        last_end: datetime | None = None
         for sample in samples:
             occurred = sample["occurred_at"]
-            if last is not None and occurred - last > timedelta(minutes=SESSION_GAP_MINUTES):
+            if last_end is not None and occurred - last_end > timedelta(minutes=SESSION_GAP_MINUTES):
                 groups.append(current)
                 current = []
             current.append(sample)
-            last = occurred
+            last_end = sample.get("end_at") or occurred
         if current:
             groups.append(current)
 
         for group in groups:
-            start_at = group[0]["occurred_at"].replace(second=0, microsecond=0)
-            end_at = (
-                group[-1]["occurred_at"] + timedelta(minutes=SESSION_TAIL_MINUTES)
-            ).replace(second=0, microsecond=0)
-            if end_at <= start_at:
-                end_at = start_at + timedelta(minutes=SESSION_TAIL_MINUTES)
+            raw_start = group[0]["occurred_at"]
+            raw_end = group[-1].get("end_at") or group[-1]["occurred_at"]
+            start_at = raw_start.replace(second=0, microsecond=0)
+            end_at = raw_end.replace(second=0, microsecond=0)
+            if raw_end <= raw_start:
+                end_at = start_at + timedelta(minutes=BLOCK_FALLBACK_MINUTES)
+            elif end_at <= start_at:
+                # Sub-minute segment inside one clock minute: keep a
+                # truthful 1-minute boundary instead of the fallback span.
+                end_at = start_at + timedelta(minutes=1)
             if cap_end is not None:
                 end_at = min(end_at, cap_end)
             summary = next(

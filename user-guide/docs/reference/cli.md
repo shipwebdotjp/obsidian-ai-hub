@@ -127,7 +127,7 @@ uv run -m obsidian_ai_hub memory search --query "リモートワーク" --limit 
 
 | コマンド | 説明 |
 | --- | --- |
-| `activity log` | 活動ログを記録する（画面・OCR・要約）。 |
+| `activity log [--from D] [--to D] [--json]` | 活動区間を構築・解釈する（既定: 前日）。 |
 | `activity search [--query Q] [--from D] [--to D] [--category C] [--limit N] [--json]` | 活動を期間・キーワード・カテゴリで検索する。 |
 
 ## ヘルスケア

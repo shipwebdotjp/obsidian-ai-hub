@@ -408,9 +408,9 @@ def dispatch(args: argparse.Namespace) -> None:
         run_and_log(scan_line_inbox.main, "scan_line_inbox", {})
         ran = True
     if args.log_activity:
-        from obsidian_ai_hub import logging_activity
+        from obsidian_ai_hub.activity.interpretation import interpret_yesterday
 
-        run_and_log(logging_activity.main, "log_activity", {})
+        run_and_log(interpret_yesterday, "log_activity", {})
         ran = True
     if args.vault_search:
         run_and_log(

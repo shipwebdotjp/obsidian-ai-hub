@@ -1,9 +1,9 @@
-"""Lightweight foreground-activity sampler for the activity-log pilot.
+"""Lightweight foreground-activity sampler for the activity timeline.
 
-This module deliberately does not touch the application database, take
-screenshots, read the clipboard, or call an LLM. It only appends raw
-observations to a date-partitioned JSONL file so the time/session layer can be
-evaluated before it is connected to ``activity_logs``.
+The poll loop only appends raw observations to a date-partitioned JSONL file
+and never touches the application database or an LLM. Change-triggered screen
+evidence is handled by ``activity.evidence`` in one coalescing worker thread
+inside this process; failures there never stop sampling.
 
 Run it as a long-lived LaunchAgent (see ``docs/activity-pilot/README.md``) or
 once for a smoke test::
@@ -32,6 +32,11 @@ from Quartz import (
     CGPreflightScreenCaptureAccess,
     CGSessionCopyCurrentDictionary,
     kCGAnyInputEventType,
+    kCGEventKeyDown,
+    kCGEventLeftMouseDown,
+    kCGEventMouseMoved,
+    kCGEventRightMouseDown,
+    kCGEventScrollWheel,
     kCGEventSourceStateHIDSystemState,
 )
 
@@ -39,7 +44,7 @@ from obsidian_ai_hub.utils import accessibility
 
 logger = logging.getLogger(__name__)
 
-SAMPLER_VERSION = 1
+SAMPLER_VERSION = 2
 DEFAULT_OUTPUT_DIR = Path("logs") / "activity_pilot"
 DEFAULT_INTERVAL_SECONDS = 10.0
 DEFAULT_HEARTBEAT_SECONDS = 30.0
@@ -87,6 +92,30 @@ def get_input_event_count() -> int | None:
         logger.warning("failed to read input event count", exc_info=True)
         return None
     return _safe_int(value)
+
+
+_INPUT_COUNT_EVENT_TYPES = (
+    ("mouse_moved", kCGEventMouseMoved),
+    ("left_click", kCGEventLeftMouseDown),
+    ("right_click", kCGEventRightMouseDown),
+    ("scroll", kCGEventScrollWheel),
+    ("key", kCGEventKeyDown),
+)
+
+
+def get_input_event_counts() -> dict[str, int | None]:
+    """Monotonic per-type HID counters (counts only, never key contents)."""
+    counts: dict[str, int | None] = {}
+    for label, event_type in _INPUT_COUNT_EVENT_TYPES:
+        try:
+            value = CGEventSourceCounterForEventType(
+                kCGEventSourceStateHIDSystemState, event_type
+            )
+            counts[label] = _safe_int(value)
+        except Exception:
+            logger.warning("failed to read %s input count", label, exc_info=True)
+            counts[label] = None
+    return counts
 
 
 def is_screen_locked() -> bool:
@@ -161,6 +190,28 @@ def select_frontmost_window(
     return top
 
 
+def visible_window_summaries(
+    windows: list[dict[str, Any]], *, limit: int = 5
+) -> list[dict[str, Any]]:
+    """Top significant on-screen windows in z-order (parallel-activity cues)."""
+    summaries: list[dict[str, Any]] = []
+    for window in windows:
+        if not is_significant_window(window):
+            continue
+        summaries.append(
+            {
+                "app_name": window.get("owner_name"),
+                "window_title": window.get("window_title"),
+                "window_id": window.get("window_id"),
+                "owner_pid": window.get("owner_pid"),
+                "bounds": window.get("bounds"),
+            }
+        )
+        if len(summaries) >= limit:
+            break
+    return summaries
+
+
 def _frontmost_window_snapshot() -> dict[str, Any]:
     """Read the active app/window from the live window list.
 
@@ -201,6 +252,7 @@ def _frontmost_window_snapshot() -> dict[str, Any]:
         "window_bounds": window_bounds,
         "owner_pid": pid,
         "screen_count": _screen_count(),
+        "visible_windows": visible_window_summaries(windows),
     }
 
 
@@ -224,6 +276,8 @@ def build_sample(
     is_locked: bool,
     input_event_count: int | None,
     screen_count: int | None,
+    visible_windows: list[dict[str, Any]] | None = None,
+    input_counts: dict[str, int | None] | None = None,
 ) -> dict[str, Any]:
     return {
         "sampler_version": SAMPLER_VERSION,
@@ -237,7 +291,9 @@ def build_sample(
         "idle_seconds": idle_seconds,
         "is_locked": is_locked,
         "input_event_count": input_event_count,
+        "input_counts": input_counts or {},
         "screen_count": screen_count,
+        "visible_windows": visible_windows or [],
     }
 
 
@@ -255,6 +311,8 @@ def collect_sample(now: datetime | None = None) -> dict[str, Any]:
         is_locked=is_screen_locked(),
         input_event_count=get_input_event_count(),
         screen_count=_safe_int(snapshot.get("screen_count")),
+        visible_windows=snapshot.get("visible_windows") or [],
+        input_counts=get_input_event_counts(),
     )
 
 
@@ -343,6 +401,7 @@ def run_sampler(
     once: bool = False,
     duration_seconds: float | None = None,
     sample_provider: Callable[[datetime], dict[str, Any]] = collect_sample,
+    evidence_fn: Callable[[dict[str, Any]], Any] | None = None,
     now_provider: Callable[[], datetime] = lambda: datetime.now().astimezone(),
 ) -> int:
     """Collect samples until stopped. Returns the number of emitted rows."""
@@ -380,6 +439,14 @@ def run_sampler(
                 sample = None
 
             if sample is not None:
+                if evidence_fn is not None:
+                    try:
+                        evidence_fn(sample)
+                    except Exception:
+                        logger.warning(
+                            "evidence observation failed; sampling continues",
+                            exc_info=True,
+                        )
                 if should_emit(
                     previous,
                     sample,
@@ -510,14 +577,40 @@ def main(argv: list[str] | None = None) -> int:
         args.heartbeat,
     )
     log_permission_status()
-    emitted = run_sampler(
-        output_dir=output_dir,
-        interval_seconds=args.interval,
-        heartbeat_seconds=args.heartbeat,
-        idle_transition_seconds=args.idle_transition,
-        once=args.once,
-        duration_seconds=args.duration,
-    )
+    evidence_fn = None
+    collector = None
+    try:
+        from obsidian_ai_hub.utils import config as app_config
+
+        if getattr(app_config, "ACTIVITY_EVIDENCE_ENABLED", True):
+            try:
+                from obsidian_ai_hub.activity.evidence import EvidenceCollector
+
+                collector = EvidenceCollector(
+                    Path(app_config.ACTIVITY_EVIDENCE_DIR),
+                    Path(app_config.SCREENSHOT_PATH),
+                )
+                collector.start()
+                evidence_fn = collector.observe
+            except Exception:
+                logger.warning(
+                    "evidence collector unavailable; sampling continues",
+                    exc_info=True,
+                )
+                collector = None
+                evidence_fn = None
+        emitted = run_sampler(
+            output_dir=output_dir,
+            interval_seconds=args.interval,
+            heartbeat_seconds=args.heartbeat,
+            idle_transition_seconds=args.idle_transition,
+            once=args.once,
+            duration_seconds=args.duration,
+            evidence_fn=evidence_fn,
+        )
+    finally:
+        if collector is not None:
+            collector.stop()
     logger.info("activity pilot sampler stopped; emitted=%d", emitted)
     return 0
 

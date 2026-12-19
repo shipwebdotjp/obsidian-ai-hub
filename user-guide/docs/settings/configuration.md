@@ -308,6 +308,12 @@ activity_camera:
     prompt_version: facts-v2
     timeout_seconds: 180
     max_attempts: 2
+  presence:                    # ローカルVision在席検出（画像は保存しない）
+    enabled: true
+    interval_seconds: 30
+    min_confidence: 0.5
+    present_hold_seconds: 60
+    absent_confirm_seconds: 60
   storage:
     facts_dir: logs/activity_camera
 ```
@@ -325,6 +331,9 @@ activity_camera:
   `allow_external: true` を明示し、`OPENCODE_API_KEY` を `.env` に設定してください。
   事実の生レスポンスは保存せず、`logs/activity_camera/YYYY-MM-DD.jsonl` に採用属性と
   来歴だけを記録します。事実JSONLの自動削除もありません。
+- 在席検出はローカルVisionで常駐ストリームの最新フレームから行い、生の検出結果だけを
+  `logs/activity_camera/presence/YYYY-MM-DD.jsonl` に残します（画像は保存しません）。
+  ロック中・取得失敗は不在とみなさず、欠落として区間判断に使います。
 
 ## 埋め込みモデル
 

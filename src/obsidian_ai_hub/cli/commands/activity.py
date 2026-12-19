@@ -1,11 +1,12 @@
-"""Activity log: record and search."""
+"""Activity log: build/interpret segments and search them."""
 
 from __future__ import annotations
 
 import argparse
+from datetime import date, timedelta
 
 from obsidian_ai_hub.cli.args import validate_date
-from obsidian_ai_hub.cli.parser import group, legacy, native
+from obsidian_ai_hub.cli.parser import group, native
 from obsidian_ai_hub.cli.runtime import emit_json, fail
 
 
@@ -40,15 +41,48 @@ def _activity_search(args: argparse.Namespace) -> None:
         )
 
 
+def _activity_log(args: argparse.Namespace) -> None:
+    """Build segments from observations and interpret pending ones.
+
+    The command name predates segment-based logging; it now runs the nightly
+    interpretation batch for the requested range (default: yesterday).
+    """
+    from obsidian_ai_hub.activity.interpretation import run_interpretation
+
+    start_date = date.fromisoformat(args.start_date) if args.start_date else None
+    end_date = date.fromisoformat(args.end_date) if args.end_date else None
+    if start_date is None and end_date is None:
+        yesterday = date.today() - timedelta(days=1)
+        start_date = end_date = yesterday
+    elif start_date is None:
+        start_date = end_date
+    elif end_date is None:
+        end_date = start_date
+    if start_date > end_date:
+        fail("start_date cannot be after end_date", "invalid_argument", 2)
+
+    counts = run_interpretation(start_date, end_date)
+    if args.json:
+        emit_json({"counts": counts})
+        return
+    print(
+        f"区間を構築・解釈しました: built={counts['built']} "
+        f"interpreted={counts['interpreted']} failed={counts['failed']}"
+    )
+
+
 def register(sub: argparse._SubParsersAction) -> None:
     commands = group(sub, "activity", "アクティビティログ")
 
-    legacy(
+    log = native(
         commands,
         "log",
-        "アクティビティを記録（画面・OCR・要約）",
-        sets={"log_activity": True},
+        "アクティビティ区間を構築・解釈する（既定: 前日）",
+        handler=_activity_log,
     )
+    log.add_argument("--from", dest="start_date", type=validate_date, metavar="YYYY-MM-DD")
+    log.add_argument("--to", dest="end_date", type=validate_date, metavar="YYYY-MM-DD")
+    log.add_argument("--json", action="store_true", help="JSON で出力")
 
     search = native(
         commands,

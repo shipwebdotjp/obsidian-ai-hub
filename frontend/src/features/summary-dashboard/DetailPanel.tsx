@@ -9,6 +9,7 @@ import type {
 import { formatYmdWithDow } from "../../utils/date";
 import { EditSummaryForm } from "./EditSummaryForm";
 import { formatPeriodKey, groupSummaryItemsByKind } from "./utils";
+import { formatActivityRange } from "./activityTime";
 
 export function DetailPanel({
   selectedSummary,
@@ -321,7 +322,7 @@ export function DetailPanel({
               {selectedDay.logs.map((log) => (
                 <div key={log.activity_id} className="rounded-xl border border-slate-100 p-4 hover:shadow-sm transition-all space-y-2">
                   <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span className="font-bold text-slate-500">{log.occurred_at.split("T")[1]?.slice(0, 5)}</span>
+                    <span className="font-bold text-slate-500">{formatActivityRange(log.occurred_at, log.end_at)}</span>
                     <span className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-600 font-medium">{log.app_name}</span>
                   </div>
                   <h4 className="text-sm font-bold text-slate-800">{log.summary}</h4>

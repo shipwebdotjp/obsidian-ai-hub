@@ -378,14 +378,14 @@ def test_merge_content_attaches_context_line_from_captured_at(
     from datetime import datetime, timedelta, timezone
 
     from obsidian_ai_hub import memory
-    from obsidian_ai_hub.activity import store as activity_store
+    from obsidian_ai_hub.activity import segment_store as activity_store
 
     conn = memory.get_db_connection()
     try:
-        activity_store.add_activity(
+        activity_store.add_segment(
             conn=conn,
             activity_date="2026-12-17",
-            occurred_at="2026-12-17T14:15:00",
+            start_at="2026-12-17T14:15:00",
             app_name="Code",
             summary="設計資料を読む",
             category="設計",

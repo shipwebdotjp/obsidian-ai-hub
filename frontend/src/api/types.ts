@@ -407,6 +407,9 @@ export interface SummaryDetail extends SummaryListItem {
 export interface DashboardActivityLog {
   activity_id: string;
   occurred_at: string;
+  start_at?: string | null;
+  end_at?: string | null;
+  duration_seconds?: number | null;
   app_name: string | null;
   window_title: string | null;
   summary: string | null;

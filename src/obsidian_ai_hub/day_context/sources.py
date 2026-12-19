@@ -12,7 +12,7 @@ import logging
 import re
 from datetime import date, datetime, time, timedelta
 
-from obsidian_ai_hub.activity import store as activity_store
+from obsidian_ai_hub.activity import segment_store as activity_store
 from obsidian_ai_hub.day_context.models import JST, UTC, TimelineEvent
 from obsidian_ai_hub.planner import time_entries, time_plans
 from obsidian_ai_hub.utils import extracter, reader
@@ -73,24 +73,32 @@ def _date_span(start_at: datetime, end_at: datetime) -> list[date]:
 
 
 def activity_observations(start_at: datetime, end_at: datetime) -> list[dict]:
-    """Raw activity observations with occurred_at inside [start_at, end_at]."""
-    observations = []
-    for day in _date_span(start_at, end_at):
-        for row in activity_store.get_activities_by_date(day.isoformat()):
-            occurred = parse_dt(row.get("occurred_at"))
-            if occurred is None or not (start_at <= occurred <= end_at):
-                continue
-            observations.append(
-                {
-                    "occurred_at": occurred,
-                    "activity_id": row.get("activity_id"),
-                    "app_name": row.get("app_name"),
-                    "category": row.get("category"),
-                    "category_id": row.get("category_id"),
-                    "summary": row.get("summary"),
-                    "project_name": row.get("project_name"),
-                }
-            )
+    """Activity segments overlapping [start_at, end_at]."""
+    observations: list[dict] = []
+    days = _date_span(start_at, end_at)
+    if not days:
+        return observations
+    for row in activity_store.get_segments_by_range(days[0], days[-1]):
+        seg_start = parse_dt(row.get("start_at"))
+        seg_end = parse_dt(row.get("end_at"))
+        if seg_start is None or seg_end is None or seg_end <= seg_start:
+            continue
+        if seg_end <= start_at or seg_start > end_at:
+            continue
+        observations.append(
+            {
+                "occurred_at": seg_start,
+                "start_at": seg_start,
+                "end_at": seg_end,
+                "duration_seconds": row.get("duration_seconds"),
+                "activity_id": row.get("segment_id"),
+                "app_name": row.get("primary_app_name"),
+                "category": row.get("category"),
+                "category_id": row.get("category_id"),
+                "summary": row.get("summary"),
+                "project_name": row.get("project_name"),
+            }
+        )
     observations.sort(key=lambda item: item["occurred_at"])
     return observations
 

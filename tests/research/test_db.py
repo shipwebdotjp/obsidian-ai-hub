@@ -95,7 +95,7 @@ def test_list_recent_activity_days():
         },
     ]
 
-    with patch("obsidian_ai_hub.activity.store.get_recent_activities") as mock_get:
+    with patch("obsidian_ai_hub.activity.segment_store.get_recent_activities") as mock_get:
         mock_get.return_value = mock_activities
         entries = research_themes.list_recent_activity_days(days=1)
 

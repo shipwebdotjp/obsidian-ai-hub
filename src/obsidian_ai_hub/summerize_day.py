@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from obsidian_ai_hub.activity.store import get_activities_by_date
+from obsidian_ai_hub.activity.segment_store import get_segments_by_date
 from obsidian_ai_hub.research import db as research_db
 from obsidian_ai_hub.summary.day_context import load_daily_session_overviews
 from obsidian_ai_hub.summary import store as summary_store
@@ -40,16 +40,31 @@ class DailySummaryError(RuntimeError):
 
 def get_activity_rankings(
     activity_logs: list[dict],
-) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
-    """アクティビティログから表示・要約用のランキングを作成する。"""
-    categories = [log.get("category") for log in activity_logs if log.get("category")]
-    keywords = [
-        keyword
-        for log in activity_logs
-        for keyword in log.get("keywords", [])
-        if keyword
-    ]
-    return Counter(categories).most_common(5), Counter(keywords).most_common(20)
+) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    """アクティビティ区間から時間加重ランキングを作成する。
+
+    ``duration_seconds`` がある区間は滞在時間（分）で重み付けし、無い場合は
+    1件を1分として数える。
+    """
+    category_weights: Counter[str] = Counter()
+    keyword_weights: Counter[str] = Counter()
+    for log in activity_logs:
+        duration = log.get("duration_seconds")
+        weight = (
+            float(duration) / 60.0
+            if isinstance(duration, (int, float)) and duration > 0
+            else 1.0
+        )
+        category = log.get("category")
+        if category:
+            category_weights[str(category)] += weight
+        for keyword in log.get("keywords", []) or []:
+            if keyword:
+                keyword_weights[str(keyword)] += weight
+    return (
+        [(name, round(value, 2)) for name, value in category_weights.most_common(5)],
+        [(name, round(value, 2)) for name, value in keyword_weights.most_common(20)],
+    )
 
 
 def get_daily_structured_record(
@@ -79,7 +94,13 @@ def get_daily_structured_record(
         if ts and "." in ts:
             ts = ts.split(".")[0]
         simplified_activity_logs.append(
-            {"timestamp": ts, "summary": log.get("summary")}
+            {
+                "timestamp": ts,
+                "start_at": log.get("start_at") or ts,
+                "end_at": log.get("end_at"),
+                "duration_seconds": log.get("duration_seconds"),
+                "summary": log.get("summary"),
+            }
         )
 
     top_categories, top_keywords = get_activity_rankings(activity_logs)
@@ -352,32 +373,30 @@ def upsert_summary_record(record: dict):
 
 
 def load_activity_logs(target_date: datetime) -> list[dict]:
+    """Load the day's activity segments in the shape the summary prompt uses."""
     activity_date_str = target_date.strftime("%Y-%m-%d")
     try:
-        db_activities = get_activities_by_date(activity_date_str)
+        db_segments = get_segments_by_date(activity_date_str)
     except Exception as e:
-        logger.error(f"Failed to fetch activity logs from SQLite: {e}")
+        logger.error(f"Failed to fetch activity segments from SQLite: {e}")
         return []
 
     logs = []
-    for data in db_activities:
-        # Coalesce None to defaults
-        category = data.get("category")
-        if category is None:
-            category = "その他"
-
-        keywords = data.get("keywords")
-        if keywords is None:
-            keywords = []
-
+    for data in db_segments:
+        category = data.get("category") or "その他"
+        time_stats = data.get("time_stats") if isinstance(data.get("time_stats"), dict) else {}
         logs.append(
             {
-                "timestamp": data.get("occurred_at"),
-                "app_name": data.get("app_name"),
-                "window_title": data.get("window_title"),
+                "timestamp": data.get("start_at"),
+                "start_at": data.get("start_at"),
+                "end_at": data.get("end_at"),
+                "duration_seconds": data.get("duration_seconds"),
+                "state_seconds": time_stats.get("state_seconds") or {},
+                "app_name": data.get("primary_app_name"),
+                "window_title": data.get("primary_window_title"),
                 "summary": data.get("summary"),
                 "category": category,
-                "keywords": keywords,
+                "keywords": data.get("keywords") or [],
             }
         )
     return logs

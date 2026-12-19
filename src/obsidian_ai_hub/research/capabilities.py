@@ -319,7 +319,7 @@ def search_activities(
     params: list = []
 
     if query:
-        where_clauses.append("(summary LIKE ? OR keywords LIKE ?)")
+        where_clauses.append("(summary LIKE ? OR keywords_json LIKE ?)")
         like_q = f"%{query}%"
         params.extend([like_q, like_q])
 
@@ -346,11 +346,14 @@ def search_activities(
         cursor = conn.cursor()
         cursor.execute(
             f"""
-            SELECT activity_id, activity_date, occurred_at, app_name, window_title,
-                   summary, category, keywords, project_id
-            FROM activity_logs
+            SELECT segment_id AS activity_id, activity_date, start_at AS occurred_at,
+                   start_at, end_at, duration_seconds,
+                   primary_app_name AS app_name,
+                   primary_window_title AS window_title,
+                   summary, category, keywords_json AS keywords, project_id
+            FROM activity_segments
             {where_sql}
-            ORDER BY activity_date DESC, occurred_at DESC
+            ORDER BY activity_date DESC, start_at DESC
             LIMIT ?
             """,
             (*params, limit),

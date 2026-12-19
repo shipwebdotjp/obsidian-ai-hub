@@ -14,6 +14,7 @@ from obsidian_ai_hub.activity.camera_sampler import (
 from obsidian_ai_hub.activity.camera_store import (
     append_camera_fact_record,
     load_camera_fact_records,
+    load_presence_records,
 )
 from obsidian_ai_hub.activity.camera import CameraDevice, CameraError
 from obsidian_ai_hub.activity.camera_facts import (
@@ -668,3 +669,53 @@ def test_observations_read_daily_camera_facts_with_allowlist(tmp_path):
     )
     with pytest.raises(ValueError):
         load_camera_observations(facts_dir, allowed_attributes=("head_direction",))
+
+
+def test_run_camera_sampler_interleaves_presence_and_facts(tmp_path):
+    settings = make_settings(tmp_path)
+    clock = {"now": NOW}
+
+    def now_provider():
+        return clock["now"]
+
+    def sleep_fn(seconds: float) -> None:
+        clock["now"] = clock["now"] + timedelta(seconds=seconds)
+
+    def presence_cycle(settings, *, now):
+        return {
+            "sampled_at": now.isoformat(timespec="seconds"),
+            "status": "done",
+            "presence": "present",
+            "detected": True,
+            "confidence": 0.9,
+            "source": "local_vision",
+            "error": None,
+        }
+
+    def capture_cycle(settings, *, now):
+        return {
+            "frame_id": now.isoformat(timespec="seconds"),
+            "captured_at": now.isoformat(timespec="seconds"),
+            "image_path": None,
+            "status": "done",
+            "facts": {"person_present": "present", "object_use": {}},
+            "provenance": {},
+            "error": None,
+        }
+
+    emitted = run_camera_sampler(
+        settings,
+        duration_seconds=65,
+        capture_cycle_fn=capture_cycle,
+        presence_cycle_fn=presence_cycle,
+        presence_interval_seconds=30,
+        now_provider=now_provider,
+        sleep=sleep_fn,
+    )
+
+    presence_rows = load_presence_records(settings.facts_dir)
+    assert len(presence_rows) == 3
+    assert all(row["presence"] == "present" for row in presence_rows)
+    fact_rows = load_camera_fact_records(settings.facts_dir)
+    assert len(fact_rows) == 1
+    assert emitted == 4

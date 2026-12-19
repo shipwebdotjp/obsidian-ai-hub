@@ -76,7 +76,7 @@ uv run -m obsidian_ai_hub screenshot capture --display 2
 uv run -m obsidian_ai_hub line scan-inbox
 ```
 
-ウィンドウ情報・スクリーンショット・OCR・要約を含む活動ログを記録します。
+観測ファイルから活動区間を構築し、前日までの区間を解釈（要約・カテゴリ付け）します。
 
 ```bash
 uv run -m obsidian_ai_hub activity log

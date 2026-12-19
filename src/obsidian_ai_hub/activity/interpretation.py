@@ -1,0 +1,409 @@
+"""Batch interpretation of activity segments.
+
+Deterministic segment drafts are persisted first; this module then asks an
+LLM to judge each pending segment from its evidence package. Output is
+validated against the category/project allowlists before any write, and each
+segment is updated (or marked failed) in its own transaction so one bad
+response never blocks or partially updates the batch.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from obsidian_ai_hub.activity import segment_store, timeline
+from obsidian_ai_hub.activity.segment_store import PROMPT_VERSION
+from obsidian_ai_hub.planner import categories as category_store
+from obsidian_ai_hub.utils import config, llm_client, prompt
+
+logger = logging.getLogger(__name__)
+
+STATUSES = ("known", "unknown", "unknown_conflict")
+CONFIDENCES = ("high", "medium", "low")
+
+
+@dataclass(frozen=True)
+class SegmentInterpretation:
+    summary: str
+    category_id: str | None
+    category: str | None
+    keywords: list[str]
+    project_id: int | None
+    status: str
+    confidence: str
+    unknown_reasons: list[str]
+    parallel_activities: list[dict[str, Any]]
+    evidence_refs: list[str]
+
+
+def _default_llm_caller(prompt_text: str) -> str:
+    return llm_client.generate_llm_response(
+        provider=config.MAKE_TODAY_TARGET_PROVIDER,
+        model=config.MAKE_TODAY_TARGET_MODEL,
+        prompt=prompt_text,
+        max_tokens=8192,
+    )
+
+
+def parse_llm_response(response: str) -> dict[str, Any]:
+    cleaned = (response or "").strip()
+    # Strip one optional markdown fence (opening line and/or closing token)
+    # without assuming anything about line counts.
+    cleaned = re.sub(r"^```[A-Za-z0-9_-]*[ \t]*\r?\n?", "", cleaned)
+    cleaned = re.sub(r"\r?\n?[ \t]*```$", "", cleaned.strip()).strip()
+    data = json.loads(cleaned)
+    if not isinstance(data, dict):
+        raise ValueError("LLM response must be a JSON object")
+    return data
+
+
+def _normalize_project_id(value: Any, valid_ids: set[int]) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value in valid_ids else None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        candidate = int(value)
+        return candidate if candidate in valid_ids else None
+    if isinstance(value, str) and value.strip().isdigit():
+        candidate = int(value.strip())
+        return candidate if candidate in valid_ids else None
+    return None
+
+
+def _string_list(value: Any, *, limit: int = 20) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if item is not None and str(item).strip()][
+        :limit
+    ]
+
+
+def _parallel_activities(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    sanitized: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        entry = {
+            key: str(item[key])
+            for key in ("label", "object", "state", "source", "observed_at")
+            if item.get(key) is not None and str(item[key]).strip()
+        }
+        if entry:
+            sanitized.append(entry)
+    return sanitized[:20]
+
+
+def validate_interpretation(
+    raw: dict[str, Any],
+    *,
+    segment: dict[str, Any],
+    categories: list[dict[str, Any]],
+    valid_project_ids: set[int],
+) -> SegmentInterpretation:
+    """Validate one LLM response against allowlists before persistence."""
+    by_id = {str(cat["category_id"]): cat for cat in categories}
+    raw_category_id = raw.get("category_id")
+    category_id: str | None = None
+    category_name: str | None = None
+    if raw_category_id is not None and str(raw_category_id).strip():
+        candidate = str(raw_category_id).strip()
+        if candidate not in by_id:
+            raise ValueError(f"invalid category_id from LLM: {candidate!r}")
+        matched = by_id[candidate]
+        category_id = matched["category_id"]
+        category_name = matched["name"]
+
+    status = str(raw.get("status") or "").strip()
+    if status not in STATUSES:
+        status = "known" if category_id else "unknown"
+    if status == "known" and category_id is None:
+        raise ValueError("known interpretation requires a valid category_id")
+    if status != "known":
+        category_id = None
+        category_name = None
+
+    confidence = str(raw.get("confidence") or "low").strip()
+    if confidence not in CONFIDENCES:
+        confidence = "low"
+
+    summary = str(raw.get("summary") or "").strip()
+    if not summary:
+        primary = segment.get("primary_label") or segment.get("primary_app_name")
+        summary = f"{primary}での作業" if primary else "不明な時間"
+
+    evidence_ids = set((segment.get("evidence") or {}).get("evidence_ids") or [])
+    evidence_refs = [
+        ref for ref in _string_list(raw.get("evidence_refs")) if ref in evidence_ids
+    ]
+
+    return SegmentInterpretation(
+        summary=summary[:500],
+        category_id=category_id,
+        category=category_name,
+        keywords=_string_list(raw.get("keywords")),
+        project_id=_normalize_project_id(raw.get("project_id"), valid_project_ids),
+        status=status,
+        confidence=confidence,
+        unknown_reasons=_string_list(raw.get("unknown_reasons")),
+        parallel_activities=_parallel_activities(raw.get("parallel_activities")),
+        evidence_refs=evidence_refs,
+    )
+
+
+def build_segment_package(
+    segment: dict[str, Any],
+    *,
+    categories: list[dict[str, Any]],
+    projects: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "segment_id": segment.get("segment_id"),
+        "activity_date": segment.get("activity_date"),
+        "start_at": segment.get("start_at"),
+        "end_at": segment.get("end_at"),
+        "duration_seconds": segment.get("duration_seconds"),
+        "primary_app_name": segment.get("primary_app_name"),
+        "primary_window_title": segment.get("primary_window_title"),
+        "primary_label": segment.get("primary_label"),
+        "time_stats": segment.get("time_stats") or {},
+        "evidence": segment.get("evidence") or {},
+        "categories": [
+            {
+                "category_id": cat.get("category_id"),
+                "name": cat.get("name"),
+                "description": cat.get("description"),
+            }
+            for cat in categories
+        ],
+        "projects": [
+            {
+                "id": project.get("id"),
+                "display_name": project.get("display_name"),
+                "domain": project.get("domain"),
+                "keywords": project.get("keywords") or [],
+            }
+            for project in projects
+        ],
+    }
+
+
+def _categories_prompt(categories: list[dict[str, Any]]) -> str:
+    lines = []
+    for category in categories:
+        description = category.get("description")
+        suffix = f"（{description}）" if description else ""
+        lines.append(f"- {category['category_id']}: {category['name']}{suffix}")
+    return "\n".join(lines) or "- （候補なし）"
+
+
+def interpret_segment(
+    segment: dict[str, Any],
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    llm_caller: Callable[[str], str] = _default_llm_caller,
+    categories: list[dict[str, Any]],
+    projects: list[dict[str, Any]],
+    provider: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Interpret one persisted segment and store the validated result."""
+    package = build_segment_package(segment, categories=categories, projects=projects)
+    rendered = prompt.render_prompt(
+        config.ACTIVITY_SEGMENT_INTERPRETATION_PROMPT_PATH,
+        {
+            "categories_str": _categories_prompt(categories),
+            "projects_str": json.dumps(projects, ensure_ascii=False, indent=2),
+            "segment_package_json": json.dumps(package, ensure_ascii=False, indent=2),
+        },
+    )
+    response = llm_caller(rendered)
+    raw = parse_llm_response(response)
+    valid_ids = {
+        int(project["id"])
+        for project in projects
+        if isinstance(project, dict) and isinstance(project.get("id"), int)
+    }
+    result = validate_interpretation(
+        raw, segment=segment, categories=categories, valid_project_ids=valid_ids
+    )
+    return segment_store.update_interpretation(
+        conn,
+        str(segment["segment_id"]),
+        summary=result.summary,
+        category_id=result.category_id,
+        category=result.category,
+        keywords=result.keywords,
+        project_id=result.project_id,
+        status=result.status,
+        confidence=result.confidence,
+        unknown_reasons=result.unknown_reasons,
+        parallel_activities=result.parallel_activities,
+        evidence_refs=result.evidence_refs,
+        provider=provider or config.MAKE_TODAY_TARGET_PROVIDER,
+        model=model or config.MAKE_TODAY_TARGET_MODEL,
+        prompt_version=PROMPT_VERSION,
+    )
+
+
+def build_and_persist_segments(
+    start_date: date,
+    end_date: date,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    pilot_dir: Path | None = None,
+    evidence_dir: Path | None = None,
+    camera_facts_dir: Path | None = None,
+) -> dict[str, int]:
+    """Rebuild deterministic segments for a range and prune superseded rows."""
+    drafts = timeline.build_segments_for_range(
+        start_date,
+        end_date,
+        pilot_dir=Path(pilot_dir or config.ACTIVITY_PILOT_DIR),
+        evidence_dir=Path(evidence_dir or config.ACTIVITY_EVIDENCE_DIR),
+        camera_facts_dir=Path(camera_facts_dir or config.ACTIVITY_CAMERA_FACTS_DIR),
+    )
+    keep_ids_by_date: dict[str, set[str]] = {}
+    keep_ranges_by_date: dict[str, list[tuple[str, str]]] = {}
+    for draft in drafts:
+        segment_store.upsert_segment(conn, **draft.to_store_kwargs())
+        keep_ids_by_date.setdefault(draft.activity_date, set()).add(draft.segment_id)
+        keep_ranges_by_date.setdefault(draft.activity_date, []).append(
+            (
+                draft.start_at.isoformat(timespec="seconds"),
+                draft.end_at.isoformat(timespec="seconds"),
+            )
+        )
+    pruned = 0
+    for activity_date, keep_ids in keep_ids_by_date.items():
+        pruned += segment_store.delete_stale_segments(
+            conn,
+            activity_date=activity_date,
+            keep_ids=keep_ids,
+            keep_ranges=keep_ranges_by_date[activity_date],
+        )
+    return {"built": len(drafts), "pruned": pruned}
+
+
+_LAST_BUILD_MONOTONIC: dict[str, float] = {}
+_BUILD_LOCK = threading.Lock()
+
+
+def ensure_segments_built(day: date, *, throttle_seconds: float = 60.0) -> bool:
+    """Build today's segments on demand (throttled), without LLM interpretation.
+
+    Read paths (dashboard/planner) call this so the current day is populated
+    before the nightly interpretation batch runs. Uses its own connection so
+    writes commit independently of any caller-scoped connection.
+    """
+    import time as _time
+
+    key = day.isoformat()
+    now = _time.monotonic()
+    with _BUILD_LOCK:
+        last = _LAST_BUILD_MONOTONIC.get(key, 0.0)
+        if now - last < throttle_seconds:
+            return False
+        _LAST_BUILD_MONOTONIC[key] = now
+    try:
+        build_and_persist_segments(day, day)
+        return True
+    except Exception:
+        logger.warning("on-demand segment build failed for %s", key, exc_info=True)
+        return False
+
+
+def run_interpretation(
+    start_date: date,
+    end_date: date,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    pilot_dir: Path | None = None,
+    evidence_dir: Path | None = None,
+    camera_facts_dir: Path | None = None,
+    llm_caller: Callable[[str], str] = _default_llm_caller,
+    provider: str | None = None,
+    model: str | None = None,
+    categories: list[dict[str, Any]] | None = None,
+    projects: list[dict[str, Any]] | None = None,
+    build: bool = True,
+) -> dict[str, int]:
+    """Build segment drafts for a range, persist them, interpret pending ones."""
+    counts = {"built": 0, "pending": 0, "interpreted": 0, "failed": 0, "pruned": 0}
+    if build:
+        built = build_and_persist_segments(
+            start_date,
+            end_date,
+            conn=conn,
+            pilot_dir=pilot_dir,
+            evidence_dir=evidence_dir,
+            camera_facts_dir=camera_facts_dir,
+        )
+        counts["built"] = built["built"]
+        counts["pruned"] = built["pruned"]
+
+    pending = segment_store.get_pending_segments(start_date, end_date, conn=conn)
+    counts["pending"] = len(pending)
+    if categories is None:
+        categories = category_store.list_activity_categories(conn=conn)
+    if projects is None:
+        try:
+            from obsidian_ai_hub.summary.project_utils import (
+                get_active_projects_for_prompt,
+            )
+
+            projects = get_active_projects_for_prompt()
+        except Exception:
+            logger.warning("failed to load active projects for interpretation", exc_info=True)
+            projects = []
+
+    for segment in pending:
+        try:
+            interpret_segment(
+                segment,
+                conn=conn,
+                llm_caller=llm_caller,
+                categories=categories,
+                projects=projects,
+                provider=provider,
+                model=model,
+            )
+            counts["interpreted"] += 1
+        except Exception as exc:
+            logger.warning(
+                "segment interpretation failed segment_id=%s: %s",
+                segment.get("segment_id"),
+                exc,
+            )
+            segment_store.mark_interpretation_failed(
+                conn,
+                str(segment["segment_id"]),
+                f"{type(exc).__name__}: {exc}",
+                provider=provider or config.MAKE_TODAY_TARGET_PROVIDER,
+                model=model or config.MAKE_TODAY_TARGET_MODEL,
+            )
+            counts["failed"] += 1
+    return counts
+
+
+def interpret_yesterday(
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    today: date | None = None,
+    **kwargs: Any,
+) -> dict[str, int]:
+    """Nightly entry point: build and interpret yesterday's segments."""
+    yesterday = (today or date.today()) - timedelta(days=1)
+    return run_interpretation(yesterday, yesterday, conn=conn, **kwargs)

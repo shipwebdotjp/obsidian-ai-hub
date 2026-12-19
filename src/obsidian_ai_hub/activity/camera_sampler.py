@@ -17,7 +17,7 @@ import os
 import signal
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Callable
@@ -45,7 +45,15 @@ from obsidian_ai_hub.activity.camera_systemone import (
     prepare_image_for_systemone,
     validate_answers,
 )
-from obsidian_ai_hub.activity.camera_store import append_camera_fact_record
+from obsidian_ai_hub.activity.camera_store import (
+    append_camera_fact_record,
+    append_presence_record,
+)
+from obsidian_ai_hub.activity.presence import (
+    PresenceTracker,
+    ResidentCameraStream,
+    run_presence_cycle,
+)
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.utils.config import ActivityCameraConfig
 
@@ -429,11 +437,20 @@ def run_camera_sampler(
     once: bool = False,
     duration_seconds: float | None = None,
     capture_cycle_fn: Callable[..., dict[str, Any] | None] | None = None,
+    presence_cycle_fn: Callable[..., dict[str, Any] | None] | None = None,
     interval_seconds: float | None = None,
+    presence_interval_seconds: float | None = None,
+    stream_factory: Callable[[int], Any] | None = None,
     now_provider: Callable[[], datetime] = lambda: datetime.now().astimezone(),
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
-    """Run camera capture cycles until stopped. Returns written row count."""
+    """Run camera cycles until stopped. Returns written row count.
+
+    Facts capture runs every ``interval_seconds``. Local-Vision presence
+    sampling additionally runs every ``presence.interval_seconds`` from one
+    resident stream (paused around facts captures so the device is never
+    opened twice); ``--once`` keeps the historical single facts cycle.
+    """
     interval = (
         settings.interval_seconds
         if interval_seconds is None
@@ -441,8 +458,54 @@ def run_camera_sampler(
     )
     if interval <= 0:
         raise ValueError("interval_seconds must be positive")
+    presence_interval = (
+        settings.presence.interval_seconds
+        if presence_interval_seconds is None
+        else float(presence_interval_seconds)
+    )
+    if presence_interval <= 0:
+        raise ValueError("presence interval_seconds must be positive")
     if duration_seconds is not None and duration_seconds <= 0:
         raise ValueError("duration_seconds must be positive")
+
+    presence_enabled = (
+        settings.enabled
+        and not once
+        and (presence_cycle_fn is not None or settings.presence.enabled)
+    )
+    stream: Any | None = None
+    tracker = PresenceTracker(
+        present_hold_seconds=settings.presence.present_hold_seconds,
+        absent_confirm_seconds=settings.presence.absent_confirm_seconds,
+        min_confidence=settings.presence.min_confidence,
+    )
+    presence_fn = presence_cycle_fn
+    if presence_enabled and presence_fn is None:
+        try:
+            devices = list_cameras()
+            device = select_camera(
+                devices,
+                index=settings.device.index,
+                query=settings.device.name,
+            )
+            factory = stream_factory or (lambda idx: ResidentCameraStream(idx))
+            stream = factory(device.index)
+            stream.start()
+
+            def presence_fn(settings, *, now, _stream=stream, _tracker=tracker):  # type: ignore[no-redef]
+                return run_presence_cycle(stream=_stream, tracker=_tracker, now=now)
+
+        except Exception as exc:
+            logger.warning("camera presence stream unavailable: %s", exc)
+            if stream is not None:
+                try:
+                    stream.stop()
+                except Exception:
+                    logger.debug(
+                        "failed to stop camera presence stream", exc_info=True
+                    )
+            stream = None
+            presence_enabled = False
 
     stop = False
 
@@ -458,22 +521,65 @@ def run_camera_sampler(
             pass
 
     emitted = 0
-    started = time.monotonic()
+    started_wall = now_provider()
+    next_fact_at = started_wall
+    next_presence_at = started_wall
+    last_now = started_wall
     try:
         while not stop:
-            if (
-                duration_seconds is not None
-                and time.monotonic() - started >= duration_seconds
-            ):
+            now = now_provider()
+            if now < last_now - timedelta(seconds=1):
+                # Wall clock stepped backwards: re-arm deadlines on the new
+                # clock instead of sleeping through the jump.
+                started_wall = now
+                next_fact_at = now + timedelta(seconds=interval)
+                next_presence_at = now + timedelta(seconds=presence_interval)
+            last_now = now
+            if duration_seconds is not None and (
+                now - started_wall
+            ).total_seconds() >= duration_seconds:
                 break
-            if settings.enabled:
-                if capture_cycle_fn is None:
-                    record = run_capture_cycle(
-                        settings,
-                        now=now_provider(),
+
+            if presence_enabled and presence_fn is not None and now >= next_presence_at:
+                try:
+                    presence_record = presence_fn(settings, now=now)
+                except Exception:
+                    logger.exception("camera presence cycle failed")
+                    presence_record = None
+                if presence_record is not None:
+                    sampled_at = datetime.fromisoformat(
+                        str(presence_record["sampled_at"])
                     )
-                else:
-                    record = capture_cycle_fn(settings, now=now_provider())
+                    append_presence_record(
+                        settings.facts_dir, sampled_at.date(), presence_record
+                    )
+                    emitted += 1
+                    logger.info(
+                        "camera presence status=%s presence=%s sampled_at=%s",
+                        presence_record.get("status"),
+                        presence_record.get("presence"),
+                        presence_record.get("sampled_at"),
+                    )
+                next_presence_at = now_provider() + timedelta(
+                    seconds=presence_interval
+                )
+
+            if settings.enabled and now >= next_fact_at:
+                if stream is not None:
+                    stream.pause()
+                try:
+                    if capture_cycle_fn is None:
+                        record = run_capture_cycle(settings, now=now_provider())
+                    else:
+                        record = capture_cycle_fn(settings, now=now_provider())
+                finally:
+                    if stream is not None and not stop:
+                        try:
+                            stream.resume()
+                        except Exception:
+                            logger.warning(
+                                "camera presence stream resume failed", exc_info=True
+                            )
                 if record is not None:
                     captured_at = datetime.fromisoformat(
                         str(record["captured_at"])
@@ -489,19 +595,21 @@ def run_camera_sampler(
                         record.get("status"),
                         record.get("frame_id"),
                     )
-            else:
-                logger.debug("activity camera is disabled; skipping cycle")
+                next_fact_at = now_provider() + timedelta(seconds=interval)
+            elif not settings.enabled:
+                next_fact_at = now + timedelta(seconds=interval)
 
             if once or stop:
                 break
 
+            deadlines = [next_fact_at]
+            if presence_enabled:
+                deadlines.append(next_presence_at)
             if duration_seconds is not None:
-                elapsed = time.monotonic() - started
-                if elapsed >= duration_seconds:
-                    break
-                sleep_for = min(interval, max(0.0, duration_seconds - elapsed))
-            else:
-                sleep_for = interval
+                deadlines.append(
+                    started_wall + timedelta(seconds=float(duration_seconds))
+                )
+            sleep_for = (min(deadlines) - now_provider()).total_seconds()
             if sleep_for > 0:
                 remaining = sleep_for
                 while remaining > 0 and not stop:
@@ -509,6 +617,11 @@ def run_camera_sampler(
                     sleep(chunk)
                     remaining -= chunk
     finally:
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                logger.debug("failed to stop camera presence stream", exc_info=True)
         for sig, handler in previous_handlers.items():
             try:
                 signal.signal(sig, handler)

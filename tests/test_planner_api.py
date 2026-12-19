@@ -579,11 +579,11 @@ def test_planner_timeline_recurring_status(test_memory_db_path, client):
 
 
 def _seed_activity(day: str, time_text: str, category: str) -> None:
-    from obsidian_ai_hub.activity import store as activity_store
+    from obsidian_ai_hub.activity import segment_store as activity_store
 
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date=day,
-        occurred_at=f"{day}T{time_text}:00",
+        start_at=f"{day}T{time_text}:00",
         category=category,
         summary=f"{category}の作業",
     )
@@ -610,11 +610,11 @@ def test_planner_timeline_includes_activity_candidates(
         )
     assert response.status_code == 200
     candidates = response.json()["activity_candidates"]
-    assert len(candidates) == 1
+    assert len(candidates) == 2
     candidate = candidates[0]
     assert candidate["category"] == "開発"
     assert candidate["start_at"] == "2026-11-20T09:00:00+09:00"
-    assert candidate["end_at"] == "2026-11-20T09:30:00+09:00"
+    assert candidate["end_at"] == "2026-11-20T09:15:00+09:00"
 
     response = client.post(
         f"/api/v1/planner/activity-candidates/{candidate['candidate_id']}/confirm",
@@ -640,7 +640,10 @@ def test_planner_timeline_includes_activity_candidates(
         response = client.get(
             "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
         )
-    assert response.json()["activity_candidates"] == []
+    remaining = response.json()["activity_candidates"]
+    assert [item["candidate_id"] for item in remaining] == [
+        candidates[1]["candidate_id"]
+    ]
 
 
 def test_planner_activity_candidate_dismiss(
@@ -679,7 +682,9 @@ def test_planner_activity_candidate_dismiss(
         response = client.get(
             "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
         )
-    assert response.json()["activity_candidates"] == []
+    remaining = response.json()["activity_candidates"]
+    assert len(remaining) == 1
+    assert candidate["candidate_id"] not in [item["candidate_id"] for item in remaining]
 
     response = client.post(
         f"/api/v1/planner/activity-candidates/{candidate['candidate_id']}/dismiss"

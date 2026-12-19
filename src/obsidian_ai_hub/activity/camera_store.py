@@ -104,3 +104,46 @@ def load_camera_fact_records(
                 continue
             records.append(row)
     return records
+
+
+def presence_dir(facts_dir: Path) -> Path:
+    """Directory holding local-Vision presence samples (``facts_dir/presence``)."""
+    return Path(facts_dir) / "presence"
+
+
+def append_presence_record(
+    facts_dir: Path,
+    captured_on: date | str,
+    record: dict[str, Any],
+) -> Path:
+    """Append one presence sample to the per-day presence JSONL file."""
+    day_text = captured_on.isoformat() if isinstance(captured_on, date) else str(captured_on)
+    path = presence_dir(Path(facts_dir)) / f"{day_text}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+        handle.flush()
+        try:
+            os.fsync(handle.fileno())
+        except OSError:
+            logger.debug("fsync failed for %s", path, exc_info=True)
+    return path
+
+
+def load_presence_records(
+    facts_dir: Path | None,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> list[dict[str, Any]]:
+    """Read presence samples from ``facts_dir/presence/YYYY-MM-DD.jsonl``."""
+    if facts_dir is None:
+        return []
+    # Reuse the fact loader against the presence subdirectory.
+    records = load_camera_fact_records(
+        presence_dir(Path(facts_dir)),
+        start_date=start_date,
+        end_date=end_date,
+    )
+    return records

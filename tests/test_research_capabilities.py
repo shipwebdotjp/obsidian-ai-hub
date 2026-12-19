@@ -108,27 +108,23 @@ def test_research_theme_history_search():
 
 
 def test_activity_search_no_screenshots():
+    from obsidian_ai_hub.activity import segment_store
+
     conn = get_db_connection()
     try:
         today_str = date.today().strftime("%Y-%m-%d")
-        conn.execute(
-            """
-            INSERT INTO activity_logs (
-                activity_id, activity_date, occurred_at, app_name, window_title,
-                summary, category, keywords, screenshots
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "act_test_001",
-                today_str,
-                f"{today_str}T10:00:00",
-                "VSCode",
-                "index.py - VSCode",
-                "Task Agentの機能実装を検討",
-                "開発",
-                json.dumps(["Task", "Agent"]),
-                json.dumps(["/path/to/screenshot.png"]),
-            ),
+        segment_store.add_segment(
+            conn=conn,
+            segment_id="seg_test_001",
+            activity_date=today_str,
+            start_at=f"{today_str}T10:00:00",
+            end_at=f"{today_str}T10:15:00",
+            app_name="VSCode",
+            window_title="index.py - VSCode",
+            summary="Task Agentの機能実装を検討",
+            category="開発",
+            keywords=["Task", "Agent"],
+            evidence={"screenshot_paths": ["/path/to/screenshot.png"]},
         )
         conn.commit()
     finally:

@@ -1,12 +1,15 @@
 import calendar
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
-from obsidian_ai_hub.activity import store as activity_store
+from obsidian_ai_hub.activity import segment_store as activity_store
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.summary import store as summary_store
 from obsidian_ai_hub.utils import config, reader
+
+JST = ZoneInfo("Asia/Tokyo")
 
 
 def _missing_summary_targets(
@@ -30,7 +33,7 @@ def _missing_summary_targets(
         cursor.execute("SELECT period_key FROM summaries WHERE period_type = 'month'")
         months = {row[0] for row in cursor.fetchall()}
         cursor.execute(
-            "SELECT DISTINCT activity_date FROM activity_logs WHERE activity_date >= ? AND activity_date <= ?",
+            "SELECT DISTINCT activity_date FROM activity_segments WHERE activity_date >= ? AND activity_date <= ?",
             (selected_start, selected_end),
         )
         activity_dates = {row[0] for row in cursor.fetchall()}
@@ -102,74 +105,120 @@ def parse_iso_datetime(iso_str: str) -> datetime:
     return dt
 
 
+def _ensure_day_built(day: date) -> None:
+    """Populate segments for ``day`` from raw observations (throttled, no LLM)."""
+    try:
+        from obsidian_ai_hub.activity.interpretation import ensure_segments_built
+
+        ensure_segments_built(day)
+    except Exception:
+        # Dashboard reads must not fail because an on-demand build did.
+        pass
+
+
+def _segment_log_view(segment: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "activity_id": segment.get("segment_id"),
+        "occurred_at": segment.get("start_at"),
+        "start_at": segment.get("start_at"),
+        "end_at": segment.get("end_at"),
+        "duration_seconds": segment.get("duration_seconds"),
+        "app_name": segment.get("primary_app_name"),
+        "window_title": segment.get("primary_window_title"),
+        "summary": segment.get("summary"),
+        "category": segment.get("category"),
+        "keywords": segment.get("keywords") or [],
+        "project_id": segment.get("project_id"),
+        "project_name": segment.get("project_name"),
+    }
+
+
+def _aware_jst(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=JST)
+    return parsed.astimezone(JST)
+
+
 def get_day_activity_times(
-    activity_logs: list[dict[str, Any]],
+    segments: list[dict[str, Any]],
     target_date_str: str,
     now: Optional[datetime] = None,
 ) -> tuple[float, float]:
-    """
-    Returns (active_minutes, inactive_minutes).
+    """Return engaged (active+passive) minutes from segment intervals.
+
+    Overlapping segments are unioned (max engaged fraction wins per
+    elementary interval) so rows cannot double-count. Segments without any
+    state accounting (e.g. seeded segments) count as fully engaged; an
+    away/idle-only segment legitimately contributes zero.
     """
     if now is None:
         now = datetime.now()
+    now_jst = now.astimezone(JST) if now.tzinfo is not None else now.replace(tzinfo=JST)
 
     try:
         target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
     except ValueError:
         return 0.0, 1440.0
 
-    if target_date > now.date():
+    if target_date > now_jst.date():
         return 0.0, 0.0
 
-    is_today = target_date == now.date()
-    day_start = datetime.combine(target_date, datetime.min.time())
+    is_today = target_date == now_jst.date()
+    day_start = datetime.combine(target_date, datetime.min.time(), tzinfo=JST)
 
     if is_today:
-        day_end = now
-        total_seconds = max(0.0, (now - day_start).total_seconds())
+        day_end = now_jst
+        total_seconds = max(0.0, (now_jst - day_start).total_seconds())
     else:
-        day_end = datetime.combine(target_date, datetime.max.time())
+        day_end = day_start + timedelta(days=1)
         total_seconds = 24 * 3600.0
 
-    intervals = []
-    for log in activity_logs:
-        occurred_at_str = log.get("occurred_at")
-        if not occurred_at_str:
+    weighted: list[tuple[datetime, datetime, float]] = []
+    for segment in segments:
+        start_raw = segment.get("start_at") or segment.get("occurred_at")
+        end_raw = segment.get("end_at")
+        if not start_raw:
             continue
-        try:
-            start_dt = parse_iso_datetime(occurred_at_str)
-        except Exception:
+        start_dt = _aware_jst(start_raw)
+        if start_dt is None:
             continue
+        end_dt = _aware_jst(end_raw) if end_raw else start_dt + timedelta(minutes=15)
+        if end_dt is None:
+            continue
+        overlap_start = max(start_dt, day_start)
+        overlap_end = min(end_dt, day_end)
+        if overlap_end <= overlap_start:
+            continue
+        duration = (end_dt - start_dt).total_seconds()
+        stats = segment.get("time_stats") if isinstance(segment.get("time_stats"), dict) else {}
+        state_seconds = stats.get("state_seconds") if isinstance(stats.get("state_seconds"), dict) else {}
+        engaged = float(state_seconds.get("active_input", 0.0)) + float(
+            state_seconds.get("passive_engaged", 0.0)
+        )
+        has_state_accounting = bool(state_seconds) and duration > 0
+        fraction = engaged / duration if has_state_accounting else 1.0
+        fraction = min(1.0, max(0.0, fraction))
+        weighted.append((overlap_start, overlap_end, fraction))
 
-        start_dt = max(start_dt, day_start)
-        start_dt = min(start_dt, day_end)
+    total_active_seconds = 0.0
+    if weighted:
+        points = sorted({point for start, end, _f in weighted for point in (start, end)})
+        for left, right in zip(points, points[1:]):
+            span = (right - left).total_seconds()
+            if span <= 0:
+                continue
+            midpoint = left + (right - left) / 2
+            fraction = max(
+                (f for s, e, f in weighted if s <= midpoint < e), default=0.0
+            )
+            total_active_seconds += span * fraction
 
-        end_dt = start_dt + timedelta(minutes=30)
-        end_dt = min(end_dt, day_end)
-
-        if start_dt < end_dt:
-            intervals.append((start_dt, end_dt))
-
-    if not intervals:
-        return 0.0, total_seconds / 60.0
-
-    intervals.sort(key=lambda x: x[0])
-
-    merged = []
-    for start, end in intervals:
-        if not merged:
-            merged.append([start, end])
-        else:
-            last_start, last_end = merged[-1]
-            if start <= last_end:
-                merged[-1][1] = max(last_end, end)
-            else:
-                merged.append([start, end])
-
-    total_active_seconds = sum((end - start).total_seconds() for start, end in merged)
     active_minutes = total_active_seconds / 60.0
     inactive_minutes = max(0.0, total_seconds - total_active_seconds) / 60.0
-
     return round(active_minutes, 2), round(inactive_minutes, 2)
 
 
@@ -205,23 +254,11 @@ def get_dashboard_home(now: Optional[datetime] = None) -> dict:
     # Yesterday's summary
     yesterday_summary = summary_store.get_summary_by_period("day", yesterday_str)
 
-    # Today's activity
-    today_logs = activity_store.get_activities_by_date(today_str)
-    mapped_logs = []
-    for log in today_logs:
-        mapped_logs.append(
-            {
-                "activity_id": log.get("activity_id"),
-                "occurred_at": log.get("occurred_at"),
-                "app_name": log.get("app_name"),
-                "window_title": log.get("window_title"),
-                "summary": log.get("summary"),
-                "category": log.get("category"),
-                "keywords": log.get("keywords") or [],
-                "project_id": log.get("project_id"),
-                "project_name": log.get("project_name"),
-            }
-        )
+    # Today's activity (segments are built from observations on demand;
+    # nightly interpretation fills in summaries later)
+    _ensure_day_built(now.date())
+    today_logs = activity_store.get_segments_by_date(today_str)
+    mapped_logs = [_segment_log_view(log) for log in today_logs]
 
     active_mins, inactive_mins = get_day_activity_times(today_logs, today_str, now)
 
@@ -249,8 +286,8 @@ def find_selectable_years() -> list[str]:
             key = row[0]
             if len(key) >= 4 and key[:4].isdigit():
                 years.add(key[:4])
-        # From activity_logs
-        cursor.execute("SELECT DISTINCT activity_date FROM activity_logs")
+        # From activity_segments
+        cursor.execute("SELECT DISTINCT activity_date FROM activity_segments")
         for row in cursor.fetchall():
             key = row[0]
             if len(key) >= 4 and key[:4].isdigit():
@@ -345,7 +382,7 @@ def get_dashboard_browse(
 
             # Activity log dates in that month
             cursor.execute(
-                "SELECT DISTINCT activity_date FROM activity_logs WHERE activity_date LIKE ? ORDER BY activity_date DESC",
+                "SELECT DISTINCT activity_date FROM activity_segments WHERE activity_date LIKE ? ORDER BY activity_date DESC",
                 (f"{month}-%",),
             )
             rows = cursor.fetchall()
@@ -382,24 +419,14 @@ def get_dashboard_browse(
 
 
 def get_dashboard_day_details(target_date_str: str) -> dict:
+    try:
+        _ensure_day_built(datetime.strptime(target_date_str, "%Y-%m-%d").date())
+    except ValueError:
+        pass
     day_summary = summary_store.get_summary_by_period("day", target_date_str)
 
-    logs = activity_store.get_activities_by_date(target_date_str)
-    mapped_logs = []
-    for log in logs:
-        mapped_logs.append(
-            {
-                "activity_id": log.get("activity_id"),
-                "occurred_at": log.get("occurred_at"),
-                "app_name": log.get("app_name"),
-                "window_title": log.get("window_title"),
-                "summary": log.get("summary"),
-                "category": log.get("category"),
-                "keywords": log.get("keywords") or [],
-                "project_id": log.get("project_id"),
-                "project_name": log.get("project_name"),
-            }
-        )
+    logs = activity_store.get_segments_by_date(target_date_str)
+    mapped_logs = [_segment_log_view(log) for log in logs]
 
     active_mins, inactive_mins = get_day_activity_times(logs, target_date_str)
 
@@ -424,6 +451,10 @@ def get_dashboard_stats(
 
     if start_date > end_date:
         raise ValueError("start_date must be before or equal to end_date")
+
+    today = datetime.now(JST).date()
+    if start_date <= today <= end_date:
+        _ensure_day_built(today)
 
     duration = (end_date - start_date).days + 1
 
@@ -507,11 +538,11 @@ def get_dashboard_stats(
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT * FROM activity_logs WHERE activity_date >= ? AND activity_date <= ? ORDER BY occurred_at ASC",
+            "SELECT * FROM activity_segments WHERE activity_date >= ? AND activity_date <= ? ORDER BY start_at ASC",
             (start_date_str, end_date_str),
         )
         for row in cursor.fetchall():
-            act = activity_store.deserialize_activity(row)
+            act = activity_store.deserialize_segment(row)
             d_str = act["activity_date"]
             if d_str not in logs_by_date:
                 logs_by_date[d_str] = []
@@ -572,7 +603,7 @@ def get_dashboard_stats(
         log for day_logs in logs_by_date.values() for log in day_logs
     ]
     for log in all_logs_in_range:
-        occurred_at = log.get("occurred_at")
+        occurred_at = log.get("start_at") or log.get("occurred_at")
         if not occurred_at:
             continue
         try:

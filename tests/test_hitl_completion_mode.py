@@ -52,7 +52,7 @@ def _register_explicit(conn, run_id, questions_data):
 def test_migration_v101_adds_completion_mode_and_defaults_required(test_memory_db_path):
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 101
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 103
         columns = {
             row["name"]: dict(row)
             for row in conn.execute("PRAGMA table_info(hitl_runs);").fetchall()

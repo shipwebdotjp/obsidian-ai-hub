@@ -874,6 +874,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 101:
         run_migration_v102(conn)
 
+    if current_version <= 102:
+        run_migration_v103(conn)
+
     return conn
 
 
@@ -4785,3 +4788,67 @@ def run_migration_v102(conn: sqlite3.Connection) -> None:
         raise
     finally:
         conn.execute("PRAGMA foreign_keys = ON;")
+
+
+def run_migration_v103(conn: sqlite3.Connection) -> None:
+    """Add the canonical ``activity_segments`` table (v103).
+
+    Activity segments are interval records derived deterministically from
+    observations; LLM interpretation is stored alongside the evidence hash
+    that produced it. The legacy ``activity_logs`` table is left untouched:
+    it is no longer read or written by application paths.
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS activity_segments (
+            segment_id TEXT PRIMARY KEY,
+            activity_date TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            duration_seconds REAL NOT NULL DEFAULT 0,
+            primary_app_name TEXT,
+            primary_window_title TEXT,
+            primary_label TEXT,
+            time_stats_json TEXT NOT NULL DEFAULT '{}',
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            evidence_hash TEXT NOT NULL DEFAULT '',
+            segmenter_version INTEGER NOT NULL DEFAULT 1,
+            summary TEXT,
+            category_id TEXT,
+            category TEXT,
+            keywords_json TEXT NOT NULL DEFAULT '[]',
+            project_id INTEGER REFERENCES projects(project_id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'unknown'
+                CHECK (status IN ('known', 'unknown', 'unknown_conflict')),
+            confidence TEXT NOT NULL DEFAULT 'low'
+                CHECK (confidence IN ('high', 'medium', 'low')),
+            unknown_reasons_json TEXT NOT NULL DEFAULT '[]',
+            parallel_activities_json TEXT NOT NULL DEFAULT '[]',
+            interpretation_status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (interpretation_status IN ('pending', 'done', 'failed')),
+            interpretation_attempts INTEGER NOT NULL DEFAULT 0,
+            interpretation_error TEXT,
+            prompt_version TEXT,
+            provider TEXT,
+            model TEXT,
+            interpreted_at TEXT,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_activity_segments_date_start "
+        "ON activity_segments(activity_date, start_at);"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_activity_segments_interp "
+        "ON activity_segments(interpretation_status, activity_date);"
+    )
+    # The v89 backfill call site runs before this table exists; invoke it
+    # again now that activity_segments is present (no-op when empty), scoped
+    # to the new table only so legacy activity_logs stays untouched.
+    from obsidian_ai_hub.planner import categories as category_store
+
+    category_store.backfill_activity_category_ids(conn, tables=("activity_segments",))
+    conn.execute("PRAGMA user_version = 103;")
+    conn.commit()

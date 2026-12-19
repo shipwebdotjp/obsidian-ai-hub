@@ -31,7 +31,7 @@ def mock_dependencies():
 
 def test_prompt_externalization_wiring(mock_dependencies):
     # Test a few modules to ensure they are correctly wired to use the new prompt paths
-    from obsidian_ai_hub import scan_line_inbox, logging_activity, summerize_day
+    from obsidian_ai_hub import scan_line_inbox, summerize_day
     from obsidian_ai_hub.utils import config
 
     # scan_line_inbox
@@ -57,33 +57,6 @@ def test_prompt_externalization_wiring(mock_dependencies):
         assert (
             mock_prompt.render_prompt.call_args[0][0]
             == config.LINE_INBOX_SCAN_PROMPT_PATH
-        )
-
-    # logging_activity
-    with (
-        patch("obsidian_ai_hub.logging_activity.accessibility") as mock_acc,
-        patch("obsidian_ai_hub.logging_activity.NSScreen") as mock_ns,
-        patch("obsidian_ai_hub.logging_activity.img2text") as mock_i2t,
-        patch("obsidian_ai_hub.logging_activity.prompt") as mock_prompt,
-        patch("obsidian_ai_hub.logging_activity.llm_client") as mock_llm,
-        patch("obsidian_ai_hub.logging_activity.capture_screen"),
-        patch("obsidian_ai_hub.logging_activity.get_unique_path"),
-        patch("builtins.open", MagicMock()),
-    ):
-        mock_acc.get_active_window_info.return_value = {
-            "app_name": "Finder",
-            "window_title": "Home",
-        }
-        mock_ns.screens.return_value = []
-        mock_prompt.render_prompt.return_value = "Rendered Prompt"
-        mock_llm.generate_llm_response.return_value = "{}"
-
-        logging_activity.main()
-
-        mock_prompt.render_prompt.assert_called_once()
-        assert (
-            mock_prompt.render_prompt.call_args[0][0]
-            == config.ACTIVITY_CLASSIFICATION_PROMPT_PATH
         )
 
     # summerize_day

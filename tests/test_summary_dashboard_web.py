@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from obsidian_ai_hub import memory
 from obsidian_ai_hub.summary import store as summary_store
-from obsidian_ai_hub.activity import store as activity_store
+from obsidian_ai_hub.activity import segment_store as activity_store
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.web.app import create_app
 
@@ -127,14 +127,14 @@ def test_dashboard_home(loopback_client, clean_summary_env, monkeypatch):
     _seed_day("2026-07-16", "Yesterday Daily")
 
     # Add activity logs for today (2026-07-17)
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-17",
-        occurred_at="2026-07-17T10:00:00",
+        start_at="2026-07-17T10:00:00",
         summary="first log",
     )
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-17",
-        occurred_at="2026-07-17T09:30:00",
+        start_at="2026-07-17T09:30:00",
         summary="second log",
     )
 
@@ -157,9 +157,9 @@ def test_dashboard_home(loopback_client, clean_summary_env, monkeypatch):
 
     today_act = data["today_activity"]
     assert today_act["date"] == "2026-07-17"
-    # 45 minutes active out of 10h15m (615 minutes) total_seconds.
-    assert today_act["active_minutes"] == 45.0
-    assert today_act["inactive_minutes"] == 615.0 - 45.0
+    # Two 15-minute segments are active out of 10h15m (615 minutes).
+    assert today_act["active_minutes"] == 30.0
+    assert today_act["inactive_minutes"] == 615.0 - 30.0
     assert len(today_act["logs"]) == 2
     assert (
         today_act["logs"][0]["summary"] == "second log"
@@ -194,9 +194,9 @@ def test_dashboard_browse_month_level(loopback_client, clean_summary_env):
     _seed_day("2026-07-14", "Day 14")
 
     # Day 2: (only activity log, no summary)
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-15",
-        occurred_at="2026-07-15T10:00:00",
+        start_at="2026-07-15T10:00:00",
         summary="activity log",
     )
 
@@ -366,9 +366,9 @@ def test_dashboard_summaries_get_by_id(loopback_client, clean_summary_env):
 
 def test_dashboard_days_get_details(loopback_client, clean_summary_env):
     _seed_day("2026-07-14", "My Day")
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-14",
-        occurred_at="2026-07-14T09:00:00",
+        start_at="2026-07-14T09:00:00",
         summary="something",
     )
 
@@ -379,7 +379,7 @@ def test_dashboard_days_get_details(loopback_client, clean_summary_env):
     assert data["summary"]["summary"] == "My Day"
     assert len(data["logs"]) == 1
     assert data["logs"][0]["summary"] == "something"
-    assert data["active_minutes"] == 30.0
+    assert data["active_minutes"] == 15.0
 
 
 def test_dashboard_stats_aggregation(loopback_client, clean_summary_env):
@@ -394,8 +394,8 @@ def test_dashboard_stats_aggregation(loopback_client, clean_summary_env):
     _seed_day("2026-07-15", "Day 15", topics=["ソフトウェア開発"], keywords=["baz"])
 
     # Seed activities
-    activity_store.add_activity(
-        activity_date="2026-07-13", occurred_at="2026-07-13T10:00:00", summary="act"
+    activity_store.add_segment(
+        activity_date="2026-07-13", start_at="2026-07-13T10:00:00", summary="act"
     )
 
     res = loopback_client.get(
@@ -418,7 +418,7 @@ def test_dashboard_stats_aggregation(loopback_client, clean_summary_env):
     assert bucket_13["topic_counts"]["健康・医療"] == 1
     assert bucket_13["keyword_counts"]["foo"] == 1
     assert bucket_13["keyword_counts"]["bar"] == 1
-    assert bucket_13["active_minutes"] == 30.0
+    assert bucket_13["active_minutes"] == 15.0
 
 
 def test_get_day_activity_times_future_date(loopback_client, clean_summary_env):
@@ -434,27 +434,27 @@ def test_get_day_activity_times_future_date(loopback_client, clean_summary_env):
 
 
 def test_stats_hourly_category_heatmap(loopback_client, clean_summary_env):
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-13",
-        occurred_at="2026-07-13T10:00:00",
+        start_at="2026-07-13T10:00:00",
         category="開発",
         summary="coding",
     )
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-13",
-        occurred_at="2026-07-13T10:05:00",
+        start_at="2026-07-13T10:05:00",
         category="開発",
         summary="code review",
     )
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-13",
-        occurred_at="2026-07-13T10:10:00",
+        start_at="2026-07-13T10:10:00",
         category="コミュニケーション",
         summary="chat",
     )
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-14",
-        occurred_at="2026-07-14T15:00:00",
+        start_at="2026-07-14T15:00:00",
         category=None,
         summary="uncategorized",
     )
@@ -540,9 +540,9 @@ def test_dashboard_activity_project_association(loopback_client, clean_summary_e
 
     # Seed daily summary and associated activity log
     _seed_day("2026-07-14", "My Associated Day")
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-14",
-        occurred_at="2026-07-14T09:00:00",
+        start_at="2026-07-14T09:00:00",
         summary="something linked to project",
         project_id=123,
     )
@@ -582,9 +582,9 @@ def test_dashboard_home_with_project_association(loopback_client, clean_summary_
     finally:
         conn.close()
 
-    activity_store.add_activity(
+    activity_store.add_segment(
         activity_date="2026-07-14",
-        occurred_at="2026-07-14T09:00:00",
+        start_at="2026-07-14T09:00:00",
         summary="home log with project",
         project_id=456,
     )

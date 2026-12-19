@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from obsidian_ai_hub import memory
-from obsidian_ai_hub.activity import store as activity_store
+from obsidian_ai_hub.activity import segment_store as activity_store
 from obsidian_ai_hub.day_context import service as day_context_service
 from obsidian_ai_hub.memory.extraction import _extract_memory_source_content
 from obsidian_ai_hub.planner import notes as planner_notes
@@ -20,10 +20,10 @@ DAY = "2026-12-17"
 
 
 def _add_activity(conn, occurred_at: str, summary: str, category: str = "設計") -> None:
-    activity_store.add_activity(
+    activity_store.add_segment(
         conn=conn,
         activity_date=occurred_at[:10],
-        occurred_at=occurred_at,
+        start_at=occurred_at,
         app_name="Code",
         summary=summary,
         category=category,
@@ -61,7 +61,7 @@ def test_activity_observations_group_into_blocks(test_memory_db_path):
     try:
         _add_activity(conn, f"{DAY}T10:00:00", "最初の観測")
         _add_activity(conn, f"{DAY}T10:15:00", "最後の観測")
-        _add_activity(conn, f"{DAY}T11:00:00", "別の作業", category="調査")
+        _add_activity(conn, f"{DAY}T11:15:00", "別の作業", category="調査")
         conn.commit()
     finally:
         conn.close()
@@ -72,7 +72,7 @@ def test_activity_observations_group_into_blocks(test_memory_db_path):
     assert len(blocks) == 2
     first = blocks[0]
     assert first["start_at"].startswith(f"{DAY}T10:00:00")
-    # Block end is last observation + 15 minutes (candidate convention).
+    # Block end is the last segment's end.
     assert first["end_at"].startswith(f"{DAY}T10:30:00")
     assert first["detail"] == "最後の観測"
 
@@ -239,7 +239,7 @@ def test_context_truncation_keeps_latest_actual_and_upcoming_plan(
 ):
     conn = memory.get_db_connection()
     try:
-        _add_activity(conn, f"{DAY}T13:40:00", "早い作業")
+        _add_activity(conn, f"{DAY}T13:00:00", "早い作業")
         _add_activity(conn, f"{DAY}T14:15:00", "直近の作業")
         conn.commit()
         time_plans.create_plan(
@@ -252,7 +252,9 @@ def test_context_truncation_keeps_latest_actual_and_upcoming_plan(
         conn.close()
 
     target = datetime(2026, 12, 17, 14, 32, tzinfo=JST)
-    snapshot = day_context_service.build_context_snapshot(target, max_items=2)
+    snapshot = day_context_service.build_context_snapshot(
+        target, before_minutes=120, max_items=2
+    )
 
     assert snapshot.truncated is True
     assert [event.title for event in snapshot.events if event.kind == "planned"] == [

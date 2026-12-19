@@ -58,8 +58,9 @@ _APP_ENV_VARS = [
     "SUMMARIZE_DAY_PROMPT_PATH",
     "SUMMARIZE_WEEK_PROMPT_PATH",
     "SUMMARIZE_MONTH_PROMPT_PATH",
-    "ACTIVITY_CLASSIFICATION_PROMPT_PATH",
+    "ACTIVITY_SEGMENT_INTERPRETATION_PROMPT_PATH",
     "ACTIVITY_PILOT_DIR",
+    "ACTIVITY_EVIDENCE_DIR",
     "LINE_INBOX_SCAN_PROMPT_PATH",
     "MEMORY_EXTRACTOR_PROMPT_PATH",
     "PERSON_MEMORY_EXTRACTOR_PROMPT_PATH",
@@ -296,10 +297,20 @@ class ActivityCameraInferenceConfig:
 
 
 @dataclass(frozen=True)
+class ActivityPresenceConfig:
+    enabled: bool = True
+    interval_seconds: float = 30.0
+    min_confidence: float = 0.5
+    present_hold_seconds: float = 60.0
+    absent_confirm_seconds: float = 60.0
+
+
+@dataclass(frozen=True)
 class ActivityCameraConfig:
     enabled: bool = False
     interval_seconds: float = 300.0
     warmup_frames: int = 2
+    presence: ActivityPresenceConfig = field(default_factory=ActivityPresenceConfig)
     device: ActivityCameraDeviceConfig = field(default_factory=ActivityCameraDeviceConfig)
     inference: ActivityCameraInferenceConfig = field(
         default_factory=ActivityCameraInferenceConfig
@@ -354,6 +365,45 @@ def parse_activity_camera_config(
     )
     warmup_frames = _camera_nonnegative_int(
         raw.get("warmup_frames"), 2, "activity_camera.warmup_frames"
+    )
+
+    presence_raw = raw.get("presence")
+    if presence_raw is None:
+        presence_raw = {}
+    if not isinstance(presence_raw, dict):
+        raise ValueError("activity_camera.presence must be a mapping")
+    presence_enabled = _camera_bool(
+        presence_raw.get("enabled"), True, "activity_camera.presence.enabled"
+    )
+    presence_interval = _camera_positive_number(
+        presence_raw.get("interval_seconds"),
+        30.0,
+        "activity_camera.presence.interval_seconds",
+    )
+    confidence_raw = presence_raw.get("min_confidence")
+    if confidence_raw is None:
+        presence_confidence = 0.5
+    elif isinstance(confidence_raw, bool) or not isinstance(
+        confidence_raw, (int, float)
+    ):
+        raise ValueError("activity_camera.presence.min_confidence must be a number")
+    else:
+        presence_confidence = float(confidence_raw)
+        if not math.isfinite(presence_confidence) or not (
+            0.0 <= presence_confidence <= 1.0
+        ):
+            raise ValueError(
+                "activity_camera.presence.min_confidence must be between 0 and 1"
+            )
+    present_hold = _camera_positive_number(
+        presence_raw.get("present_hold_seconds"),
+        60.0,
+        "activity_camera.presence.present_hold_seconds",
+    )
+    absent_confirm = _camera_positive_number(
+        presence_raw.get("absent_confirm_seconds"),
+        60.0,
+        "activity_camera.presence.absent_confirm_seconds",
     )
 
     device_raw = raw.get("device")
@@ -469,6 +519,13 @@ def parse_activity_camera_config(
         enabled=enabled,
         interval_seconds=interval_seconds,
         warmup_frames=warmup_frames,
+        presence=ActivityPresenceConfig(
+            enabled=presence_enabled,
+            interval_seconds=presence_interval,
+            min_confidence=presence_confidence,
+            present_hold_seconds=present_hold,
+            absent_confirm_seconds=absent_confirm,
+        ),
         device=ActivityCameraDeviceConfig(name=device_name, index=device_index),
         inference=ActivityCameraInferenceConfig(
             enabled=inference_enabled,
@@ -857,6 +914,20 @@ ACTIVITY_CAMERA_CONFIG, ACTIVITY_CAMERA_CONFIG_ERROR = (
 )
 ACTIVITY_CAMERA_FACTS_DIR = ACTIVITY_CAMERA_CONFIG.facts_dir
 
+_ACTIVITY_EVIDENCE_DIR_RAW = _optional_path(
+    "ACTIVITY_EVIDENCE_DIR", "activity_evidence", "dir"
+)
+if IS_TEST_ENV:
+    ACTIVITY_EVIDENCE_DIR = TEST_WORKSPACE / "logs" / "activity_evidence"
+else:
+    ACTIVITY_EVIDENCE_DIR = _ACTIVITY_EVIDENCE_DIR_RAW or (
+        BASE_DIR / "logs" / "activity_evidence"
+    )
+ACTIVITY_EVIDENCE_ENABLED = _bool_value(
+    _config_value("activity_evidence", "enabled", default=True),
+    True,
+)
+
 # Template for weekly notes
 WEEKLY_TEMPLATE_PATH = DAILY_PATH / TEMPLATE_DIR_NAME / WEEKLY_TEMPLATE_FILENAME
 # Template for monthly notes
@@ -1230,15 +1301,15 @@ SUMMARIZE_MONTH_PROMPT_PATH = _optional_path(
 if SUMMARIZE_MONTH_PROMPT_PATH is None:
     SUMMARIZE_MONTH_PROMPT_PATH = BASE_DIR / "config" / "prompts" / "summarize_month.md"
 
-ACTIVITY_CLASSIFICATION_PROMPT_PATH = _optional_path(
-    "ACTIVITY_CLASSIFICATION_PROMPT_PATH",
+ACTIVITY_SEGMENT_INTERPRETATION_PROMPT_PATH = _optional_path(
+    "ACTIVITY_SEGMENT_INTERPRETATION_PROMPT_PATH",
     "llm",
-    "activity_classification",
+    "activity_segment_interpretation",
     "prompt_path",
 )
-if ACTIVITY_CLASSIFICATION_PROMPT_PATH is None:
-    ACTIVITY_CLASSIFICATION_PROMPT_PATH = (
-        BASE_DIR / "config" / "prompts" / "activity_classification.md"
+if ACTIVITY_SEGMENT_INTERPRETATION_PROMPT_PATH is None:
+    ACTIVITY_SEGMENT_INTERPRETATION_PROMPT_PATH = (
+        BASE_DIR / "config" / "prompts" / "activity_segment_interpretation.md"
     )
 
 INBOX_AUDIO_CORRECTION_PROVIDER = str(

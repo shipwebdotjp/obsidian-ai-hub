@@ -17,7 +17,7 @@ import logging
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from statistics import mean, median
@@ -103,6 +103,8 @@ class Sample:
     is_locked: bool = False
     input_event_count: int | None = None
     sampled_at_unix: float | None = None
+    visible_windows: tuple[dict[str, Any], ...] = ()
+    input_counts: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "Sample":
@@ -114,6 +116,14 @@ class Sample:
         window_id = payload.get("window_id")
         input_count = payload.get("input_event_count")
         unix = payload.get("sampled_at_unix")
+        visible_raw = payload.get("visible_windows")
+        visible_windows = (
+            tuple(item for item in visible_raw if isinstance(item, dict))
+            if isinstance(visible_raw, list)
+            else ()
+        )
+        counts_raw = payload.get("input_counts")
+        input_counts = dict(counts_raw) if isinstance(counts_raw, dict) else {}
         return cls(
             sampled_at=sampled_at,
             app_name=_optional_text(payload.get("app_name")),
@@ -125,6 +135,8 @@ class Sample:
                 int(input_count) if isinstance(input_count, (int, float)) else None
             ),
             sampled_at_unix=float(unix) if isinstance(unix, (int, float)) else None,
+            visible_windows=visible_windows,
+            input_counts=input_counts,
         )
 
 
