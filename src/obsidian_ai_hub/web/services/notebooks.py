@@ -360,6 +360,70 @@ def list_sources(notebook_id: str) -> dict:
     return {"items": [_source_item(row) for row in rows]}
 
 
+def get_source_content(notebook_id: str, notebook_source_id: str) -> dict:
+    """Return the readable content of one active Notebook Source.
+
+    The newest ready representation is used (a ready full text wins over an
+    excerpt). Indexed full-text passages are returned for reading and pinning;
+    an excerpt or an unindexed full text falls back to its stored body text.
+    Reading stays allowed for archived Notebooks.
+    """
+    _require_notebook(notebook_id)
+    memberships = notebook_store.list_notebook_sources(notebook_id)
+    membership = next(
+        (
+            row
+            for row in memberships
+            if row["notebook_source_id"] == notebook_source_id
+        ),
+        None,
+    )
+    if membership is None:
+        raise FileNotFoundError(
+            f"notebook source not found: {notebook_source_id}"
+        )
+    source_id = membership["source_id"]
+    conn = get_db_connection()
+    try:
+        ready = notebook_representations.ready_representation(conn, source_id)
+        passages = (
+            notebook_store.list_representation_passages(
+                ready["representation_id"], conn=conn
+            )
+            if ready is not None
+            and ready.get("representation_kind") == "full_text"
+            else []
+        )
+    finally:
+        conn.close()
+
+    body: str | None = None
+    if ready is not None and not passages:
+        content_path = ready.get("content_rel_path")
+        if isinstance(content_path, str) and content_path.strip():
+            try:
+                body = content_store.read_text(content_path)
+            except (OSError, ValueError) as exc:
+                raise FileNotFoundError(
+                    "stored representation content is unreadable"
+                ) from exc
+
+    return {
+        "notebook_source_id": notebook_source_id,
+        "representation": _representation_summary(ready),
+        "body": body,
+        "passages": [
+            {
+                "passage_id": passage["passage_id"],
+                "ordinal": passage["ordinal"],
+                "position_label": passage["position_label"],
+                "text": passage["text"],
+            }
+            for passage in passages
+        ],
+    }
+
+
 def _manual_canonical_key(candidate: dict) -> str:
     """Derive a manual source's identity from the caller's input string.
 

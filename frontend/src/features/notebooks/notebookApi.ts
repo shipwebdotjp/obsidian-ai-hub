@@ -24,6 +24,7 @@ import type {
   NotebookNoteItem,
   NotebookPinnedPassage,
   NotebookProviderSearchResponse,
+  NotebookSourceContentResponse,
   NotebookSourceContextPolicy,
   NotebookSourceItem,
   NotebookStatus,
@@ -88,6 +89,16 @@ export function listNotebookSources(
 ): Promise<{ items: NotebookSourceItem[]; total?: number }> {
   return apiGet<{ items: NotebookSourceItem[]; total?: number }>(
     `${notebookPath(notebookId)}/sources`,
+  );
+}
+
+/** Read one active Notebook Source's ready representation for the viewer. */
+export function getNotebookSourceContent(
+  notebookId: string,
+  notebookSourceId: string,
+): Promise<NotebookSourceContentResponse> {
+  return apiGet<NotebookSourceContentResponse>(
+    `${notebookPath(notebookId)}/sources/${encodeURIComponent(notebookSourceId)}/content`,
   );
 }
 

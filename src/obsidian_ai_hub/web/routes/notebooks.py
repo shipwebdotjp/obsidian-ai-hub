@@ -146,6 +146,19 @@ def list_notebook_sources(notebook_id: str):
         _raise_http(exc)
 
 
+@router.get(
+    "/notebooks/{notebook_id}/sources/{notebook_source_id}/content",
+    response_model=schemas.NotebookSourceContentResponse,
+)
+def get_notebook_source_content(notebook_id: str, notebook_source_id: str):
+    try:
+        return notebook_service.get_source_content(
+            notebook_id, notebook_source_id
+        )
+    except Exception as exc:
+        _raise_http(exc)
+
+
 @router.post(
     "/notebooks/{notebook_id}/sources/register",
     response_model=schemas.NotebookSourceRegisterResponse,

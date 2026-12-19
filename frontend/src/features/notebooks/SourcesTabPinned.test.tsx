@@ -21,6 +21,7 @@ vi.mock("./notebookApi", () => ({
   unpinNotebookPassage: vi.fn(),
   enqueueNotebookFetch: vi.fn(),
   getNotebookFetchJob: vi.fn(),
+  getNotebookSourceContent: vi.fn(),
 }));
 
 import {

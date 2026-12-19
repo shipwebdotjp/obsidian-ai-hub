@@ -624,6 +624,24 @@ def _list_pinned_passages(
     return [_row_to_dict(row, columns) for row in rows]
 
 
+def list_representation_passages(
+    representation_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict]:
+    """List one representation's indexed passages in reading order."""
+    if not isinstance(representation_id, str) or not representation_id.strip():
+        raise ValueError("representation_id must be a non-empty string")
+    with _connection(conn) as (active, _owned):
+        rows = active.execute(
+            f"SELECT {', '.join(_PASSAGE_COLUMNS)} FROM source_passages "
+            "WHERE representation_id = ? "
+            "ORDER BY ordinal ASC, passage_id ASC",
+            (representation_id.strip(),),
+        ).fetchall()
+        return [_row_to_dict(row, _PASSAGE_COLUMNS) for row in rows]
+
+
 def list_pinned_passages(
     notebook_id: str,
     *,

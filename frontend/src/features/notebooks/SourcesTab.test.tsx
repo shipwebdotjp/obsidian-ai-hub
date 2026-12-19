@@ -13,6 +13,8 @@ vi.mock("./notebookApi", () => ({
   addNotebookPastedText: vi.fn(),
   addNotebookWebExtractSource: vi.fn(),
   getNotebookFetchJob: vi.fn(),
+  getNotebookSourceContent: vi.fn(),
+  pinNotebookPassage: vi.fn(),
   registerNotebookSource: vi.fn(),
   removeNotebookSource: vi.fn(),
   searchNotebookProvider: vi.fn(),
@@ -24,6 +26,8 @@ import {
   addNotebookPastedText,
   addNotebookWebExtractSource,
   getNotebookFetchJob,
+  getNotebookSourceContent,
+  pinNotebookPassage,
   registerNotebookSource,
   removeNotebookSource,
   searchNotebookProvider,
@@ -34,6 +38,8 @@ import {
 const mockPaste = vi.mocked(addNotebookPastedText);
 const mockWeb = vi.mocked(addNotebookWebExtractSource);
 const mockGetJob = vi.mocked(getNotebookFetchJob);
+const mockGetContent = vi.mocked(getNotebookSourceContent);
+const mockPin = vi.mocked(pinNotebookPassage);
 const mockRegister = vi.mocked(registerNotebookSource);
 const mockRemove = vi.mocked(removeNotebookSource);
 const mockSearch = vi.mocked(searchNotebookProvider);
@@ -102,6 +108,7 @@ function renderTab(sources: NotebookSourceItem[] = SOURCES) {
 beforeEach(() => {
   vi.clearAllMocks();
   mockPaste.mockResolvedValue({});
+  mockPin.mockResolvedValue({} as never);
   mockRegister.mockResolvedValue({});
   mockRemove.mockResolvedValue(undefined);
   mockUpdatePolicy.mockResolvedValue({});
@@ -338,5 +345,105 @@ describe("SourcesTab", () => {
     ]);
     const row = screen.getByTestId("source-row");
     expect(within(row).queryByTestId("source-fetch")).toBeNull();
+  });
+  it("opens one source inline at a time and shows its stored body", async () => {
+    const user = userEvent.setup();
+    mockGetContent.mockResolvedValue({
+      notebook_source_id: "nbs2",
+      representation: { kind: "excerpt", status: "ready" },
+      body: "保存された抜粋です。",
+      passages: [],
+    });
+    renderTab();
+
+    const rows = screen.getAllByTestId("source-row");
+    await user.click(within(rows[1]!).getByTestId("source-view-toggle"));
+
+    expect(await screen.findByText("保存された抜粋です。")).toBeInTheDocument();
+    expect(mockGetContent).toHaveBeenCalledWith("nb1", "nbs2");
+    expect(rows[1]!.querySelector('[data-testid="source-content"]')).not.toBeNull();
+    expect(rows[0]!.querySelector('[data-testid="source-content"]')).toBeNull();
+
+    await user.click(within(rows[1]!).getByTestId("source-view-toggle"));
+    expect(screen.queryByText("保存された抜粋です。")).not.toBeInTheDocument();
+  });
+
+  it("renders passages in pages and pins a passage from the viewer", async () => {
+    const user = userEvent.setup();
+    const source: NotebookSourceItem = {
+      ...SOURCES[0]!,
+      notebook_source_id: "nbs-passages",
+      representation: {
+        representation_id: "rep1",
+        kind: "full_text",
+        status: "ready",
+      },
+    };
+    const passages = Array.from({ length: 21 }, (_, index) => ({
+      passage_id: `psg${index + 1}`,
+      ordinal: index,
+      position_label: `passage ${index + 1}`,
+      text: `段落${index + 1}の本文`,
+    }));
+    mockGetContent.mockResolvedValue({
+      notebook_source_id: "nbs-passages",
+      representation: { representation_id: "rep1", kind: "full_text", status: "ready" },
+      body: null,
+      passages,
+    });
+    const onChanged = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SourcesTab
+        notebookId="nb1"
+        sources={[source]}
+        pinnedPassages={[]}
+        onChanged={onChanged}
+        notify={vi.fn()}
+      />,
+    );
+
+    const row = screen.getByTestId("source-row");
+    await user.click(within(row).getByTestId("source-view-toggle"));
+    expect(await screen.findByText("段落1の本文")).toBeInTheDocument();
+    expect(screen.getAllByTestId("source-passage")).toHaveLength(20);
+    await user.click(screen.getByTestId("source-content-more"));
+    expect(screen.getAllByTestId("source-passage")).toHaveLength(21);
+
+    await user.click(screen.getAllByTestId("source-passage-pin")[0]!);
+    await waitFor(() => {
+      expect(mockPin).toHaveBeenCalledWith("nb1", "psg1");
+    });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("disables new pins from the viewer on an archived notebook", async () => {
+    const user = userEvent.setup();
+    mockGetContent.mockResolvedValue({
+      notebook_source_id: "nbs1",
+      representation: { kind: "full_text", status: "ready" },
+      body: null,
+      passages: [
+        {
+          passage_id: "psg1",
+          ordinal: 0,
+          position_label: "passage 1",
+          text: "固定確認用の本文",
+        },
+      ],
+    });
+    render(
+      <SourcesTab
+        notebookId="nb1"
+        sources={[SOURCES[0]!]}
+        pinnedPassages={[]}
+        archived
+        onChanged={vi.fn().mockResolvedValue(undefined)}
+        notify={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("source-view-toggle"));
+    await screen.findByText("固定確認用の本文");
+    expect(screen.getByTestId("source-passage-pin")).toBeDisabled();
   });
 });

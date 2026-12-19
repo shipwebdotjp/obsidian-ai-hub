@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, ChevronDown, ExternalLink, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
   addNotebookPastedText,
   addNotebookWebExtractSource,
   enqueueNotebookFetch,
   getNotebookFetchJob,
+  getNotebookSourceContent,
   pinNotebookPassage,
   registerNotebookSource,
   removeNotebookSource,
@@ -30,6 +31,7 @@ import {
   DEFAULT_SOURCE_CONTEXT_POLICY,
   MANUAL_SOURCE_PROVIDER_KIND,
   type NotebookPinnedPassage,
+  type NotebookSourceContentResponse,
   type NotebookSourceContextPolicy,
   type NotebookSourceItem,
   type SourceCandidate,
@@ -39,6 +41,8 @@ import {
 export const NOTEBOOK_BRIEF_MAX_CHARS = 2000;
 /** 貼り付けテキストの上限（API 側の MAX_PASTED_TEXT_BYTES と揃える）。 */
 export const NOTEBOOK_PASTED_TEXT_MAX_BYTES = 1024 * 1024;
+/** 閲覧ビューアーで一度に描画する段落数。 */
+export const SOURCE_PASSAGE_PAGE_SIZE = 20;
 
 const POLICY_OPTIONS: { value: NotebookSourceContextPolicy; label: string }[] = [
   { value: "manual", label: "manual" },
@@ -110,8 +114,22 @@ export interface SourcesTabProps {
   brief?: string;
   /** 固定した段落（詳細 API が返すプレビュー）。 */
   pinnedPassages?: NotebookPinnedPassage[];
+  /** アーカイブ中は新しい段落を固定できない（解除は可能）。 */
+  archived?: boolean;
   onChanged: () => Promise<void> | void;
   notify: (msg: string, kind?: "info" | "error") => void;
+}
+
+interface SourceContentEntry {
+  key: string;
+  loading: boolean;
+  data?: NotebookSourceContentResponse;
+  error?: string;
+}
+
+function sourceContentKey(item: NotebookSourceItem): string {
+  const representation = item.representation;
+  return `${item.notebook_source_id}:${representation?.representation_id ?? ""}:${representation?.kind ?? ""}:${representation?.status ?? ""}`;
 }
 
 interface FetchJobState {
@@ -125,6 +143,7 @@ export default function SourcesTab({
   sources,
   brief = "",
   pinnedPassages = [],
+  archived = false,
   onChanged,
   notify,
 }: SourcesTabProps) {
@@ -181,6 +200,14 @@ export default function SourcesTab({
     useState<NotebookSourceContextPolicy>(DEFAULT_SOURCE_CONTEXT_POLICY);
   const [webSaving, setWebSaving] = useState(false);
 
+  const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
+  const [sourceContents, setSourceContents] = useState<
+    Record<string, SourceContentEntry>
+  >({});
+  const [visiblePassages, setVisiblePassages] = useState<Record<string, number>>(
+    {},
+  );
+
   // 保存済み brief が変わったら下書きも追従する（自分の保存直後は同じ値）。
   // Notebook を切り替えたときは、brief が同じ空文字でも前の下書きを残さない。
   useEffect(() => {
@@ -215,6 +242,9 @@ export default function SourcesTab({
     setWebTitle("");
     setWebPolicy(DEFAULT_SOURCE_CONTEXT_POLICY);
     setWebSaving(false);
+    setExpandedSourceId(null);
+    setSourceContents({});
+    setVisiblePassages({});
   }, [notebookId]);
 
   const clearPollTimer = (sourceId?: string) => {
@@ -247,6 +277,7 @@ export default function SourcesTab({
       (item) => `${item.source.provider_kind}:${item.source.canonical_key}`,
     ),
   );
+  const pinnedIds = new Set(pinnedPassages.map((pin) => pin.passage_id));
   const pinnedBySource = new Map<string, NotebookPinnedPassage[]>();
   for (const pin of pinnedPassages) {
     if (!pin.source_id) continue;
@@ -254,6 +285,73 @@ export default function SourcesTab({
     list.push(pin);
     pinnedBySource.set(pin.source_id, list);
   }
+
+  const loadSourceContent = useCallback(
+    async (item: NotebookSourceItem) => {
+      const sourceKey = item.notebook_source_id;
+      const key = sourceContentKey(item);
+      const generation = pollGeneration.current;
+      setSourceContents((prev) => ({
+        ...prev,
+        [sourceKey]: { key, loading: true },
+      }));
+      try {
+        const data = await getNotebookSourceContent(notebookId, sourceKey);
+        if (generation !== pollGeneration.current) return;
+        setSourceContents((prev) => {
+          const current = prev[sourceKey];
+          if (!current || current.key !== key) return prev;
+          return { ...prev, [sourceKey]: { key, loading: false, data } };
+        });
+      } catch (err) {
+        if (generation !== pollGeneration.current) return;
+        setSourceContents((prev) => {
+          const current = prev[sourceKey];
+          if (!current || current.key !== key) return prev;
+          return {
+            ...prev,
+            [sourceKey]: {
+              key,
+              loading: false,
+              error: errorMessage(err, "資料の本文の読み込みに失敗しました。"),
+            },
+          };
+        });
+      }
+    },
+    [notebookId],
+  );
+
+  const toggleSourceContent = (item: NotebookSourceItem) => {
+    const sourceKey = item.notebook_source_id;
+    if (expandedSourceId === sourceKey) {
+      setExpandedSourceId(null);
+      return;
+    }
+    setExpandedSourceId(sourceKey);
+    const key = sourceContentKey(item);
+    const entry = sourceContents[sourceKey];
+    if (!entry || entry.key !== key) {
+      void loadSourceContent(item);
+    }
+  };
+
+  // 展開中に取得状態が進んで representation が変わったら本文を取り直す。
+  useEffect(() => {
+    if (expandedSourceId === null) return;
+    const item = sources.find(
+      (candidate) => candidate.notebook_source_id === expandedSourceId,
+    );
+    if (!item) {
+      setExpandedSourceId(null);
+      return;
+    }
+    const key = sourceContentKey(item);
+    const entry = sourceContents[expandedSourceId];
+    if (!entry || entry.key !== key) {
+      void loadSourceContent(item);
+    }
+  }, [expandedSourceId, sources, sourceContents, loadSourceContent]);
 
   const refreshAfterAdd = async (generation: number) => {
     try {
@@ -1080,6 +1178,14 @@ export default function SourcesTab({
               const pins = pinnedBySource.get(source.source_id) ?? [];
               const job = fetchJobs[source.source_id];
               const rowBusy = busySourceId === item.notebook_source_id;
+              const isExpanded =
+                expandedSourceId === item.notebook_source_id;
+              const contentEntry = sourceContents[item.notebook_source_id];
+              const contentMatches =
+                contentEntry?.key === sourceContentKey(item);
+              const visibleLimit =
+                visiblePassages[item.notebook_source_id] ??
+                SOURCE_PASSAGE_PAGE_SIZE;
               return (
                 <li
                   key={item.notebook_source_id}
@@ -1104,6 +1210,22 @@ export default function SourcesTab({
                       >
                         {badge.label}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleSourceContent(item)}
+                        aria-expanded={isExpanded}
+                        aria-controls={`source-content-${item.notebook_source_id}`}
+                        data-testid="source-view-toggle"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        {isExpanded ? "閉じる" : "閲覧"}
+                        <ChevronDown
+                          className={`h-3 w-3 transition-transform ${
+                            isExpanded ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleRemove(item)}
@@ -1198,6 +1320,149 @@ export default function SourcesTab({
                       </a>
                     )}
                   </div>
+                  {isExpanded && (
+                    <div
+                      id={`source-content-${item.notebook_source_id}`}
+                      data-testid="source-content"
+                      className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2"
+                    >
+                      {contentEntry?.loading && (
+                        <p className="text-[11px] text-slate-500">
+                          本文を読み込み中…
+                        </p>
+                      )}
+                      {!contentEntry?.loading &&
+                        contentMatches &&
+                        contentEntry?.error && (
+                          <div className="space-y-1">
+                            <p className="rounded border border-rose-200 bg-rose-50 p-2 text-[11px] text-rose-700">
+                              {contentEntry.error}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => void loadSourceContent(item)}
+                              data-testid="source-content-retry"
+                              className="cursor-pointer rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                            >
+                              再読み込み
+                            </button>
+                          </div>
+                        )}
+                      {!contentEntry?.loading &&
+                        contentMatches &&
+                        contentEntry?.data &&
+                        contentEntry.data.passages.length > 0 && (
+                          <div className="space-y-2">
+                            {contentEntry.data.passages
+                              .slice(0, visibleLimit)
+                              .map((passage) => {
+                                const pinned = pinnedIds.has(
+                                  passage.passage_id,
+                                );
+                                const pinDisabled =
+                                  pinBusy !== null ||
+                                  (!pinned && archived);
+                                return (
+                                  <article
+                                    key={passage.passage_id}
+                                    data-testid="source-passage"
+                                    data-passage-id={passage.passage_id}
+                                    className="rounded border border-slate-200 bg-white p-2"
+                                  >
+                                    <div className="mb-1 flex items-center justify-between gap-2">
+                                      <span className="text-[10px] font-semibold text-slate-500">
+                                        {passage.position_label ??
+                                          `passage ${passage.ordinal + 1}`}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          pinned
+                                            ? void handleUnpin(
+                                                passage.passage_id,
+                                              )
+                                            : void handlePin(
+                                                passage.passage_id,
+                                              )
+                                        }
+                                        disabled={pinDisabled}
+                                        title={
+                                          !pinned && archived
+                                            ? "アーカイブ中は段落を固定できません"
+                                            : undefined
+                                        }
+                                        aria-label={
+                                          pinned
+                                            ? "段落の固定を解除"
+                                            : "この段落を固定"
+                                        }
+                                        data-testid="source-passage-pin"
+                                        data-pinned={pinned ? "true" : "false"}
+                                        className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-50 ${
+                                          pinned
+                                            ? "border-slate-800 bg-slate-800 text-white hover:bg-slate-700"
+                                            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                                        }`}
+                                      >
+                                        {pinned ? (
+                                          <PinOff className="h-3 w-3" />
+                                        ) : (
+                                          <Pin className="h-3 w-3" />
+                                        )}
+                                        {pinned ? "固定解除" : "固定"}
+                                      </button>
+                                    </div>
+                                    <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-700">
+                                      {passage.text}
+                                    </p>
+                                  </article>
+                                );
+                              })}
+                            {visibleLimit <
+                              contentEntry.data.passages.length && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setVisiblePassages((prev) => ({
+                                    ...prev,
+                                    [item.notebook_source_id]:
+                                      visibleLimit + SOURCE_PASSAGE_PAGE_SIZE,
+                                  }))
+                                }
+                                data-testid="source-content-more"
+                                className="w-full cursor-pointer rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                              >
+                                さらに表示（残り{" "}
+                                {contentEntry.data.passages.length -
+                                  visibleLimit}
+                                段落）
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      {!contentEntry?.loading &&
+                        contentMatches &&
+                        contentEntry?.data &&
+                        contentEntry.data.passages.length === 0 &&
+                        contentEntry.data.body && (
+                          <p className="whitespace-pre-wrap break-words rounded border border-slate-200 bg-white p-2 text-[11px] leading-relaxed text-slate-700">
+                            {contentEntry.data.body}
+                          </p>
+                        )}
+                      {!contentEntry?.loading &&
+                        contentMatches &&
+                        contentEntry?.data &&
+                        contentEntry.data.passages.length === 0 &&
+                        !contentEntry.data.body && (
+                          <p className="rounded border border-dashed border-slate-200 bg-white p-2 text-[11px] text-slate-500">
+                            閲覧できる本文はありません。
+                            {source.normalized_url
+                              ? "原典のURLから確認してください。"
+                              : ""}
+                          </p>
+                        )}
+                    </div>
+                  )}
                   {pins.length > 0 && (
                     <ul className="space-y-1 rounded border border-slate-100 bg-slate-50 p-2">
                       {pins.map((pin) => (

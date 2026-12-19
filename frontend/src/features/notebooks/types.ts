@@ -117,6 +117,20 @@ export interface NotebookChatItem {
   updated_at: string;
 }
 
+export interface NotebookSourcePassage {
+  passage_id: string;
+  ordinal: number;
+  position_label: string | null;
+  text: string;
+}
+
+export interface NotebookSourceContentResponse {
+  notebook_source_id: string;
+  representation: NotebookRepresentation | null;
+  body: string | null;
+  passages: NotebookSourcePassage[];
+}
+
 export interface NotebookDetailResponse {
   notebook: Notebook;
   sources: NotebookSourceItem[];

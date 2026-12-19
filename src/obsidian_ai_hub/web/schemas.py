@@ -3006,6 +3006,20 @@ class NotebookSourceListResponse(BaseModel):
     items: list[NotebookSourceItem]
 
 
+class NotebookSourcePassage(BaseModel):
+    passage_id: str
+    ordinal: int
+    position_label: Optional[str] = None
+    text: str
+
+
+class NotebookSourceContentResponse(BaseModel):
+    notebook_source_id: str
+    representation: Optional[NotebookRepresentationSummary] = None
+    body: Optional[str] = None
+    passages: list[NotebookSourcePassage] = Field(default_factory=list)
+
+
 class NotebookSourceMembership(BaseModel):
     notebook_source_id: str
     notebook_id: str

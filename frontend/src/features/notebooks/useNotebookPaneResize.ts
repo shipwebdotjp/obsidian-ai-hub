@@ -11,14 +11,14 @@ import {
   type PaneResizeHandleProps,
 } from "../../hooks/usePaneResize";
 
-export const SOURCES_PANE_DEFAULT_WIDTH = 320;
+export const SOURCES_PANE_DEFAULT_WIDTH = 352;
 export const SOURCES_PANE_MIN_WIDTH = 240;
-export const SOURCES_PANE_MAX_WIDTH = 480;
-export const CHATS_PANE_DEFAULT_WIDTH = 360;
+export const SOURCES_PANE_MAX_WIDTH = 600;
+export const CHATS_PANE_DEFAULT_WIDTH = 396;
 export const CHATS_PANE_MIN_WIDTH = 300;
-export const CHATS_PANE_MAX_WIDTH = 560;
+export const CHATS_PANE_MAX_WIDTH = 720;
 /** 3ペイン時に中央（ノート）が確保する最小幅。 */
-export const CENTER_PANE_MIN_WIDTH = 400;
+export const CENTER_PANE_MIN_WIDTH = 320;
 
 const WIDTHS_STORAGE_KEY = "notebooks:pane-widths";
 const KEYBOARD_STEP = 16;

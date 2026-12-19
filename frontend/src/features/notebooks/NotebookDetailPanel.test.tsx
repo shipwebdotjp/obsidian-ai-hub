@@ -181,6 +181,24 @@ describe("NotebookDetailPanel", () => {
     expect(screen.queryByTestId("notebook-meta-toggle")).not.toBeInTheDocument();
   });
 
+  it("does not repeat pane headers below the tabs at narrow width", async () => {
+    widthState.width = 500;
+    renderPanel();
+    await screen.findByTestId("notes-tab");
+
+    expect(
+      screen.getByTestId("notebook-pane-sources").querySelector(
+        '[data-testid="notebook-close-sources"]',
+      ),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("notebook-pane-chats").textContent,
+    ).not.toContain("会話 (1)");
+    expect(
+      screen.getByTestId("notebook-pane-sources").textContent,
+    ).not.toContain("資料 (0)");
+  });
+
   it("uses segmented tabs and defaults to notes at narrow width", async () => {
     widthState.width = 500;
     const user = userEvent.setup();
@@ -229,13 +247,13 @@ describe("NotebookDetailPanel", () => {
     const separators = screen.getAllByRole("separator");
     expect(separators).toHaveLength(2);
     expect(screen.getByTestId("notebook-pane-sources")).toHaveStyle({
-      width: "320px",
+      width: "352px",
     });
 
     separators[0]?.focus();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByTestId("notebook-pane-sources")).toHaveStyle({
-      width: "336px",
+      width: "368px",
     });
   });
 

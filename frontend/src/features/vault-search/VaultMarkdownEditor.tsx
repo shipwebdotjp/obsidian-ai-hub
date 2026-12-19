@@ -13,6 +13,12 @@ import {
 } from "../../api/client";
 import MarkdownPreview from "../../components/MarkdownPreview";
 import { parseNoteContent } from "../../utils/vault";
+import MarkdownCodeEditor from "./MarkdownCodeEditor";
+
+/** 最後の入力から自動保存するまでの待ち時間。 */
+export const AUTOSAVE_IDLE_MS = 1500;
+/** 連続入力中でも自動保存を行う最大間隔。 */
+export const AUTOSAVE_MAX_WAIT_MS = 10000;
 
 export interface VaultMarkdownMeta {
   vaultId: string | null;
@@ -39,6 +45,23 @@ type Mode = "view" | "edit";
 interface DraftEntry {
   content: string;
   revision: string | null;
+}
+
+interface DocumentSnapshot {
+  key: string;
+  path: string;
+  vaultId: string | null;
+  revision: string | null;
+  content: string;
+  draft: string;
+  mode: Mode;
+  saving: boolean;
+  creating: boolean;
+  conflict: string | null;
+  missing: boolean;
+  overwriteNotice: boolean;
+  onSaved?: () => void;
+  notify: (msg: string, kind?: "info" | "error") => void;
 }
 
 function errorStatus(err: unknown): number | null {
@@ -90,6 +113,7 @@ export default function VaultMarkdownEditor({
   const [heldDraftRevision, setHeldDraftRevision] = useState<string | null>(null);
   const [overwriteNotice, setOverwriteNotice] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [storedDraftCount, setStoredDraftCount] = useState(0);
 
   const documentKey = `${vaultId ?? ""}:${relativePath}`;
   const draftsRef = useRef(new Map<string, DraftEntry>());
@@ -102,8 +126,43 @@ export default function VaultMarkdownEditor({
   const editableRef = useRef(editable);
   const onMetaChangeRef = useRef(onMetaChange);
   const onDirtyChangeRef = useRef(onDirtyChange);
+  const resolvedVaultIdRef = useRef(resolvedVaultId);
+  const savingRef = useRef(saving);
+  const creatingRef = useRef(creating);
+  const pathRef = useRef(relativePath);
+  const vaultIdRef = useRef(vaultId);
+  const conflictRef = useRef(conflict);
+  const missingRef = useRef(missing);
+  const overwriteNoticeRef = useRef(overwriteNotice);
+  const onSavedRef = useRef(onSaved);
+  const notifyRef = useRef(notify);
+  const previousDocumentRef = useRef<DocumentSnapshot | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveDraftRef = useRef<
+    (options?: { notifySuccess?: boolean }) => Promise<boolean>
+  >(async () => false);
 
   useLayoutEffect(() => {
+    if (documentKeyRef.current !== documentKey) {
+      previousDocumentRef.current = {
+        key: documentKeyRef.current,
+        path: pathRef.current,
+        vaultId: resolvedVaultIdRef.current ?? vaultIdRef.current ?? null,
+        revision: revisionRef.current,
+        content: contentRef.current,
+        draft: draftRef.current,
+        mode: modeRef.current,
+        saving: savingRef.current,
+        creating: creatingRef.current,
+        conflict: conflictRef.current,
+        missing: missingRef.current,
+        overwriteNotice: overwriteNoticeRef.current,
+        onSaved: onSavedRef.current,
+        notify: notifyRef.current,
+      };
+    }
     documentKeyRef.current = documentKey;
     modeRef.current = mode;
     draftRef.current = draft;
@@ -112,23 +171,87 @@ export default function VaultMarkdownEditor({
     editableRef.current = editable;
     onMetaChangeRef.current = onMetaChange;
     onDirtyChangeRef.current = onDirtyChange;
+    resolvedVaultIdRef.current = resolvedVaultId;
+    savingRef.current = saving;
+    creatingRef.current = creating;
+    pathRef.current = relativePath;
+    vaultIdRef.current = vaultId;
+    conflictRef.current = conflict;
+    missingRef.current = missing;
+    overwriteNoticeRef.current = overwriteNotice;
+    onSavedRef.current = onSaved;
+    notifyRef.current = notify;
   });
+
+  const clearAutosaveTimers = () => {
+    if (idleTimerRef.current !== null) {
+      clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+    if (maxTimerRef.current !== null) {
+      clearTimeout(maxTimerRef.current);
+      maxTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearAutosaveTimers();
+    };
+    // Timer refs are stable; clear on unmount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 対象ノートが変わったら編集状態を持ち越さない。編集中の未保存テキストは
   // パスごとに保持し、同じノートに戻ったときに下書きとして復元できるようにする。
   useEffect(() => {
     const previousKey = previousKeyRef.current;
+    const previous = previousDocumentRef.current;
+    previousDocumentRef.current = null;
     if (
+      previous &&
       previousKey !== documentKey &&
-      modeRef.current === "edit" &&
-      draftRef.current !== contentRef.current
+      previous.mode === "edit" &&
+      previous.draft !== previous.content
     ) {
       draftsRef.current.set(previousKey, {
-        content: draftRef.current,
-        revision: revisionRef.current,
+        content: previous.draft,
+        revision: previous.revision,
       });
+      setStoredDraftCount(draftsRef.current.size);
+      const canFlush =
+        previous.revision !== null &&
+        previous.path !== "" &&
+        previous.conflict === null &&
+        !previous.missing &&
+        !previous.overwriteNotice &&
+        !previous.saving &&
+        !previous.creating;
+      if (canFlush) {
+        void saveVaultFile({
+          ...(previous.vaultId ? { vault_id: previous.vaultId } : {}),
+          path: previous.path,
+          content: previous.draft,
+          expected_revision: previous.revision as string,
+        })
+          .then(() => {
+            const stored = draftsRef.current.get(previousKey);
+            if (stored && stored.content === previous.draft) {
+              draftsRef.current.delete(previousKey);
+              setStoredDraftCount(draftsRef.current.size);
+            }
+            previous.onSaved?.();
+          })
+          .catch((err) => {
+            previous.notify(
+              errorMessage(err, "ノートを切り替える前の保存に失敗しました。"),
+              "error",
+            );
+          });
+      }
     }
     previousKeyRef.current = documentKey;
+    clearAutosaveTimers();
     setMode("view");
     setDraft("");
     setSaveError(null);
@@ -166,9 +289,11 @@ export default function VaultMarkdownEditor({
         setContent(res.content);
         setVaultName(res.vault_name ?? null);
         setResolvedVaultId(res.vault_id ?? vaultId ?? null);
-        setRevision(revisionOrNull(res.revision));        const storedDraft = draftsRef.current.get(documentKey);
+        setRevision(revisionOrNull(res.revision));
+        const storedDraft = draftsRef.current.get(documentKey);
         if (storedDraft !== undefined) {
           draftsRef.current.delete(documentKey);
+          setStoredDraftCount(draftsRef.current.size);
           setHeldDraft(storedDraft.content);
           setHeldDraftRevision(storedDraft.revision);
         }
@@ -190,6 +315,7 @@ export default function VaultMarkdownEditor({
           }
           if (storedDraft !== undefined) {
             draftsRef.current.delete(documentKey);
+            setStoredDraftCount(draftsRef.current.size);
             setDraft(storedDraft.content);
             setHeldDraftRevision(storedDraft.revision);
           }
@@ -227,6 +353,7 @@ export default function VaultMarkdownEditor({
       notify("revision を取得できないため、このノートを編集できません。", "error");
       return;
     }
+    clearAutosaveTimers();
     setDraft(content);
     setSaveError(null);
     setConflict(null);
@@ -235,16 +362,8 @@ export default function VaultMarkdownEditor({
     setMode("edit");
   };
 
-  const cancelEdit = () => {
-    setDraft("");
-    setSaveError(null);
-    setConflict(null);
-    setMissing(false);
-    setOverwriteNotice(false);
-    setMode("view");
-  };
-
   const reloadLatest = () => {
+    clearAutosaveTimers();
     setDraft("");
     setHeldDraft(null);
     setHeldDraftRevision(null);
@@ -258,17 +377,20 @@ export default function VaultMarkdownEditor({
 
   // 削除済みノートの再確認では、入力中の本文を消さずにそのまま残す。
   const reloadMissing = () => {
+    clearAutosaveTimers();
     setMissing(false);
     setSaveError(null);
     reload();
   };
 
   const keepDraft = () => {
+    clearAutosaveTimers();
     setHeldDraft(draft);
-    setHeldDraftRevision(revision);
+    if (!overwriteNotice) setHeldDraftRevision(revision);
     setDraft("");
     setConflict(null);
     setMissing(false);
+    setOverwriteNotice(false);
     setMode("view");
     reload();
   };
@@ -285,12 +407,23 @@ export default function VaultMarkdownEditor({
     setMode("edit");
   };
 
-  const handleSave = async () => {
-    if (saving || revision === null) return;
-    const requestKey = documentKey;
-    const expectedRevision = revision;
-    const targetVaultId = resolvedVaultId;
-    const nextContent = draft;
+  const handleDraftChange = (next: string) => {
+    setDraft(next);
+    if (saveError !== null) setSaveError(null);
+  };
+
+  const saveDraft = async (options?: {
+    notifySuccess?: boolean;
+  }): Promise<boolean> => {
+    if (savingRef.current || creatingRef.current) return false;
+    const expectedRevision = revisionRef.current;
+    if (expectedRevision === null) return false;
+    const nextContent = draftRef.current;
+    if (nextContent === contentRef.current) return true;
+    const requestKey = documentKeyRef.current;
+    const targetVaultId = resolvedVaultIdRef.current;
+    clearAutosaveTimers();
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     setConflict(null);
@@ -298,39 +431,89 @@ export default function VaultMarkdownEditor({
     try {
       const res = await saveVaultFile({
         ...(targetVaultId ? { vault_id: targetVaultId } : {}),
-        path: relativePath,
+        path: pathRef.current,
         content: nextContent,
         expected_revision: expectedRevision,
       });
-      if (documentKeyRef.current !== requestKey) return;
-      draftsRef.current.delete(requestKey);
+      const stored = draftsRef.current.get(requestKey);
+      if (stored && stored.content === nextContent) {
+        draftsRef.current.delete(requestKey);
+        setStoredDraftCount(draftsRef.current.size);
+      }
+      if (documentKeyRef.current !== requestKey) return false;
+      contentRef.current = nextContent;
+      const nextRevision = revisionOrNull(res.revision);
+      revisionRef.current = nextRevision;
       setContent(nextContent);
-      setRevision(revisionOrNull(res.revision));
-      setDraft("");
+      setRevision(nextRevision);
       setHeldDraft(null);
       setHeldDraftRevision(null);
       setOverwriteNotice(false);
       if (res.vault_id) setResolvedVaultId(res.vault_id);
-      setMode("view");
-      notify("ノートを保存しました。", "info");
-      onSaved?.();
+      if (options?.notifySuccess) {
+        notifyRef.current("ノートを保存しました。", "info");
+        onSavedRef.current?.();
+      }
+      return true;
     } catch (err) {
-      if (documentKeyRef.current !== requestKey) return;
+      if (documentKeyRef.current !== requestKey) return false;
       const status = errorStatus(err);
       if (status === 409) {
         setConflict("他の場所でこのノートが変更されています。上書きしていません。");
-        notify("他の場所で変更されています。上書きしていません。", "error");
+        notifyRef.current("他の場所で変更されています。上書きしていません。", "error");
       } else if (status === 404) {
         setMissing(true);
-        notify("ノートが外部で削除されています。", "error");
+        notifyRef.current("ノートが外部で削除されています。", "error");
       } else {
         setSaveError(errorMessage(err, "保存に失敗しました。"));
       }
+      return false;
     } finally {
       if (documentKeyRef.current === requestKey) {
+        savingRef.current = false;
         setSaving(false);
       }
     }
+  };
+  useLayoutEffect(() => {
+    saveDraftRef.current = saveDraft;
+  });
+
+  const endEdit = async () => {
+    if (modeRef.current !== "edit" || savingRef.current || creatingRef.current) {
+      return;
+    }
+    let savedNow = false;
+    if (draftRef.current !== contentRef.current) {
+      if (
+        !missing &&
+        revisionRef.current !== null &&
+        (conflict !== null || overwriteNotice)
+      ) {
+        keepDraft();
+        return;
+      }
+      if (
+        revisionRef.current === null ||
+        conflict !== null ||
+        missing ||
+        overwriteNotice
+      ) {
+        return;
+      }
+      const saved = await saveDraft();
+      if (!saved) return;
+      if (draftRef.current !== contentRef.current) return;
+      savedNow = true;
+    }
+    clearAutosaveTimers();
+    setDraft("");
+    setSaveError(null);
+    setConflict(null);
+    setMissing(false);
+    setOverwriteNotice(false);
+    setMode("view");
+    if (savedNow) onSavedRef.current?.();
   };
 
   const handleCreate = async () => {
@@ -352,6 +535,10 @@ export default function VaultMarkdownEditor({
       });
       if (documentKeyRef.current !== requestKey) return;
       draftsRef.current.delete(requestKey);
+      setStoredDraftCount(draftsRef.current.size);
+      clearAutosaveTimers();
+      contentRef.current = nextContent;
+      revisionRef.current = revisionOrNull(res.revision);
       setContent(nextContent);
       setRevision(revisionOrNull(res.revision));
       setResolvedVaultId(res.vault_id);
@@ -378,14 +565,104 @@ export default function VaultMarkdownEditor({
     }
   };
 
+  const dirty = mode === "edit" && draft !== content;
+  const autosaveAllowed =
+    editable &&
+    mode === "edit" &&
+    revision !== null &&
+    conflict === null &&
+    !missing &&
+    !overwriteNotice &&
+    saveError === null &&
+    !loading;
+
+  useEffect(() => {
+    if (!autosaveAllowed) {
+      clearAutosaveTimers();
+      return;
+    }
+    if (saving || creating) return;
+    if (draftRef.current === contentRef.current) {
+      clearAutosaveTimers();
+      return;
+    }
+    if (idleTimerRef.current !== null) {
+      clearTimeout(idleTimerRef.current);
+    }
+    idleTimerRef.current = setTimeout(() => {
+      idleTimerRef.current = null;
+      void saveDraftRef.current();
+    }, AUTOSAVE_IDLE_MS);
+    if (maxTimerRef.current === null) {
+      maxTimerRef.current = setTimeout(() => {
+        maxTimerRef.current = null;
+        void saveDraftRef.current();
+      }, AUTOSAVE_MAX_WAIT_MS);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    draft,
+    content,
+    mode,
+    editable,
+    revision,
+    conflict,
+    missing,
+    overwriteNotice,
+    saveError,
+    saving,
+    creating,
+    loading,
+    documentKey,
+  ]);
+
+  useEffect(() => {
+    if (!dirty && storedDraftCount === 0 && heldDraft === null) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [dirty, storedDraftCount, heldDraft]);
+
+  const flushAutosaveOnBlur = (event: FocusEvent) => {
+    const nextTarget = event.relatedTarget as Node | null;
+    if (nextTarget && rootRef.current?.contains(nextTarget)) return;
+    if (!autosaveAllowed || saving || creating) return;
+    if (draftRef.current === contentRef.current) return;
+    void saveDraftRef.current();
+  };
+
   const { frontmatter, body } = parseNoteContent(content);
   const saveBlocked =
-    saving || creating || conflict !== null || missing || revision === null;
+    saving ||
+    creating ||
+    conflict !== null ||
+    missing ||
+    revision === null ||
+    !dirty ||
+    loading;
+  const overwritePending = overwriteNotice && dirty && !saveBlocked;
+  let saveLabel = "保存";
+  if (saving) {
+    saveLabel = "保存中…";
+  } else if (!dirty) {
+    saveLabel = "保存済み";
+  } else if (overwritePending) {
+    saveLabel = "上書きして保存";
+  }
+  const endEditBlocked =
+    saving ||
+    creating ||
+    loading ||
+    (dirty &&
+      (revision === null || missing || (conflict !== null && overwriteNotice)));
   const canEdit =
     editable && revision !== null && mode === "view" && !loading && !loadError;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
       {(headerActions || canEdit) && (
         <div
           className={`mb-2 flex flex-wrap items-center gap-2 ${
@@ -543,7 +820,7 @@ export default function VaultMarkdownEditor({
               {!missing && (
                 <button
                   type="button"
-                  onClick={() => void handleSave()}
+                  onClick={() => void saveDraft({ notifySuccess: true })}
                   data-testid="vault-editor-retry"
                   className="mt-1 cursor-pointer rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] text-rose-800 hover:bg-rose-100"
                 >
@@ -553,13 +830,16 @@ export default function VaultMarkdownEditor({
             </div>
           )}
 
-          <textarea
+          <MarkdownCodeEditor
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            readOnly={saving}
-            aria-label="Markdown本文"
-            data-testid="vault-editor-textarea"
-            className="min-h-[16rem] flex-1 resize-y rounded border border-slate-300 p-2 font-mono text-sm text-slate-800 focus:outline-none"
+            onChange={handleDraftChange}
+            ariaLabel="Markdown本文"
+            testId="vault-editor-textarea"
+            autoFocus
+            onBlur={flushAutosaveOnBlur}
+            onSaveShortcut={() => {
+              if (!saveBlocked) void saveDraft({ notifySuccess: true });
+            }}
           />
 
           {overwriteNotice && (
@@ -567,30 +847,42 @@ export default function VaultMarkdownEditor({
               data-testid="vault-editor-overwrite-notice"
               className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
             >
-              この下書きは外部変更前の内容です。保存すると外部の変更を上書きします。
+              <p>この下書きは外部変更前の内容です。保存すると外部の変更を上書きします。</p>
+              <div className="mt-1">
+                <button
+                  type="button"
+                  onClick={keepDraft}
+                  data-testid="vault-editor-overwrite-keep-draft"
+                  className="cursor-pointer rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] text-amber-900 hover:bg-amber-100"
+                >
+                  下書きとして残して終了
+                </button>
+              </div>
             </div>
           )}
 
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={cancelEdit}
-              className="cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+              onClick={() => void endEdit()}
+              disabled={endEditBlocked}
+              data-testid="vault-editor-end-edit"
+              className="cursor-pointer rounded border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              キャンセル
+              編集を終了
             </button>
             <button
               type="button"
-              onClick={() => void handleSave()}
+              onClick={() => void saveDraft({ notifySuccess: true })}
               disabled={saveBlocked}
               data-testid="vault-editor-save"
               className={`cursor-pointer rounded px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 ${
-                overwriteNotice
+                overwritePending
                   ? "bg-amber-600 hover:bg-amber-700"
                   : "bg-blue-600 hover:bg-blue-700"
               }`}
             >
-              {saving ? "保存中…" : overwriteNotice ? "上書きして保存" : "保存"}
+              {saveLabel}
             </button>
           </div>
         </div>

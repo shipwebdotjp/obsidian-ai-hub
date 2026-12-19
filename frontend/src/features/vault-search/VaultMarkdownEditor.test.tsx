@@ -1,7 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import VaultMarkdownEditor from "./VaultMarkdownEditor";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
+import VaultMarkdownEditor, {
+  AUTOSAVE_IDLE_MS,
+  AUTOSAVE_MAX_WAIT_MS,
+} from "./VaultMarkdownEditor";
 
 vi.mock("../../api/client", () => ({
   getVaultFile: vi.fn(),
@@ -55,11 +59,27 @@ function renderEditor(editable = true) {
   return { notify, ...utils };
 }
 
+function editorContent(): string {
+  const editor = screen.getByTestId("vault-editor-textarea");
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error("editor view not found");
+  return view.state.doc.toString();
+}
+
+function replaceEditorContent(content: string) {
+  const editor = screen.getByTestId("vault-editor-textarea");
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error("editor view not found");
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: content },
+  });
+}
+
 async function openEditorAndReplace(content: string) {
   await userEvent.click(await screen.findByTestId("vault-editor-edit"));
-  const textarea = screen.getByTestId("vault-editor-textarea");
-  fireEvent.change(textarea, { target: { value: content } });
-  return textarea;
+  const editor = screen.getByTestId("vault-editor-textarea");
+  replaceEditorContent(content);
+  return editor;
 }
 
 beforeEach(() => {
@@ -77,6 +97,10 @@ beforeEach(() => {
     bytes_written: 4,
     revision: "rev-created",
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("VaultMarkdownEditor", () => {
@@ -106,7 +130,8 @@ describe("VaultMarkdownEditor", () => {
       bytes_written: 4,
       revision: "rev-3",
     });
-    await screen.findByText("v2");
+    await userEvent.click(screen.getByTestId("vault-editor-end-edit"));
+    expect(await screen.findByText("v2")).toBeInTheDocument();
     await openEditorAndReplace("v3");
     await userEvent.click(screen.getByTestId("vault-editor-save"));
 
@@ -130,7 +155,7 @@ describe("VaultMarkdownEditor", () => {
     await userEvent.click(screen.getByTestId("vault-editor-save"));
 
     expect(await screen.findByTestId("vault-editor-conflict")).toBeInTheDocument();
-    expect(screen.getByTestId("vault-editor-textarea")).toHaveValue("my draft");
+    expect(editorContent()).toBe("my draft");
     expect(mockSave).toHaveBeenCalledTimes(1);
 
     await userEvent.click(screen.getByTestId("vault-editor-conflict-reload"));
@@ -162,7 +187,7 @@ describe("VaultMarkdownEditor", () => {
     expect(mockSave).toHaveBeenCalledTimes(1);
 
     await userEvent.click(screen.getByTestId("vault-editor-restore-draft"));
-    expect(screen.getByTestId("vault-editor-textarea")).toHaveValue("my draft");
+    expect(editorContent()).toBe("my draft");
     expect(screen.getByTestId("vault-editor-overwrite-notice")).toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId("vault-editor-save"));
@@ -189,7 +214,8 @@ describe("VaultMarkdownEditor", () => {
     await waitFor(() => {
       expect(mockSave).toHaveBeenCalledTimes(2);
     });
-    expect(await screen.findByText("keep me")).toBeInTheDocument();
+    expect(editorContent()).toBe("keep me");
+    expect(screen.getByTestId("vault-editor-save")).toBeDisabled();
   });
 
   it("offers to create the note when the save target was deleted externally", async () => {
@@ -253,7 +279,7 @@ describe("VaultMarkdownEditor", () => {
     expect(screen.queryByTestId("vault-editor-retry")).not.toBeInTheDocument();
   });
 
-  it("retains an unsaved draft across note switches and restores it on return", async () => {
+  it("flushes pending edits when switching notes", async () => {
     mockGet.mockImplementation((path) =>
       Promise.resolve(
         path === PATH
@@ -271,6 +297,7 @@ describe("VaultMarkdownEditor", () => {
     const { rerender } = renderEditor();
     await screen.findByText("A body");
     await openEditorAndReplace("A draft");
+    expect(screen.getByTestId("vault-editor-save")).toBeEnabled();
 
     rerender(
       <VaultMarkdownEditor
@@ -281,7 +308,14 @@ describe("VaultMarkdownEditor", () => {
       />,
     );
     expect(await screen.findByText("B body")).toBeInTheDocument();
-    expect(screen.queryByTestId("vault-editor-held-draft")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledWith({
+        vault_id: VAULT_ID,
+        path: PATH,
+        content: "A draft",
+        expected_revision: "rev-a",
+      });
+    });
 
     rerender(
       <VaultMarkdownEditor
@@ -291,9 +325,113 @@ describe("VaultMarkdownEditor", () => {
         editable
       />,
     );
+    expect(await screen.findByText("A body")).toBeInTheDocument();
+    expect(screen.queryByTestId("vault-editor-held-draft")).not.toBeInTheDocument();
+  });
+
+  it("retains the previous note's draft when flushing on switch fails", async () => {
+    mockGet.mockImplementation((path) =>
+      Promise.resolve(
+        path === PATH
+          ? fileResponse("A body", "rev-a")
+          : {
+              content: "B body",
+              relative_path: "notes/b.md",
+              vault_id: VAULT_ID,
+              vault_name: "Personal",
+              revision: "rev-b",
+            },
+      ),
+    );
+    mockSave.mockRejectedValueOnce(new Error("offline"));
+
+    const initial = renderEditor();
+    await screen.findByText("A body");
+    await openEditorAndReplace("A draft");
+
+    initial.rerender(
+      <VaultMarkdownEditor
+        relativePath="notes/b.md"
+        vaultId={VAULT_ID}
+        notify={initial.notify}
+        editable
+      />,
+    );
+    expect(await screen.findByText("B body")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      expect(initial.notify).toHaveBeenCalledWith(expect.any(String), "error");
+    });
+
+    initial.rerender(
+      <VaultMarkdownEditor
+        relativePath={PATH}
+        vaultId={VAULT_ID}
+        notify={initial.notify}
+        editable
+      />,
+    );
     expect(await screen.findByTestId("vault-editor-held-draft")).toBeInTheDocument();
     await userEvent.click(screen.getByTestId("vault-editor-restore-draft"));
-    expect(screen.getByTestId("vault-editor-textarea")).toHaveValue("A draft");
+    expect(editorContent()).toBe("A draft");
+  });
+
+  it("keeps editing during autosave and saves edits made while the request is in flight", async () => {
+    let resolveFirst!: (value: {
+      vault_id: string;
+      relative_path: string;
+      bytes_written: number;
+      revision: string;
+    }) => void;
+    mockSave.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+    mockSave.mockResolvedValueOnce({
+      vault_id: VAULT_ID,
+      relative_path: PATH,
+      bytes_written: 4,
+      revision: "rev-3",
+    });
+
+    renderEditor();
+    await userEvent.click(await screen.findByTestId("vault-editor-edit"));
+    vi.useFakeTimers();
+    act(() => replaceEditorContent("first"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS);
+    });
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    const editor = screen.getByTestId("vault-editor-textarea");
+    const view = EditorView.findFromDOM(editor);
+    expect(view?.state.readOnly).toBe(false);
+
+    act(() => replaceEditorContent("second edit"));
+    await act(async () => {
+      resolveFirst({
+        vault_id: VAULT_ID,
+        relative_path: PATH,
+        bytes_written: 4,
+        revision: "rev-2",
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS);
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenLastCalledWith({
+        vault_id: VAULT_ID,
+        path: PATH,
+        content: "second edit",
+        expected_revision: "rev-2",
+      });
+    });
   });
 
   it("ignores a save response that arrives after the selected note changed", async () => {
@@ -348,5 +486,116 @@ describe("VaultMarkdownEditor", () => {
     });
     expect(screen.getByText("B body")).toBeInTheDocument();
     expect(screen.queryByText("A draft")).not.toBeInTheDocument();
+  });
+  it("autosaves after idle, enables the save button while dirty, and stays in edit mode", async () => {
+    renderEditor();
+    await userEvent.click(await screen.findByTestId("vault-editor-edit"));
+    expect(screen.getByTestId("vault-editor-save")).toBeDisabled();
+
+    vi.useFakeTimers();
+    act(() => replaceEditorContent("auto saved"));
+    expect(screen.getByTestId("vault-editor-save")).toBeEnabled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS);
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledWith({
+        vault_id: VAULT_ID,
+        path: PATH,
+        content: "auto saved",
+        expected_revision: "rev-1",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("vault-editor-save")).toBeDisabled();
+    });
+    expect(screen.getByTestId("vault-editor-textarea")).toBeInTheDocument();
+  });
+
+  it("flushes pending edits when focus leaves the editor", async () => {
+    renderEditor();
+    await userEvent.click(await screen.findByTestId("vault-editor-edit"));
+    act(() => replaceEditorContent("blur saved"));
+
+    act(() => {
+      fireEvent.blur(screen.getByTestId("vault-editor-textarea"), {
+        relatedTarget: document.body,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledWith(
+        expect.objectContaining({ content: "blur saved" }),
+      );
+    });
+  });
+
+  it("does not autosave an overwrite-pending draft until the overwrite is explicit", async () => {
+    mockSave.mockRejectedValueOnce(
+      new ApiError(409, "revision mismatch"),
+    );
+    mockGet
+      .mockResolvedValueOnce(fileResponse("mine", "rev-1"))
+      .mockResolvedValueOnce(fileResponse("external", "rev-external"));
+
+    renderEditor();
+    await openEditorAndReplace("my draft");
+    await userEvent.click(screen.getByTestId("vault-editor-save"));
+    await userEvent.click(
+      await screen.findByTestId("vault-editor-conflict-keep-draft"),
+    );
+    await screen.findByText("external");
+    await userEvent.click(screen.getByTestId("vault-editor-restore-draft"));
+    expect(screen.getByTestId("vault-editor-overwrite-notice")).toBeInTheDocument();
+
+    vi.useFakeTimers();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_MAX_WAIT_MS);
+    });
+    vi.useRealTimers();
+    expect(mockSave).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByTestId("vault-editor-save"));
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          content: "my draft",
+          expected_revision: "rev-external",
+        }),
+      );
+    });
+  });
+
+  it("stops autosave after a failure until the next edit or retry", async () => {
+    mockSave.mockRejectedValueOnce(new Error("network down"));
+    renderEditor();
+    await openEditorAndReplace("keep me");
+    await userEvent.click(screen.getByTestId("vault-editor-save"));
+    expect(
+      await screen.findByTestId("vault-editor-save-error"),
+    ).toBeInTheDocument();
+
+    vi.useFakeTimers();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_MAX_WAIT_MS);
+    });
+    expect(mockSave).toHaveBeenCalledTimes(1);
+
+    mockSave.mockResolvedValueOnce({
+      vault_id: VAULT_ID,
+      relative_path: PATH,
+      bytes_written: 4,
+      revision: "rev-2",
+    });
+    act(() => replaceEditorContent("edited again"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS);
+    });
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledTimes(2);
+    });
   });
 });

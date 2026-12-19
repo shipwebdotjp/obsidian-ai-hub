@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -15,7 +15,11 @@ import AgentChatWorkspace from "../agents/AgentChatWorkspace";
 import ChatsTab from "./ChatsTab";
 import NotesTab from "./NotesTab";
 import SourcesTab from "./SourcesTab";
-import { useNotebookPaneResize } from "./useNotebookPaneResize";
+import {
+  CHATS_PANE_DEFAULT_WIDTH,
+  SOURCES_PANE_DEFAULT_WIDTH,
+  useNotebookPaneResize,
+} from "./useNotebookPaneResize";
 import { archiveNotebook, getNotebook, unarchiveNotebook } from "./notebookApi";
 import {
   notebookStatusClassName,
@@ -60,10 +64,6 @@ function bucketForWidth(width: number | null): LayoutBucket {
 function sourcesPaneClassName(bucket: LayoutBucket, open: boolean): string {
   const visibility = open ? "flex" : "hidden";
   if (bucket === "narrow") return `${visibility} w-full`;
-  // 中幅では固定幅、広い幅ではインライン幅（ドラッグ値）を使う。
-  if (bucket === "medium") {
-    return `${visibility} w-[320px] shrink-0 border-r border-slate-200`;
-  }
   return `${visibility} shrink-0 border-r border-slate-200`;
 }
 
@@ -71,9 +71,27 @@ function chatsPaneClassName(bucket: LayoutBucket, open: boolean): string {
   const visibility = open ? "flex" : "hidden";
   if (bucket === "narrow") return `${visibility} w-full`;
   if (bucket === "medium") {
-    return `${visibility} absolute inset-y-0 right-0 z-20 w-[360px] max-w-[85%] border-l border-slate-200 shadow-xl`;
+    return `${visibility} absolute inset-y-0 right-0 z-20 max-w-[85%] border-l border-slate-200 shadow-xl`;
   }
   return `${visibility} shrink-0 border-l border-slate-200`;
+}
+
+function sourcesPaneStyle(
+  bucket: LayoutBucket,
+  width: number,
+): CSSProperties | undefined {
+  if (bucket === "wide") return { width };
+  if (bucket === "medium") return { width: SOURCES_PANE_DEFAULT_WIDTH };
+  return undefined;
+}
+
+function chatsPaneStyle(
+  bucket: LayoutBucket,
+  width: number,
+): CSSProperties | undefined {
+  if (bucket === "wide") return { width };
+  if (bucket === "medium") return { width: CHATS_PANE_DEFAULT_WIDTH };
+  return undefined;
 }
 
 export interface NotebookDetailPanelProps {
@@ -454,16 +472,23 @@ export default function NotebookDetailPanel({
           id="notebook-pane-sources"
           data-testid="notebook-pane-sources"
           aria-label="資料"
-          style={bucket === "wide" ? { width: sourcesWidth } : undefined}
+          style={sourcesPaneStyle(bucket, sourcesWidth)}
           className={`min-h-0 flex-col bg-slate-50 ${sourcesPaneClassName(bucket, sourcesOpen)}`}
         >
-          {paneHeader("資料", detail.sources.length, toggleSources, "notebook-close-sources")}
+          {!isNarrow &&
+            paneHeader(
+              "資料",
+              detail.sources.length,
+              toggleSources,
+              "notebook-close-sources",
+            )}
           <div className="min-h-0 flex-1 overflow-hidden">
             <SourcesTab
               notebookId={notebookId}
               sources={detail.sources}
               brief={detail.notebook.brief ?? ""}
               pinnedPassages={detail.pinned_passages ?? []}
+              archived={isArchived}
               onChanged={load}
               notify={notify}
             />
@@ -510,10 +535,16 @@ export default function NotebookDetailPanel({
           id="notebook-pane-chats"
           data-testid="notebook-pane-chats"
           aria-label="会話"
-          style={bucket === "wide" ? { width: chatsWidth } : undefined}
+          style={chatsPaneStyle(bucket, chatsWidth)}
           className={`min-h-0 flex-col bg-slate-50 ${chatsPaneClassName(bucket, chatsOpen)}`}
         >
-          {paneHeader("会話", detail.chats.length, toggleChats, "notebook-close-chats")}
+          {!isNarrow &&
+            paneHeader(
+              "会話",
+              detail.chats.length,
+              toggleChats,
+              "notebook-close-chats",
+            )}
           <div className="min-h-0 flex-1 overflow-hidden">
             <div className="flex h-full min-h-0 flex-col">
               {activeChat ? (

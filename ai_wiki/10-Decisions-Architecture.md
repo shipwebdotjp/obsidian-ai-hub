@@ -1201,6 +1201,29 @@ Web プロセスの常駐メモリ（Activity Monitor の footprint）が約 1.7
   focused end-to-end backend test を持つ。資料の除外と Notebook archive は可逆な状態に留める。
 - 詳細な段階、API、テスト、運用は [`docs/notebook/plan.md`](../docs/notebook/plan.md) を正とする。
 
+### 追記（2026-12-19）: 資料の本文ビューアーと共通 Markdown エディター（CodeMirror 6・autosave）
+
+- **資料の閲覧**: 登録済み資料の本文を左ペイン内でインライン展開して読めるようにする。対象は
+  その Source の最新の ready な Representation で、ready な `full_text` は索引済み段落を
+  位置ラベル付きで 20 件ずつ表示し、`excerpt` は保存済み抜粋、`reference` など本文なしは
+  メタ情報と原典リンクのみを表示する。過去の旧版は切り替えない。段落カードから既存の `pins`
+  API で固定・解除でき、固定は文脈ポリシーを自動変更しない。アーカイブ済み Notebook でも
+  閲覧と既存固定の解除は許可し、新規固定は拒否する。本文取得は新しい読み取り専用 API
+  （`GET /api/v1/notebooks/{notebook_id}/sources/{notebook_source_id}/content`）経由に限り、
+  content store のパスを UI へ出さない。
+- **共通エディター**: Vault ノートの共通 `VaultMarkdownEditor` を素の textarea から
+  CodeMirror 6 の Markdown ソースエディターへ置き換える。Markdown のテキストを正本のまま扱い、
+  構文ハイライト・行折り返し・Undo/Redo/検索・リテラルタブ入力（`Shift+Tab` でアウトデント、
+  `Esc` 後 `Tab` でフォーカス離脱）・Markdown リスト継続（空項目の Enter で終了）を提供する。
+  WYSIWYG エディター（Milkdown / TipTap 等）は、既存の front matter・revision 照合・
+  下書き・競合処理との整合と依存規模の面で採用しない。
+- **autosave**: 編集モード中は最後の入力から約 1.5 秒後、フォーカス離脱時、連続入力中は
+  最大 10 秒間隔で、取得済み `revision` を `expected_revision` として保存する。保存成功後も
+  編集モードを維持し、保存ボタンのラベルと有効/無効で状態（保存済み・保存中・未保存・
+  上書き待ち）を示す。409/404/通信失敗では自動保存を停止して既存の競合・削除・再試行 UI を
+  維持し、自動リトライしない。競合後に外部変更前の下書きを復元した状態
+  （`overwriteNotice`）では、明示的な「上書きして保存」を押すまで自動保存しない。
+
 ### 追記（2026-12-15）: Source Provider を capability で拡張し、貼り付けテキストは専用 Provider にする
 
 - **決定**: Source Provider の操作可否を `notebooks/providers/registry.py` の capability

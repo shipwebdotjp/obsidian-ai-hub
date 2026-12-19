@@ -29,7 +29,6 @@ from typing import Any
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.notebooks import content_store, ids, notebook_index, representations
 from obsidian_ai_hub.retrieval import indexing
-from obsidian_ai_hub.utils.contained_path import resolve_contained_path
 
 logger = logging.getLogger(__name__)
 
@@ -139,12 +138,7 @@ def _read_representation_text(row: dict) -> str:
     relative_path = row.get("content_rel_path")
     if not isinstance(relative_path, str) or not relative_path.strip():
         raise ValueError("representation has no content_rel_path")
-    target = resolve_contained_path(content_store.content_root(), relative_path)
-    data = target.read_bytes()
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError("representation content is not valid UTF-8") from exc
+    return content_store.read_text(relative_path)
 
 
 def _delete_vectors_best_effort(passage_ids: list[str]) -> None:

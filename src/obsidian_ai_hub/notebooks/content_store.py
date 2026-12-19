@@ -74,3 +74,20 @@ def put_bytes(
         "content_hash": content_hash,
         "size": len(payload),
     }
+
+
+def read_bytes(relative_path: str) -> bytes:
+    """Read immutable bytes stored at *relative_path* inside the store."""
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        raise ValueError("content_rel_path must be a non-empty string")
+    target = resolve_contained_path(content_root(), relative_path)
+    return target.read_bytes()
+
+
+def read_text(relative_path: str) -> str:
+    """Read stored UTF-8 text at *relative_path* from the content store."""
+    data = read_bytes(relative_path)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("stored representation content is not valid UTF-8") from exc
