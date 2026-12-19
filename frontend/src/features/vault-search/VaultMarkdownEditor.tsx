@@ -138,6 +138,8 @@ export default function VaultMarkdownEditor({
   const notifyRef = useRef(notify);
   const previousDocumentRef = useRef<DocumentSnapshot | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const startEditRef = useRef<() => void>(() => {});
+  const endEditRef = useRef<() => Promise<void>>(async () => {});
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveDraftRef = useRef<
@@ -362,6 +364,41 @@ export default function VaultMarkdownEditor({
     setMode("edit");
   };
 
+  useLayoutEffect(() => {
+    startEditRef.current = startEdit;
+  });
+
+  useEffect(() => {
+    if (!editable || loading || loadError || revision === null) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.getModifierState?.("AltGraph")
+      ) {
+        return;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod || !event.altKey || event.shiftKey) return;
+      if (event.code !== "KeyE" && event.key.toLowerCase() !== "e") return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const interactive = target?.closest(
+        "input, textarea, select, [contenteditable='true']",
+      );
+      if (interactive) return;
+      event.preventDefault();
+      if (modeRef.current === "edit") {
+        void endEditRef.current();
+      } else {
+        startEditRef.current();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [editable, loading, loadError, revision]);
+
   const reloadLatest = () => {
     clearAutosaveTimers();
     setDraft("");
@@ -515,6 +552,9 @@ export default function VaultMarkdownEditor({
     setMode("view");
     if (savedNow) onSavedRef.current?.();
   };
+  useLayoutEffect(() => {
+    endEditRef.current = endEdit;
+  });
 
   const handleCreate = async () => {
     if (creating) return;
@@ -839,6 +879,9 @@ export default function VaultMarkdownEditor({
             onBlur={flushAutosaveOnBlur}
             onSaveShortcut={() => {
               if (!saveBlocked) void saveDraft({ notifySuccess: true });
+            }}
+            onTogglePreview={() => {
+              void endEdit();
             }}
           />
 

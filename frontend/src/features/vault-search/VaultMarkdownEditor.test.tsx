@@ -598,4 +598,28 @@ describe("VaultMarkdownEditor", () => {
       expect(mockSave).toHaveBeenCalledTimes(2);
     });
   });
+  it("toggles between edit and preview with Cmd+Alt+E", async () => {
+    renderEditor();
+    expect(await screen.findByText("body")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, {
+      key: "e",
+      code: "KeyE",
+      metaKey: true,
+      altKey: true,
+    });
+    const editor = await screen.findByTestId("vault-editor-textarea");
+    expect(editor).toBeInTheDocument();
+
+    fireEvent.keyDown(screen.getByTestId("vault-editor-save"), {
+      key: "e",
+      code: "KeyE",
+      metaKey: true,
+      altKey: true,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("vault-editor-textarea")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("body")).toBeInTheDocument();
+  });
 });

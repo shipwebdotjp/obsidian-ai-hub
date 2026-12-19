@@ -66,6 +66,7 @@ const sidebars: SidebarsConfig = {
         'features/hitl',
         'features/vault-search',
         'features/notebooks',
+        'features/markdown-editor',
         'features/summary-dashboard',
         'features/people',
         'features/line',

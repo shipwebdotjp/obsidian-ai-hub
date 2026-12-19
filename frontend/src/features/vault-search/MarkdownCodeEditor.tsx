@@ -12,6 +12,7 @@ import {
   history,
   historyKeymap,
   indentLess,
+  indentMore,
   insertTab,
 } from "@codemirror/commands";
 import {
@@ -27,6 +28,14 @@ import {
 } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags } from "@lezer/highlight";
+import {
+  isMarkdownListLine,
+  moveListBlock,
+  toggleBulletList,
+  toggleHeading,
+  toggleInlineMark,
+  toggleTaskList,
+} from "./markdownCommands";
 
 const ExternalSync = Annotation.define<boolean>();
 
@@ -94,6 +103,7 @@ export interface MarkdownCodeEditorProps {
   autoFocus?: boolean;
   onBlur?: (event: FocusEvent) => void;
   onSaveShortcut?: () => void;
+  onTogglePreview?: () => void;
 }
 
 /**
@@ -111,6 +121,7 @@ export default function MarkdownCodeEditor({
   autoFocus = false,
   onBlur,
   onSaveShortcut,
+  onTogglePreview,
 }: MarkdownCodeEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -119,6 +130,7 @@ export default function MarkdownCodeEditor({
   const onChangeRef = useRef(onChange);
   const onBlurRef = useRef(onBlur);
   const onSaveShortcutRef = useRef(onSaveShortcut);
+  const onTogglePreviewRef = useRef(onTogglePreview);
   const readOnlyRef = useRef(readOnly);
   const lastEmittedRef = useRef(value);
 
@@ -127,12 +139,14 @@ export default function MarkdownCodeEditor({
     onChangeRef.current = onChange;
     onBlurRef.current = onBlur;
     onSaveShortcutRef.current = onSaveShortcut;
+    onTogglePreviewRef.current = onTogglePreview;
     readOnlyRef.current = readOnly;
   });
 
   useEffect(() => {
     if (!hostRef.current) return;
     let escapePressed = false;
+    let editorView: EditorView | null = null;
     const tabKeymap = Prec.high(
       keymap.of([
         {
@@ -148,6 +162,11 @@ export default function MarkdownCodeEditor({
             if (escapePressed) {
               escapePressed = false;
               return false;
+            }
+            const { state } = view;
+            if (state.selection.ranges.every((range) => range.empty)) {
+              const line = state.doc.lineAt(state.selection.main.head);
+              if (isMarkdownListLine(line.text)) return indentMore(view);
             }
             return insertTab(view);
           },
@@ -174,23 +193,84 @@ export default function MarkdownCodeEditor({
       ]),
     );
     const releaseEscape = EditorView.domEventHandlers({
-      keydown: (event) => {
-        if (!ESCAPE_RELEASE_KEYS.has(event.key)) {
-          escapePressed = false;
-        }
-        return false;
-      },
       blur: (event) => {
         escapePressed = false;
         if (event instanceof FocusEvent) onBlurRef.current?.(event);
         return false;
       },
     });
+    const customShortcuts = Prec.highest(
+      EditorView.domEventHandlers({
+        keydown: (event) => {
+          if (
+            !editorView ||
+            event.defaultPrevented ||
+            event.isComposing ||
+            event.getModifierState?.("AltGraph")
+          ) {
+            return false;
+          }
+          const target =
+            event.target instanceof HTMLElement ? event.target : null;
+          if (target?.closest("input, textarea, select")) return false;
+          if (!ESCAPE_RELEASE_KEYS.has(event.key)) {
+            escapePressed = false;
+          }
+          const mod = event.metaKey || event.ctrlKey;
+          const alt = event.altKey;
+          const shift = event.shiftKey;
+          const code = event.code;
+          const view = editorView;
+          let handled = false;
+          if (mod && !alt && !shift) {
+            if (code === "KeyB") {
+              handled = toggleInlineMark(view, "**");
+            } else if (code === "KeyI") {
+              handled = toggleInlineMark(view, "*");
+            } else if (code === "KeyL") {
+              handled = toggleTaskList(view);
+            } else if (code === "Period") {
+              handled = toggleBulletList(view);
+            }
+          } else if (mod && alt && !shift) {
+            if (code === "KeyE") {
+              if (onTogglePreviewRef.current) {
+                onTogglePreviewRef.current();
+                handled = true;
+              }
+            } else if (code === "KeyH") {
+              handled = toggleInlineMark(view, "==");
+            } else if (code === "Minus" || code === "NumpadSubtract") {
+              handled = toggleInlineMark(view, "~~");
+            } else {
+              const digit = /^(?:Digit|Numpad)([1-4])$/.exec(code);
+              if (digit) handled = toggleHeading(view, Number(digit[1]));
+            }
+          } else if (!mod && !shift && alt) {
+            if (code === "ArrowUp") {
+              handled = moveListBlock(view, "up");
+            } else if (code === "ArrowDown") {
+              handled = moveListBlock(view, "down");
+            }
+          }
+          if (!handled) return false;
+          event.preventDefault();
+          return true;
+        },
+      }),
+    );
+    const defaultMarkdownKeymap = defaultKeymap.filter(
+      (binding) =>
+        binding.key !== "Mod-i" &&
+        binding.key !== "Alt-ArrowUp" &&
+        binding.key !== "Alt-ArrowDown",
+    );
     const view = new EditorView({
       parent: hostRef.current,
       state: EditorState.create({
         doc: valueRef.current,
         extensions: [
+          customShortcuts,
           tabKeymap,
           releaseEscape,
           history(),
@@ -205,7 +285,11 @@ export default function MarkdownCodeEditor({
           }),
           syntaxHighlighting(markdownHighlightStyle),
           search({ top: true }),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+          keymap.of([
+            ...defaultMarkdownKeymap,
+            ...historyKeymap,
+            ...searchKeymap,
+          ]),
           readOnlyCompartmentRef.current.of([
             EditorState.readOnly.of(readOnlyRef.current),
             EditorView.editable.of(!readOnlyRef.current),
@@ -227,9 +311,11 @@ export default function MarkdownCodeEditor({
         ],
       }),
     });
+    editorView = view;
     viewRef.current = view;
     if (autoFocus) view.focus();
     return () => {
+      editorView = null;
       view.destroy();
       viewRef.current = null;
     };
