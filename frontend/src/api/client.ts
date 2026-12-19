@@ -2153,6 +2153,18 @@ export function importWorkflowDefinition(
   );
 }
 
+export interface LiveInstructionSettings {
+  assistant_name: string;
+  user_name: string;
+  tone: string;
+  speech_pace: string;
+  backchannel_policy: string;
+  interruption_policy: string;
+  patience: string;
+  in_progress_speech: string;
+  extra: string;
+}
+
 export interface LiveStatus {
   enabled: boolean;
   model: string;
@@ -2162,6 +2174,8 @@ export interface LiveStatus {
   max_session_minutes: number;
   max_queued_delegations: number;
   api_key_configured: boolean;
+  voices: string[];
+  instructions: LiveInstructionSettings;
 }
 
 export interface LiveDelegation {
@@ -2203,6 +2217,10 @@ export function createLiveSession(payload: {
   agent_id: string;
   sdp_offer: string;
   idempotency_key: string;
+  voice?: string;
+  speech_eagerness?: string;
+  idle_timeout_s?: number;
+  instructions?: LiveInstructionSettings;
 }): Promise<{
   live_session_id: string;
   agent_id: string;

@@ -1,6 +1,6 @@
 # リアルタイム音声会話（GPT-Live + バックエンド委譲）仕様
 
-Status: Accepted（2026-12-19、v1 未実装）
+Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話設定の上書き対応）
 
 関連:
 - OpenAI リファレンス（取得済み抜粋）: [GPT-Live.md](GPT-Live.md) / [WebRTC.md](WebRTC.md) /
@@ -37,18 +37,18 @@ Status: Accepted（2026-12-19、v1 未実装）
 
 | # | 決定 | 内容・理由 |
 | --- | --- | --- |
-| R1 | 画面 | `/realtime`・ナビ「音声会話」。v1 は音声＋ユーザー/アシスタント別ライブキャプション＋ミュート/終了＋Agent 選択＋実行中タスク一覧/キャンセル＋接続状態 |
+| R1 | 画面 | `/realtime`・ナビ「音声会話」。画面全体を高さ100%に固定し、アシスタント左・自分右の2ペイン（各ペイン独立スクロール、通常チャットの左右配置）＋デスクトップはタスク欄を右サイドバーに常設、モバイルは折りたたみ可能な上部タスクパネル。ステータス行（接続状態・通話時間・利用秒数・非ゼロのタスク数）、ミュート/終了、Agent 選択、実行中タスク一覧/キャンセル、折りたたみ式「会話設定」パネル |
 | R2 | 接続方式 | **統合インターフェース**。ブラウザが SDP offer を自バックエンドへ POST し、バックエンドが API キーで `POST /v1/live/sessions` を呼ぶ。一時トークン（`client_secrets`）は使わない |
 | R3 | 制御経路 | **サイドバンド WebSocket**（`wss://api.openai.com/v1/live/sessions/{session_id}/attach`）。バックエンドが委譲イベント・文字起こし・ライフサイクルを受信し、`thinking/commentary/instructions.append` と `session.close` を送る |
 | R4 | アクション所有権 | キャプション表示・ミュート操作はブラウザ（データチャネル）。委譲処理・ツール実行・永続化・終了はバックエンド（サイドバンド）。同じアクションを両方で実行しない |
-| R5 | Agent 選択 | ページで既存 Agent を選択（前回選択を記憶）。GPT-Live 用 instructions はアプリ固定の日本語音声テンプレート＋Agent 名。Agent の `system_prompt` はバックエンド run にのみ渡す |
+| R5 | Agent 選択・instructions | ページで既存 Agent を選択（前回選択を記憶）。GPT-Live 用 instructions はアプリ固定の日本語テンプレート（委譲ポリシー・Agent 名など）＋ config 既定の可変項目（名前・口調・話速・相づち・割り込み・返答待ち・処理中の話し方・追加指示）＋画面の開始前上書き。Agent の `system_prompt` はバックエンド run にのみ渡す |
 | R6 | Agent セッション | 1ライブ会話につき既存形式の Agent セッションを1つ新規作成（`source='realtime'`）。`delegation.created` ごとにユーザー run を追加し、**委譲は1件ずつ順番に処理** |
 | R7 | 承認・HITL | 既存の承認境界を一切変えない。音声から副作用を確定しない。`waiting_user` / HITL 提案待ちは commentary で画面確認を促し、ページに保留中タスクと既存画面へのリンクを表示。回答・承認は既存 UI（v1 は回答後の結果を音声に返さない） |
 | R8 | 割り込み・終了 | 発話割り込み・新規委譲で実行中 run を自動キャンセルしない。ただし未実行（`queued`）の古い委譲は新しい委譲が来た時点で `cancelled`（`cancel_reason='superseded'`）にしてよい。手動キャンセルあり。終了時は新規委譲を止め、未完了 run を次のツール境界で協調キャンセル（実行済み副作用は保持・再実行しない） |
 | R9 | 進捗 | GPT-Live の自動相づちは抑止しない。裏の事実・進捗は `session.thinking.append`、確定結果は `session.commentary.append` |
-| R10 | セッション設定 | `model: gpt-live-1.2`、日本語 instructions、音声 `harema`、`speech_eagerness: medium`、`wake_policy: speech`、`idle_timeout_s: 60`。自動挨拶なし（初回発話を待つ）。`realtime.*` 設定で上書き可能 |
+| R10 | セッション設定 | `model: gpt-live-1.2`、音声 `harema`、`speech_eagerness: medium`、`wake_policy: speech`、`idle_timeout_s: 60`。自動挨拶なし（初回発話を待つ）。config 既定は `realtime.*` / `realtime.instructions.*` で設定し、`voice`・`speech_eagerness`・`idle_timeout_s`・可変 instructions は開始前に画面でも上書き可能。`model` は config のみ |
 | R11 | 永続化 | 専用のリアルタイム会話記録（OpenAI session ID、Agent ID、Agent session ID、文字起こし断片＋時刻、delegation と run 参照、usage、終了理由・確定状態）を保存。音声は保存しない。v1 は DB 保存のみ |
-| R12 | 画面状態 | `/api/v1/live/sessions/{id}` を1秒間隔でポーリング。キャンセルは `POST .../delegations/{delegation_id}/cancel`、終了は `POST .../close` |
+| R12 | 画面状態 | `/api/v1/live/sessions/{id}` を1秒間隔でポーリング。キャンセルは `POST .../delegations/{delegation_id}/cancel`、終了は `POST .../close`。画面は常時ステータス行（接続状態・通話時間・`usage_seconds`・非ゼロのタスク区分別件数）を表示し、終了後は通話時間・利用秒数・終了理由を残す |
 | R13 | SDK | `openai` パッケージを Live リソース対応版へ **更新** する（2026-12-19 時点の最新 3.74.1 に `openai.resources.live` / `sideband.py` / `types.live` が存在）。Live API は SDK 経由で実装する |
 | R14 | 障害時（サイドバンド・再起動） | 再接続は **3秒以内（リプレイ窓内）のみ**。超えたら `recovery_required` にして継続しない。`realtime_live_sessions` に `owner_instance_id` と `last_event_at` を持ち、起動時 sweep で前インスタンスの非終端セッションを `recovery_required` にする。未完了 Agent run は再実行しない（既存 run worker の起動時 `interrupted` に整合）。lease/fencing token は持たない |
 | R15 | 委譲の一度だけ dispatch | delegation 行を `(live_session_id, delegation_id)` 一意で先に永続化し、既存 `start_queued_run` の idempotency key に `live:{live_session_id}:{delegation_id}` を渡す。`run_id` を記録する。キャンセルは既存 run の `cancelling` → `cancelled` 確定に追従し、run が停止する前に委譲を `cancelled` にしない。汎用 dispatch 状態機械は持たない |
@@ -56,6 +56,7 @@ Status: Accepted（2026-12-19、v1 未実装）
 | R17 | 開始 API・上限 | 開始要求にクライアント生成の `idempotency_key` を必須化し、OpenAI 呼び出し前に `creating` 記録を作る。OpenAI 作成結果が不明な場合は自動リトライせず `failed`（`create_outcome_unknown`）。**全体で同時1ライブセッション**（非終端があれば 409）。`max_session_minutes`（既定60）と `max_queued_delegations`（既定4）を設定化 |
 | R18 | ツール | realtime 経路でも Agent のツールを許可リストに制限しない（利便性優先）。直接副作用ツールも Agent 設定どおり利用可能で、承認は既存の HITL 境界に従う。既存の `ask_user` 無効モード（v1 は音声で追加質問に回答しない）だけ維持する |
 | R19 | 保持・注意書き | transcript の自動削除・削除 UI・Agent セッション削除連動は持たない（保存のみ）。開始前の注意書きも置かない。`store:false` は「OpenAI の録音保存・fork 用保存を有効にしない」意味に限定し、Zero Data Retention を保証しない（OpenAI プロジェクトの Data Controls に従う） |
+| R20 | 会話設定の上書き | 画面の設定は開始前のみ編集可（通話中はロック）で localStorage に記憶し、「設定に戻す」で config 既定へ戻す。ブラウザは構造化された上書き値だけを送り、サーバーが固定テンプレートと選択 Agent 名を合成・検証して OpenAI へ送る。合成後の実効 instructions 全文と構造化上書き JSON を `realtime_live_sessions` に保存する。OpenAI の `voice` / `speech_eagerness` は起動時固定のため途中変更せず、`session.update` は使わない |
 
 ### 決定の根拠（要約）
 
@@ -79,6 +80,11 @@ Status: Accepted（2026-12-19、v1 未実装）
   自動置換は v2 の検討事項に留める。
 - **保持ポリシーを持たない理由**: 個人プロジェクトで音声会話の文字起こしを後から参照・再利用する
   利便性を優先する。音声そのものは保存せず、`store:false` を ZDR と誤解しないよう表現を限定する。
+- **固定 instructions と可変項目を分ける理由**: 委譲ポリシー・結果の推測禁止・シークレット非読み上げ・
+  Agent 名の差し込みは音声会話の動作と安全境界の一部なので画面から消せない。口調・名前・相づち・
+  割り込み・返答待ちなどは config 既定を画面で上書きできるようにし、監査用に実効文面と上書き値を保存する。
+- **会話設定を開始前のみにする理由**: OpenAI の `voice` / `speech_eagerness` / `instructions` は起動時設定で、
+  client delegation では `session.update` による途中変更ができない。変更＝新しいセッション開始として扱う。
 
 ## 3. 用語
 
@@ -91,6 +97,9 @@ Status: Accepted（2026-12-19、v1 未実装）
 | **サイドバンド** | サーバーが同じライブセッションへ接続する制御用 WebSocket。音声メディアは通らない |
 | **待機 (Standby)** | `wake_policy: speech` と `idle_timeout_s` により、無音時に推論を止めて接続を保持する状態 |
 | **確定状態 (finalization)** | `session.closed` を受信して最終 usage と終了理由を確認できたか（`pending` / `confirmed` / `unconfirmed`） |
+| **会話設定 (Session Settings)** | ライブセッション開始時に使う `voice`・`speech_eagerness`・`idle_timeout_s` と可変 instructions 項目の組。config を既定とし、画面の開始前上書きを反映する |
+| **固定 instructions / 可変 instructions** | 固定 instructions はアプリが常に付与する日本語テンプレート（委譲ポリシー・Agent 名など）で編集不可。可変 instructions は名前・口調・話速・相づち・割り込み・返答待ち・処理中の話し方・追加指示の項目 |
+| **通話時間 / 利用秒数** | 通話時間は `started_at` から `ended_at` までの経過時間。利用秒数は OpenAI の `session.usage.updated` の累積 `usage_seconds` |
 
 ## 4. 全体構成
 
@@ -145,11 +154,13 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
 ### 5.1 OpenAI セッション作成パラメータ
 
 `POST /v1/live/sessions` に渡す `session` は以下を基本とする（`audio.format` は WebRTC では省略）。
+`instructions` / `audio.output.voice` / `speech_eagerness` / `idle_timeout_s` には、config 既定に
+画面の開始前上書きを反映した実効値を入れる。
 
 ```json
 {
   "model": "gpt-live-1.2",
-  "instructions": "<アプリ固定の日本語音声テンプレート + 選択 Agent の表示名>",
+  "instructions": "<アプリ固定テンプレート + 可変 instructions + 選択 Agent の表示名>",
   "delegation": {"type": "client"},
   "audio": {"output": {"voice": "harema"}},
   "speech_eagerness": "medium",
@@ -165,21 +176,43 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
   `wake_policy: speech` はユーザー発話まで推論を開始しないため、UI で「話しかけてください」と案内する。
 - `idle_timeout_s` は 5〜60 の整数。既定 60。
 - `vad_threshold` は既定（0.5）を使い、設定化しない。
+- `voice`・`speech_eagerness`・`instructions` は起動時設定のみ。client delegation では途中変更できない
+  （`session.update` は使わない）。画面での変更は次のセッション開始から反映する。
 
-### 5.2 GPT-Live 用 instructions（固定テンプレート）
+### 5.2 GPT-Live 用 instructions（固定部分＋可変部分）
 
-固定テンプレートは日本語で、少なくとも次を含む。Agent の `system_prompt` は含めない
-（業務ルール・ツール仕様はバックエンドに置く）。
+instructions はアプリがサーバー側で組み立てる。Agent の `system_prompt` は含めない
+（業務ルール・ツール仕様はバックエンドに置く）。ブラウザから完成済み instructions 全文は受け取らない。
 
-- 役割: 日本語で話す音声アシスタント。簡潔に自然な相づちで応答する。
-- 委譲ポリシー:
-  - バックエンドへ委譲する: 個人データ・記録・検索・計算・ツール実行・最新情報の確認など、
-    バックエンドの能力が必要な依頼。訂正で進行中タスクの条件が変わる場合。
-  - 委譲しない: 挨拶・雑談・聞き返し・すでに返した結果の繰り返し・バックエンドなしで答えられる質問。
-  - 結果を推測しない。委譲結果が届くまで料金・日時・完了を断定しない。
+**固定部分（config・画面で編集不可）**
+
+- 日本語で話す音声アシスタントであること。
+- `Delegation policy`: バックエンドへ委譲する条件（個人データ・記録・検索・計算・ツール実行・
+  最新情報など、訂正で条件が変わる場合も含む）／委譲しない条件（挨拶・雑談・聞き返し・既出結果の
+  繰り返し・バックエンド不要）／結果を推測しない。
 - 文字起こしは誤りを含みうる。最新の文脈と確認済み結果を使い、不明点は短く確認する。
-- バックエンドから届く `thinking` / `commentary` を区別して扱い、シークレットや長大な構造化データを読み上げない。
-- 選択 Agent の表示名（例: 「バックエンド担当: <Agent 名>」）のみ差し込む。
+- `thinking` は黙って文脈に使い、`commentary` は言い換えて読み上げる。シークレットや長大な
+  構造化データを読み上げない。承認が必要な操作は既存の承認・HITL手順に従う。
+- 選択 Agent の表示名（「バックエンド担当: <Agent 名>」）の差し込み。
+
+**可変部分（config が既定、画面の開始前上書き可）**
+
+| 項目 | 設定キー | 既定値 | 制約 |
+| --- | --- | --- | --- |
+| アシスタント名 | `assistant_name` | `""` | 1行・80文字以内。空なら名前を言及しない |
+| 自分の呼び方 | `user_name` | `""` | 1行・80文字以内。空なら呼び方を指定しない |
+| 口調・性格・振る舞い | `tone` | 簡潔で自然・親しみやすく落ち着いた口調 | 2000文字以内。空なら省略 |
+| 話速（プロンプト指示） | `speech_pace` | `normal` | `slow` / `normal` / `fast` |
+| 相づちポリシー | `backchannel_policy` | `moderate` | `none` / `moderate` / `frequent` / `very_frequent` |
+| 割り込みポリシー | `interruption_policy` | 話し始めたら止まり最後まで聞く | 2000文字以内。空なら省略 |
+| 返答待ち・沈黙時 | `patience` | 沈黙だけで追いかけない | 2000文字以内。空なら省略 |
+| 処理中・委譲中の話し方 | `in_progress_speech` | 短く確認してから待つ | 2000文字以内。空なら省略。v1 はプロンプト指示のみで自動相づちの API 制御は変えない |
+| その他の追加指示 | `extra` | `""` | 4000文字以内。空なら省略 |
+
+- 名前は instructions 内だけで使い、画面の見出し「アシスタント」「あなた」は変えない。
+- 項目を送らない場合は config 既定値を使う。画面で明示的に空にした場合は空として扱い、
+  その指示文を省略する（config 既定へは自動フォールバックしない）。
+- 正式名称の `Backchannel policy` / `Interruption policy` / `Delegation policy` の見出しを維持する。
 
 ## 6. サーバー API
 
@@ -199,10 +232,25 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
   "idle_timeout_s": 60,
   "max_session_minutes": 60,
   "max_queued_delegations": 4,
-  "api_key_configured": true
+  "api_key_configured": true,
+  "voices": ["harema", "shida", "..."],
+  "instructions": {
+    "assistant_name": "",
+    "user_name": "",
+    "tone": "簡潔で自然に話す。親しみやすく落ち着いた口調。",
+    "speech_pace": "normal",
+    "backchannel_policy": "moderate",
+    "interruption_policy": "ユーザーが話し始めたら発話を止め、最後まで聞いてから応答する。",
+    "patience": "質問や回答のあとはユーザーの番として、沈黙だけで追いかけない。",
+    "in_progress_speech": "バックエンドでの処理中は、短く確認してから待つ。",
+    "extra": ""
+  }
 }
 ```
 
+- `instructions` は config 既定値（画面の「設定に戻す」の復帰先）。秘密情報は含まない。
+- `voices` はドキュメント掲載の音声 API 名（画面の候補 datalist）。カスタム音声も入力可能で、
+  サーバーは空でないことだけ検証する。
 - `enabled=false`（設定で無効、または API キー未設定）のときページは開始ボタンを無効化し理由を表示する。
 - `POST /sessions` も同じ条件で `503` を返す。
 
@@ -214,11 +262,30 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
 {
   "agent_id": "agent_...",
   "sdp_offer": "v=0\r\n...",
-  "idempotency_key": "4b0e...（ブラウザが開始試行ごとに生成）"
+  "idempotency_key": "4b0e...（ブラウザが開始試行ごとに生成）",
+  "voice": "harema",
+  "speech_eagerness": "medium",
+  "idle_timeout_s": 60,
+  "instructions": {
+    "assistant_name": "",
+    "user_name": "",
+    "tone": "簡潔で自然に話す。親しみやすく落ち着いた口調。",
+    "speech_pace": "normal",
+    "backchannel_policy": "moderate",
+    "interruption_policy": "ユーザーが話し始めたら発話を止め、最後まで聞いてから応答する。",
+    "patience": "質問や回答のあとはユーザーの番として、沈黙だけで追いかけない。",
+    "in_progress_speech": "バックエンドでの処理中は、短く確認してから待つ。",
+    "extra": ""
+  }
 }
 ```
 
 - `agent_id`: 既存 Agent が存在すること（未知は 404）。
+- `voice` / `speech_eagerness` / `idle_timeout_s` / `instructions`: 任意の開始時上書き。
+  省略または `null` の項目は config 既定値を使う。不正値（空の voice、eagerness 範囲外、
+  `idle_timeout_s` が5〜60の外、instructions の enum・文字数・改行制約違反）は 400 で、
+  `creating` 記録も Agent セッションも作らない。サーバーが固定テンプレートと Agent 名を合成し、
+  実効 instructions と上書き JSON を保存する。
 - `sdp_offer`: 文字列、上限 256KiB。`a=video` 等を含む映像付きオファーは v1 では 400
   （v1 は音声専用設定。映像対応時に拡張）。
 - `idempotency_key`: 必須。1〜128文字の識別子。ブラウザが開始ボタンの1試行ごとに生成し、
@@ -397,7 +464,8 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
 - `session.close`: 終了 API からのみ送る。送信前に `session.closed` 待ちを開始し、WebRTC/データ
   チャネル/サイドバンドを `session.closed` まで維持する。
 - `session.input_audio.mute` / `unmute` はブラウザがデータチャネルで送る（バックエンドからは送らない）。
-- v1 では `session.update` による設定変更・`response.item.create` 等は使わない。
+- v1 では `session.update` による設定変更・`response.item.create` 等は使わない。`voice` / `speech_eagerness` /
+  `instructions` はセッション作成時に固定し、画面から変更した場合は次の開始（新しいセッション）で反映する。
 
 ### 7.4 アクション所有権
 
@@ -492,11 +560,12 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
   実行済みの副作用は保持し、再実行しない。`session.close` 後に到着した委譲イベントは無視する。
   `max_session_minutes` 超過やポーリング90秒途絶による強制終了も同じ手順を使う。
 
-## 9. 永続化スキーマ（スキーマ v102）
+## 9. 永続化スキーマ（スキーマ v104）
 
-既存 `database.py` のマイグレーション方式に従い `run_migration_v102` を追加する。
-`agent_sessions.source` の CHECK 制約に `'realtime'` を追加する（既存の v97 方式に倣いテーブル再構築）。
-`agents/store.py` の `AGENT_SESSION_SOURCES` に `realtime` を追加する。
+既存 `database.py` のマイグレーション方式に従い `run_migration_v102`（リアルタイム系テーブルと
+`agent_sessions.source` の `'realtime'` 追加）および `run_migration_v104`（会話設定スナップショット列の追加）を
+持つ。v104 は `realtime_live_sessions` に `instructions` と `instructions_overrides_json` を追加する
+冪等マイグレーション。`agents/store.py` の `AGENT_SESSION_SOURCES` に `realtime` を追加する。
 
 ### `realtime_live_sessions`
 
@@ -508,7 +577,9 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
 | `openai_session_id` | TEXT UNIQUE | OpenAI の `session.id`（作成成功後に保存、失敗・作成中は NULL。不変・そのまま保持） |
 | `agent_id` | TEXT NOT NULL | 選択 Agent |
 | `agent_session_id` | TEXT NOT NULL | 最初に作った Agent セッション |
-| `model` / `voice` / `speech_eagerness` / `idle_timeout_s` | TEXT/INTEGER | 作成時設定のスナップショット |
+| `model` / `voice` / `speech_eagerness` / `idle_timeout_s` | TEXT/INTEGER | 作成時の実効設定スナップショット（画面上書き反映後） |
+| `instructions` | TEXT | サーバーが合成した実効 instructions 全文（v104） |
+| `instructions_overrides_json` | TEXT | 画面/リクエストで上書きした構造化 instructions 設定の JSON（v104） |
 | `status` | TEXT NOT NULL | `creating` / `starting` / `active` / `standby` / `closing` / `closed` / `failed` / `recovery_required` |
 | `inference_state` | TEXT NOT NULL DEFAULT 'active' | `active` / `standby` |
 | `finalization_state` | TEXT NOT NULL DEFAULT 'pending' | `pending` / `confirmed` / `unconfirmed` |
@@ -561,7 +632,7 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
 
 ## 10. 設定
 
-`config/app.yaml` 相当の `realtime:` セクションと環境変数（既存の `_env_or_config` 方式）。
+`config/config.yml` 相当の `realtime:` セクションと環境変数（既存の `_env_or_config` 方式）。
 API キーは既存の `OPENAI_API_KEY` をそのまま使う（新しいシークレットキーは増やさない）。
 
 | YAML キー | 環境変数 | 既定値 | 制約 |
@@ -573,6 +644,20 @@ API キーは既存の `OPENAI_API_KEY` をそのまま使う（新しいシー�
 | `realtime.idle_timeout_s` | `REALTIME_IDLE_TIMEOUT_S` | `60` | 5〜60 の整数 |
 | `realtime.max_session_minutes` | `REALTIME_MAX_SESSION_MINUTES` | `60` | 正の整数（超過で強制 close） |
 | `realtime.max_queued_delegations` | `REALTIME_MAX_QUEUED_DELEGATIONS` | `4` | 0〜20 の整数 |
+| `realtime.instructions.assistant_name` | `REALTIME_INSTRUCTIONS_ASSISTANT_NAME` | `""` | 1行・80文字以内 |
+| `realtime.instructions.user_name` | `REALTIME_INSTRUCTIONS_USER_NAME` | `""` | 1行・80文字以内 |
+| `realtime.instructions.tone` | `REALTIME_INSTRUCTIONS_TONE` | 簡潔で自然・親しみやすい口調 | 2000文字以内 |
+| `realtime.instructions.speech_pace` | `REALTIME_INSTRUCTIONS_SPEECH_PACE` | `normal` | `slow` / `normal` / `fast` |
+| `realtime.instructions.backchannel_policy` | `REALTIME_INSTRUCTIONS_BACKCHANNEL_POLICY` | `moderate` | `none` / `moderate` / `frequent` / `very_frequent` |
+| `realtime.instructions.interruption_policy` | `REALTIME_INSTRUCTIONS_INTERRUPTION_POLICY` | 最後まで聞いてから応答する | 2000文字以内 |
+| `realtime.instructions.patience` | `REALTIME_INSTRUCTIONS_PATIENCE` | 沈黙だけで追いかけない | 2000文字以内 |
+| `realtime.instructions.in_progress_speech` | `REALTIME_INSTRUCTIONS_IN_PROGRESS_SPEECH` | 短く確認してから待つ | 2000文字以内 |
+| `realtime.instructions.extra` | `REALTIME_INSTRUCTIONS_EXTRA` | `""` | 4000文字以内 |
+
+- `config/config.example.yml` に `realtime:` と `realtime.instructions:` の設定例を記載する。
+- 画面（開始前のみ）で上書きできるのは `voice`・`speech_eagerness`・`idle_timeout_s`・
+  `instructions.*` の可変項目。`model`・`max_session_minutes`・`max_queued_delegations` は config のみ。
+- 画面の上書きはブラウザの localStorage に記憶し、「設定に戻す」で config 既定へ戻す。
 
 固定値（設定化しない）: `wake_policy.type='speech'`、`vad_threshold` 既定、`store=false`、
 サイドバンド再接続 window 3 秒、`session.close` 待ちタイムアウト 15 秒、ポーリング不在クローズ 90 秒、
@@ -585,12 +670,28 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 - ルート: `/realtime`（`ROUTES.REALTIME`）。Sidebar の AIエージェント系の並びに「音声会話」。
 - コンポーネントは `frontend/src/features/realtime/` に置く。
 - 主な要素:
+  - **レイアウト**: 画面全体を高さ100%・ページ自体はスクロールさせない。上部に常時ステータス行・操作・
+    折りたたみ式「会話設定」パネル。デスクトップは左にアシスタントペイン・右に自分の発話ペイン
+    （各ペイン独立スクロール、アシスタントのバブルは左寄せ・自分は右寄せ）＋右端にタスク欄を常設
+    （タスク一覧だけスクロール）。モバイルはタスク欄を折りたたみ可能な上部パネルにし、既定は
+    折りたたみ（件数バッジ表示）で `waiting_user` / HITL 待ちが発生したら自動展開する。発話2ペインは
+    モバイルでは上下に積む（アシスタント上・自分下、各ペイン個別スクロール）。
+  - **自動スクロール**: 各発話ペインは新しい断片で末尾へ追従し、ユーザーが上へスクロールしたら
+    追従を止める（最下部へ戻ったら再開）。
+  - **ステータス行（常時表示）**: 接続状態（待機中／会話中／スタンバイ／終了中／エラー）、
+    通話時間（`started_at` 起点、クライアントで毎秒更新。終了後は `ended_at - started_at`）、
+    利用秒数（`usage_seconds`）、非終端タスクの区分別件数（実行中・待機・確認待ち・キャンセル中）。
+    **0件の区分は表示しない**。未開始時は `待機中 / 00:00 / 利用 0 秒`。終了後は通話時間・利用秒数・
+    終了理由（手動／期限切れ／コンテンツ制限／エラー等）を残し、次の開始でリセットする。
+  - **会話設定パネル**: 上部操作エリアの下の折りたたみ式。開始前（待機中・終了後）のみ編集可で、
+    開始すると自動で閉じ、通話中は開いても編集不可。`voice`（ドキュメント掲載音声名を候補にした
+    datalist 付き自由入力、カスタム音声も許可）、`speech_eagerness`、`idle_timeout_s`（5〜60）、
+    可変 instructions 9項目を編集でき、「設定に戻す」で config 既定へ復帰する。内容は localStorage に記憶。
   - Agent 選択（既存 `GET /api/v1/agents`、前回選択を localStorage に記憶。通話中は変更不可）。
   - 開始 / 終了ボタン、ミュート / ミュート解除ボタン。
-  - 接続状態表示: `待機中（話しかけてください）` / `会話中` / `スタンバイ` / `再接続中` / `終了` / `エラー`。
-  - ライブキャプション: ユーザーとアシスタントを独立したバブル/領域で成長させる
+  - ライブキャプション: アシスタントと自分を独立した領域で成長させる
     （全二重のため重なって伸びる。`start_ms`/`end_ms` で断片をまとめ、既存断片を後から更新する）。
-  - 実行中タスク一覧: 委譲ごとの state、タスク文（短縮表示）、手動キャンセル、`waiting_user` や
+  - 実行中タスク一覧: 委譲ごとの state、タスク文（折り返し表示）、手動キャンセル、`waiting_user` や
     HITL 提案待ちの既存画面へのリンク（`/hitl` または対象 Agent セッション画面）。
   - エラー表示（作成失敗、権限拒否、接続切断、セッション終了理由）。
 
@@ -603,7 +704,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 - `navigator.mediaDevices.getUserMedia({audio:true})` → `RTCPeerConnection` 作成 →
   `createDataChannel("oai-events")`（ハンドラーを `setRemoteDescription` 前に登録）→
   音声トラック追加（`addTrack`）→ `createOffer` → `setLocalDescription` → ICE 収集完了を待つ。
-- バックエンドへ `POST /api/v1/live/sessions`（`agent_id`, `sdp_offer`, `idempotency_key`）。
+- バックエンドへ `POST /api/v1/live/sessions`（`agent_id`, `sdp_offer`, `idempotency_key` に加え、
+  画面の実効会話設定 `voice` / `speech_eagerness` / `idle_timeout_s` / `instructions`）。
   返却の `sdp_answer` を `setRemoteDescription({type:"answer", sdp})`。
 - 開始前の注意書き（OpenAI 送信・保存の説明）は置かない（不要と決定）。
 - データチャネルで `session.started` を受けるまでコマンドを送らない（`session.start` は送らない）。
@@ -618,7 +720,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 
 - 作成後、1秒間隔で `GET /api/v1/live/sessions/{id}` を呼ぶ（ハートビート兼用）。画面非表示中も
   通話中は継続する。終端状態（`closed` / `failed` / `recovery_required`）で停止し、ピア接続・
-  データチャネル・マイクトラックを解放する。
+  データチャネル・マイクトラックを解放する。終端スナップショットは画面に保持し、通話時間・利用秒数・
+  終了理由の表示に使う（新しい開始時にクリアする）。
 - `recovery_required` は「接続を継続できない」エラーとして表示し、新しい開始導線のみ出す。
 - 「終了」: `POST .../close` → 返却/ポーリングの終端を確認 → マイクトラック停止・ピア接続 close・
   データチャネル close。万一 close API が失敗してもブラウザ側のトラックは解放し、サーバー
@@ -641,6 +744,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 | 設定無効 / API キー未設定 | status で表示、`POST /sessions` は 503。UI は理由を表示 |
 | 開始要求の二重クリック / 同一キー再送 | 既存レコードの状態を返す（新規セッションを作らない） |
 | 別キーで非終端セッションが存在 | 409（`active_session_exists` と既存 `live_session_id`）。新規作成しない |
+| 会話設定の上書きが不正（voice 空・eagerness 範囲外・idle_timeout_s 範囲外・instructions 制約違反） | 400。`creating` 記録・Agent セッションを作らず、OpenAI も呼ばない |
 | OpenAI セッション作成失敗 | 502（エラー要約をログ、記録は `failed`）。ブラウザはマイク・ピア接続を解放 |
 | OpenAI 作成結果が不明（タイムアウト等） | 自動リトライしない。記録を `failed`（`create_outcome_unknown`）にして 502。UI で明示し再開始はユーザー操作 |
 | サイドバンド attach 失敗 | 3秒以内の短期リトライ後、失敗なら `session.close` best-effort → `failed`・502 |
@@ -687,7 +791,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 
 | 段階 | 正本・入力 | 機械可読な識別子 | 永続化 | 停止・失敗時 | 不可逆操作 |
 | --- | --- | --- | --- | --- | --- |
-| 開始要求 | Bearer 認証済みリクエスト、`agent_id`、SDP offer、`idempotency_key` | `idempotency_key`、新規 `rts_...`、`asess_...` | OpenAI 呼び出し前に `realtime_live_sessions`（`creating`） | 設定不正 400/503、未知 Agent 404、映像付き SDP 400、同時1セッション違反 409、同一キーは既存を返す | なし（`creating` 行・Agent セッション行は作られる） |
+| 開始要求 | Bearer 認証済みリクエスト、`agent_id`、SDP offer、`idempotency_key`、任意の会話設定上書き | `idempotency_key`、新規 `rts_...`、`asess_...` | OpenAI 呼び出し前に `realtime_live_sessions`（`creating`、実効設定・合成 instructions・上書き JSON） | 設定・上書き不正 400/503、未知 Agent 404、映像付き SDP 400、同時1セッション違反 409、同一キーは既存を返す | なし（`creating` 行・Agent セッション行は作られる） |
 | OpenAI セッション作成 | サーバー設定スナップショット、API キー | `openai_session_id` | 成功後に記録へ保存 | 明示失敗は 502・`failed`。結果不明は自動リトライせず `failed`（`create_outcome_unknown`）・ピア接続は確立しない | 外部送信・課金（初期化15秒分） |
 | サイドバンド接続 | `openai_session_id`、API キー | `openai_session_id` | 接続状態は DB/メモリ、`last_event_at` | 3秒以内の短期リトライ後失敗なら `session.close` best-effort、`failed`・502 | OpenAI セッション制御 |
 | 会話中（イベント受信） | サイドバンドイベント | `event_id`、`delegation.id` | transcript 断片・委譲行・`conversation_revision` | 重複は `event_id` / `delegation.id` で排除。3秒超の切断・再起動は `recovery_required` にして継続しない。例外は記録して継続 | 外部送信（音声・文字起こし） |
@@ -711,6 +815,9 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 - OpenAI Live クライアント／サイドバンドを薄いアダプタ境界としてモックし、以下を検証する:
   - `POST /live/sessions` の設定生成（model / voice / speech_eagerness / delegation client /
     wake_policy / idle_timeout_s / store:false）、Bearer トークン認証、503/404/400、SDP answer 返却。
+  - 会話設定の上書き: `voice` / `speech_eagerness` / `idle_timeout_s` / `instructions.*` が OpenAI 設定と
+    DB スナップショットへ反映されること、省略時は config 既定、明示的な空欄が保持されること、
+    不正値は 400 で記録も OpenAI 呼び出しも作られないこと、status が既定値と instructions を返すこと。
   - 開始 API: `idempotency_key` 必須、同一キー再送で新規作成しないこと、OpenAI 呼び出し前に
     `creating` 行が存在すること、同時1セッション制約の 409、`create_outcome_unknown` で自動リトライ
     しないこと。
@@ -732,7 +839,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   - キャンセル（queued 即時 / running 協調）、終了 API（`session.close` → `session.closed` 待ち、
     タイムアウトで `unconfirmed`・`failed`、usage 保存）、最大セッション時間による強制 close、
     ウォッチドッグ。
-  - 設定検証、status の秘密非公開、DB マイグレーション v102 の冪等性。
+  - 設定検証、status の秘密非公開、DB マイグレーション v102・v104 の冪等性。
 - サイドバンドの実接続は「OpenAI への外部送信を伴う不可逆操作」なので、隔離された単体シナリオで
   実 OpenAI（またはローカル偽サーバー）を使って1本の E2E バックエンドシナリオを用意する:
   セッション作成 → 委譲 → 結果返送 → 終了確認（`finalization_state='confirmed'`）、
@@ -743,7 +850,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 - `RTCPeerConnection` / `getUserMedia` / `fetch` をモックし、状態遷移（creating→starting→active→standby→closing→closed、
   failed / recovery_required）、開始試行の idempotency key 再利用と 409 / `create_outcome_unknown` 表示、
   キャプションの話者別グループ化と断片更新、ミュートの ack 待ちと失敗復帰、ポーリング停止・
-  終了時のトラック解放、Agent 選択記憶、エラー表示を検証する。
+  終了時のトラック解放、Agent 選択記憶、エラー表示、会話設定の localStorage 記憶とリセット、
+  画面の上書きが開始 API に渡ること、タスク数 0 件の非表示を検証する。
 - 実際の UI 表示は手動確認する（ブラウザ E2E は作らない）。
 
 ### 動作確認
@@ -760,7 +868,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   `openai.types.live` の実際の API 名・イベント名は更新後に型定義で確認してから実装する。
 - **バックエンド**: `src/obsidian_ai_hub/realtime/`（薄い CLI/Web ラッパーの規約どおり、ロジックは
   サブパッケージへ）
-  - `config.py`（設定解決・検証）、`instructions.py`（固定テンプレート）
+  - `config.py`（設定解決・検証・会話設定の上書き解決）、`instructions.py`（固定テンプレート＋可変項目の合成）
   - `client.py`（OpenAI セッション作成・サイドバンド接続の SDK ラッパー。テストで差し替え可能に）
   - `manager.py`（ライブセッションの状態機械・イベントループ・3秒以内の再接続・起動時 sweep・
     ウォッチドッグ。所有判定は既存 `runs/instance.py` の `get_instance_id()`）
@@ -768,13 +876,15 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
     `start_queued_run` の idempotency key による run 起動・append 送信）
   - `store.py`（専用テーブル操作）、`service.py`（API 向けユースケース）
   - `web/routes/realtime.py`（`/live` 系ルート、`web/api.py` に登録。薄いラッパー）
-  - `database.py` に v102 マイグレーション、`agents/store.py` に `realtime` source 追加、
+  - `database.py` に v102・v104 マイグレーション、`agents/store.py` に `realtime` source 追加、
     `agents/runtime.py` に realtime 実行向け `ask_user` 無効モード（既定挙動は不変）
 - **フロントエンド**: `frontend/src/features/realtime/`（ページ・WebRTC フック・キャプション・
-  タスク一覧・ポーリング）、`api/client.ts` に live API クライアント、`constants/routes.ts` に
+  タスク一覧・ポーリング・ステータス行・会話設定パネル・レスポンシブレイアウト）、
+  `api/client.ts` に live API クライアント、`constants/routes.ts` に
   `REALTIME`、`App.tsx`・`Sidebar.tsx` にルート/ナビ追加。
-- **設定・ドキュメント**: `utils/config.py` に `realtime.*`（`max_session_minutes` /
-  `max_queued_delegations` を含む）、`user-guide/docs/` に音声会話ページの使い方
+- **設定・ドキュメント**: `config/config.example.yml` に `realtime.*` / `realtime.instructions.*`、
+  `utils/config.py` に `realtime.*`（`max_session_minutes` / `max_queued_delegations` /
+  instructions 環境変数を含む）、`user-guide/docs/` に音声会話ページの使い方
   （マイク権限、通話操作、エージェント選択、HITL は既存画面で確認すること）を追記する
   （実装時。README には詳細を書かない）。
 

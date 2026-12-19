@@ -539,7 +539,7 @@ def test_store_uses_the_migrated_application_db(test_memory_db_path):
         version = conn.execute("PRAGMA user_version;").fetchone()[0]
     finally:
         conn.close()
-    assert version == 103
+    assert version == 104
 
 
 def test_archived_notebook_keeps_existing_memberships_readable(conn):

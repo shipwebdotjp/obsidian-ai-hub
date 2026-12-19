@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   ApiError,
@@ -10,6 +10,7 @@ import {
   getLiveStatus,
   listAgents,
   type LiveDelegation,
+  type LiveInstructionSettings,
   type LiveSessionSnapshot,
   type LiveStatus,
 } from "../../api/client";
@@ -19,7 +20,107 @@ import { getErrorMessage } from "../../utils/error";
 
 const AGENT_STORAGE_KEY = "obsidian-ai-hub:realtime-agent-id";
 const SESSION_STORAGE_KEY = "obsidian-ai-hub:realtime-live-session-id";
+const SETTINGS_STORAGE_KEY = "obsidian-ai-hub:realtime-settings";
 const TERMINAL = new Set(["closed", "failed", "recovery_required"]);
+
+const FALLBACK_VOICES = ["harema", "shida"];
+const IDLE_TIMEOUT_MIN = 5;
+const IDLE_TIMEOUT_MAX = 60;
+
+const EAGERNESS_OPTIONS = ["low", "medium", "high"];
+const SPEECH_PACE_OPTIONS = ["slow", "normal", "fast"];
+const BACKCHANNEL_OPTIONS = ["none", "moderate", "frequent", "very_frequent"];
+
+const FALLBACK_INSTRUCTIONS: LiveInstructionSettings = {
+  assistant_name: "",
+  user_name: "",
+  tone: "簡潔で自然に話す。親しみやすく落ち着いた口調。",
+  speech_pace: "normal",
+  backchannel_policy: "moderate",
+  interruption_policy: "ユーザーが話し始めたら発話を止め、最後まで聞いてから応答する。",
+  patience: "質問や回答のあとはユーザーの番として、沈黙だけで追いかけない。",
+  in_progress_speech: "バックエンドでの処理中は、短く確認してから待つ。",
+  extra: "",
+};
+
+interface SessionSettings {
+  voice: string;
+  speech_eagerness: string;
+  idle_timeout_s: number;
+  instructions: LiveInstructionSettings;
+}
+
+const FALLBACK_SETTINGS: SessionSettings = {
+  voice: "harema",
+  speech_eagerness: "medium",
+  idle_timeout_s: 60,
+  instructions: FALLBACK_INSTRUCTIONS,
+};
+
+function settingsFromStatus(status: LiveStatus): SessionSettings {
+  const instructions = { ...FALLBACK_INSTRUCTIONS, ...(status.instructions || {}) };
+  return {
+    voice: status.voice || FALLBACK_SETTINGS.voice,
+    speech_eagerness: status.speech_eagerness || FALLBACK_SETTINGS.speech_eagerness,
+    idle_timeout_s: status.idle_timeout_s || FALLBACK_SETTINGS.idle_timeout_s,
+    instructions,
+  };
+}
+
+export function sanitizeSettings(raw: unknown, defaults: SessionSettings): SessionSettings {
+  if (!raw || typeof raw !== "object") return defaults;
+  const r = raw as Record<string, unknown>;
+  const ri = (r.instructions && typeof r.instructions === "object"
+    ? r.instructions
+    : {}) as Record<string, unknown>;
+  const str = (value: unknown, fallback: string) =>
+    typeof value === "string" ? value : fallback;
+
+  const rawVoice = str(r.voice, defaults.voice).trim();
+  const voice = rawVoice || defaults.voice;
+  const rawEagerness = str(r.speech_eagerness, defaults.speech_eagerness);
+  const speech_eagerness = EAGERNESS_OPTIONS.includes(rawEagerness)
+    ? rawEagerness
+    : defaults.speech_eagerness;
+  const rawIdle =
+    typeof r.idle_timeout_s === "number"
+    || (typeof r.idle_timeout_s === "string" && r.idle_timeout_s.trim() !== "")
+      ? Number(r.idle_timeout_s)
+      : NaN;
+  const idle_timeout_s = Number.isFinite(rawIdle)
+    ? Math.min(IDLE_TIMEOUT_MAX, Math.max(IDLE_TIMEOUT_MIN, Math.round(rawIdle)))
+    : defaults.idle_timeout_s;
+
+  const instructions: LiveInstructionSettings = { ...defaults.instructions };
+  for (const key of Object.keys(instructions) as (keyof LiveInstructionSettings)[]) {
+    if (typeof ri[key] === "string") instructions[key] = ri[key] as string;
+  }
+  if (!SPEECH_PACE_OPTIONS.includes(instructions.speech_pace)) {
+    instructions.speech_pace = defaults.instructions.speech_pace;
+  }
+  if (!BACKCHANNEL_OPTIONS.includes(instructions.backchannel_policy)) {
+    instructions.backchannel_policy = defaults.instructions.backchannel_policy;
+  }
+  return { voice, speech_eagerness, idle_timeout_s, instructions };
+}
+
+function readStoredSettings(defaults: SessionSettings): SessionSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    return sanitizeSettings(JSON.parse(raw), defaults);
+  } catch {
+    return defaults;
+  }
+}
+
+function persistSettings(settings: SessionSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    /* ignore storage failures */
+  }
+}
 
 interface CaptionSegment {
   speaker: "user" | "assistant";
@@ -28,15 +129,39 @@ interface CaptionSegment {
   endMs: number;
 }
 
-function statusLabel(snapshot: LiveSessionSnapshot | null, started: boolean): string {
-  if (!snapshot) return started ? "接続中" : "待機中";
-  if (snapshot.status === "recovery_required") return "エラー（復旧できません）";
-  if (snapshot.status === "failed") return "エラー";
-  if (snapshot.status === "closed") return "終了";
-  if (snapshot.status === "closing") return "終了中";
-  if (snapshot.inference_state === "standby") return "スタンバイ（話しかけてください）";
-  if (snapshot.status === "active") return "会話中";
-  return "待機中（話しかけてください）";
+export function formatDuration(totalSeconds: number): string {
+  const total = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const mm = String(minutes).padStart(2, "0");
+  const ss = String(seconds).padStart(2, "0");
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function statusLabel(snapshot: LiveSessionSnapshot | null, phase: "idle" | "starting" | "active" | "closing"): string {
+  if (phase === "starting") return "接続中";
+  if (phase === "closing") return "終了中";
+  if (phase === "active") {
+    if (snapshot?.inference_state === "standby") return "スタンバイ（話しかけてください）";
+    if (snapshot?.status === "active") return "会話中";
+    return "待機中（話しかけてください）";
+  }
+  if (snapshot?.status === "recovery_required") return "エラー（復旧できません）";
+  if (snapshot?.status === "failed") return "エラー";
+  if (snapshot?.status === "closed") return "終了";
+  return "待機中";
+}
+
+export function endReasonLabel(snapshot: LiveSessionSnapshot | null): string | null {
+  if (!snapshot || !TERMINAL.has(snapshot.status)) return null;
+  if (snapshot.status === "recovery_required") return "復旧できません";
+  if (snapshot.close_reason === "close_requested") return "手動で終了";
+  if (snapshot.close_reason === "expired") return "期限切れ";
+  if (snapshot.close_reason === "content") return "コンテンツ制限";
+  if (snapshot.error === "close_unconfirmed") return "終了の確定に失敗";
+  if (snapshot.status === "failed" || snapshot.error) return "エラー";
+  return null;
 }
 
 function delegationLabel(d: LiveDelegation): string {
@@ -52,16 +177,133 @@ function delegationLabel(d: LiveDelegation): string {
   }
 }
 
+function CaptionPane({
+  title,
+  speaker,
+  captions,
+  emptyText,
+}: {
+  title: string;
+  speaker: "user" | "assistant";
+  captions: CaptionSegment[];
+  emptyText: string;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (captions.length === 0) {
+      stickToBottomRef.current = true;
+      el.scrollTop = 0;
+      return;
+    }
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [captions]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+  };
+
+  return (
+    <section aria-label={title} className="flex min-h-0 flex-1 flex-col rounded border border-slate-200 bg-white">
+      <h2 className="shrink-0 border-b border-slate-100 px-3 py-2 text-sm font-medium">{title}</h2>
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3"
+      >
+        {captions.length === 0 ? (
+          <p className="text-sm text-slate-400">{emptyText}</p>
+        ) : (
+          captions.map((caption, index) => (
+            <div
+              key={index}
+              className={`flex ${speaker === "user" ? "justify-end" : "justify-start"}`}
+            >
+              <p
+                className={`max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${
+                  speaker === "user"
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-900"
+                }`}
+              >
+                {caption.text}
+              </p>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+function TaskList({
+  delegations,
+  onCancel,
+}: {
+  delegations: LiveDelegation[];
+  onCancel: (delegationId: string) => void;
+}) {
+  if (delegations.length === 0) {
+    return <p className="text-sm text-slate-400">タスクはありません。</p>;
+  }
+  return (
+    <ul className="space-y-2">
+      {delegations.map((d) => (
+        <li key={d.delegation_id} className="rounded border border-slate-100 p-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{delegationLabel(d)}</span>
+            {(d.status === "queued" || d.status === "running" || d.status === "waiting_user" || d.status === "cancelling") && (
+              <button
+                type="button"
+                className="cursor-pointer underline"
+                onClick={() => onCancel(d.delegation_id)}
+              >
+                キャンセル
+              </button>
+            )}
+          </div>
+          {(d.task_text || d.error) && (
+            <p className="mt-1 break-words text-slate-600">{d.task_text || d.error}</p>
+          )}
+          <div className="mt-1 flex flex-wrap gap-3">
+            {d.hitl_run_id && <Link className="underline" to={ROUTES.HITL}>確認画面へ</Link>}
+            {d.status === "waiting_user" && d.agent_session_id && (
+              <Link
+                className="underline"
+                to={`${ROUTES.AGENTS}?session_id=${encodeURIComponent(d.agent_session_id)}`}
+              >
+                Agent 画面へ
+              </Link>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export default function RealtimePage() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState<string>("");
   const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
+  const [settings, setSettings] = useState<SessionSettings>(FALLBACK_SETTINGS);
+  const [defaultSettings, setDefaultSettings] = useState<SessionSettings | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<LiveSessionSnapshot | null>(null);
   const [captions, setCaptions] = useState<CaptionSegment[]>([]);
   const [phase, setPhase] = useState<"idle" | "starting" | "active" | "closing">("idle");
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [conflictSessionId, setConflictSessionId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -75,6 +317,8 @@ export default function RealtimePage() {
 
   const enabled = Boolean(liveStatus?.enabled && liveStatus?.api_key_configured);
   const inCall = phase === "starting" || phase === "active";
+  const polling = phase !== "idle";
+  const settingsEditable = phase === "idle";
 
   useEffect(() => {
     let cancelled = false;
@@ -83,6 +327,9 @@ export default function RealtimePage() {
         const [status, agentRes] = await Promise.all([getLiveStatus(), listAgents()]);
         if (cancelled) return;
         setLiveStatus(status);
+        const defaults = settingsFromStatus(status);
+        setDefaultSettings(defaults);
+        setSettings(readStoredSettings(defaults));
         setAgents(agentRes.agents);
         const remembered = localStorage.getItem(AGENT_STORAGE_KEY);
         const initial = agentRes.agents.find((a) => a.agent_id === remembered)?.agent_id
@@ -94,6 +341,17 @@ export default function RealtimePage() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (phase !== "idle") setSettingsOpen(false);
+  }, [phase]);
+
+  useEffect(() => {
+    if (!polling) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [polling]);
 
   const cleanupMedia = useCallback(() => {
     mutePendingRef.current.clear();
@@ -109,22 +367,32 @@ export default function RealtimePage() {
     startedRef.current = false;
   }, []);
 
+  useEffect(() => {
+    if (phase !== "closing") return;
+    const timer = window.setTimeout(() => {
+      cleanupMedia();
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      liveIdRef.current = null;
+      setPhase("idle");
+      setError("終了の確認にタイムアウトしました。サーバー側で自動終了します。");
+    }, 20000);
+    return () => window.clearTimeout(timer);
+  }, [phase, cleanupMedia]);
+
   const handleChannelMessage = useCallback((event: MessageEvent) => {
     let msg: Record<string, unknown>;
     try { msg = JSON.parse(String(event.data)); } catch { return; }
     const type = String(msg.type || "");
     if (type === "session.started") {
       startedRef.current = true;
-      setPhase("active");
+      setPhase((prev) => (prev === "starting" ? "active" : prev));
       return;
     }
     if (type === "session.closed") {
       cleanupMedia();
-      setPhase("idle");
-      setSnapshot(null);
       setMuted(false);
-      sessionStorage.removeItem(SESSION_STORAGE_KEY);
-      liveIdRef.current = null;
+      // Keep polling until the server snapshot records the terminal state.
+      setPhase((prev) => (prev === "starting" || prev === "active" ? "closing" : prev));
       return;
     }
     if (type === "session.input_transcript.delta" || type === "session.output_transcript.delta") {
@@ -174,10 +442,22 @@ export default function RealtimePage() {
 
   const start = useCallback(async () => {
     if (!enabled || !agentId || phase === "starting") return;
+    const voice = settings.voice.trim();
+    const idleTimeout = Number(settings.idle_timeout_s);
+    if (!voice) {
+      setError("声（voice）を入力してください。");
+      return;
+    }
+    if (!Number.isFinite(idleTimeout) || !Number.isInteger(idleTimeout) || idleTimeout < IDLE_TIMEOUT_MIN || idleTimeout > IDLE_TIMEOUT_MAX) {
+      setError(`待機タイムアウトは${IDLE_TIMEOUT_MIN}〜${IDLE_TIMEOUT_MAX}の整数で入力してください。`);
+      return;
+    }
     const attempt = ++attemptRef.current;
     const stale = () => attemptRef.current !== attempt;
     setError(null);
     setConflictSessionId(null);
+    setSnapshot(null);
+    setCaptions([]);
     setPhase("starting");
     try {
       const previousId = sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -199,9 +479,23 @@ export default function RealtimePage() {
         if (pc.connectionState === "failed") {
           setError("接続が切断されました。通話を終了します。");
           const id = liveIdRef.current;
-          if (id) void closeLiveSession(id).catch(() => undefined);
           cleanupMedia();
-          setPhase("idle");
+          if (id) {
+            setPhase("closing");
+            void closeLiveSession(id)
+              .then((snap) => {
+                if (liveIdRef.current === id) setSnapshot(snap);
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                if (liveIdRef.current !== id) return;
+                sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                liveIdRef.current = null;
+                setPhase("idle");
+              });
+          } else {
+            setPhase("idle");
+          }
         }
       };
       const channel = pc.createDataChannel("oai-events");
@@ -237,7 +531,13 @@ export default function RealtimePage() {
       const attemptKey = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
       localStorage.setItem(AGENT_STORAGE_KEY, agentId);
       const created = await createLiveSession({
-        agent_id: agentId, sdp_offer: localSdp, idempotency_key: attemptKey,
+        agent_id: agentId,
+        sdp_offer: localSdp,
+        idempotency_key: attemptKey,
+        voice,
+        speech_eagerness: settings.speech_eagerness,
+        idle_timeout_s: idleTimeout,
+        instructions: settings.instructions,
       });
       if (stale()) {
         void closeLiveSession(created.live_session_id).catch(() => undefined);
@@ -277,26 +577,35 @@ export default function RealtimePage() {
         setError(getErrorMessage(e, "エラーが発生しました。"));
       }
     }
-  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, phase]);
+  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, phase, settings]);
 
   const end = useCallback(async () => {
-    attemptRef.current += 1;
-    setPhase("closing");
+    const attempt = ++attemptRef.current;
+    const stale = () => attemptRef.current !== attempt;
     const id = liveIdRef.current || sessionStorage.getItem(SESSION_STORAGE_KEY);
-    // Release the microphone immediately; the server close runs afterwards.
+    // Release the microphone immediately; wait for the server close to finish.
     cleanupMedia();
-    setPhase("idle");
-    setSnapshot(null);
-    liveIdRef.current = null;
+    setMuted(false);
     if (id) {
-      try { await closeLiveSession(id); } catch { setError("終了の確認に失敗しました。サーバー側で自動終了します。"); }
+      setPhase("closing");
+      try {
+        const snap = await closeLiveSession(id);
+        if (stale()) return;
+        setSnapshot(snap);
+      } catch {
+        if (stale()) return;
+        setError("終了の確認に失敗しました。サーバー側で自動終了します。");
+      }
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
     }
+    if (stale()) return;
+    liveIdRef.current = null;
+    setPhase("idle");
   }, [cleanupMedia]);
 
   // Polling heartbeat.
   useEffect(() => {
-    if (!inCall) return;
+    if (!polling) return;
     let stopped = false;
     let inFlight = false;
     let failures = 0;
@@ -311,12 +620,13 @@ export default function RealtimePage() {
         if (failures > 0) setError(null);
         failures = 0;
         setSnapshot(snap);
-        if (snap.status === "active") {
+        if (snap.status === "active" || snap.status === "standby") {
           startedRef.current = true;
-          setPhase("active");
+          setPhase((prev) => (prev === "starting" ? "active" : prev));
         }
         if (TERMINAL.has(snap.status)) {
           cleanupMedia();
+          setMuted(false);
           setPhase("idle");
           sessionStorage.removeItem(SESSION_STORAGE_KEY);
           liveIdRef.current = null;
@@ -341,7 +651,7 @@ export default function RealtimePage() {
     void tick();
     const timer = window.setInterval(() => { void tick(); }, 1000);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [inCall, cleanupMedia]);
+  }, [polling, cleanupMedia]);
 
   useEffect(() => () => {
     attemptRef.current += 1;
@@ -409,100 +719,365 @@ export default function RealtimePage() {
     setError(null);
   };
 
+  const saveSettings = (next: SessionSettings) => {
+    setSettings(next);
+    persistSettings(next);
+  };
+
+  const updateSetting = <K extends "voice" | "speech_eagerness" | "idle_timeout_s">(
+    key: K,
+    value: SessionSettings[K],
+  ) => {
+    saveSettings({ ...settings, [key]: value });
+  };
+
+  const updateInstruction = (key: keyof LiveInstructionSettings, value: string) => {
+    saveSettings({
+      ...settings,
+      instructions: { ...settings.instructions, [key]: value },
+    });
+  };
+
+  const resetSettings = () => {
+    if (!defaultSettings) return;
+    setSettings(defaultSettings);
+    try { localStorage.removeItem(SETTINGS_STORAGE_KEY); } catch { /* ignore */ }
+  };
+
   const delegations = snapshot?.delegations ?? [];
   const userCaptions = captions.filter((c) => c.speaker === "user");
   const assistantCaptions = captions.filter((c) => c.speaker === "assistant");
 
+  const taskCounts = useMemo(() => {
+    const counts = { queued: 0, running: 0, waiting_user: 0, cancelling: 0 };
+    for (const d of delegations) {
+      if (d.status in counts) counts[d.status as keyof typeof counts] += 1;
+    }
+    return counts;
+  }, [delegations]);
+  const activeTaskTotal =
+    taskCounts.queued + taskCounts.running + taskCounts.waiting_user + taskCounts.cancelling;
+  const waitingSignal =
+    taskCounts.waiting_user + delegations.filter((d) => Boolean(d.hitl_run_id)).length;
+
+  useEffect(() => {
+    if (waitingSignal > 0) setMobileTasksOpen(true);
+  }, [waitingSignal]);
+
+  const taskCountItems = [
+    { key: "running", label: "実行中", count: taskCounts.running },
+    { key: "queued", label: "待機", count: taskCounts.queued },
+    { key: "waiting_user", label: "確認待ち", count: taskCounts.waiting_user },
+    { key: "cancelling", label: "キャンセル中", count: taskCounts.cancelling },
+  ].filter((item) => item.count > 0);
+
+  const startedMs = snapshot?.started_at ? Date.parse(snapshot.started_at) : NaN;
+  const endedMs = snapshot?.ended_at ? Date.parse(snapshot.ended_at) : NaN;
+  const elapsedSeconds = (() => {
+    if (!Number.isFinite(startedMs)) return 0;
+    const end = Number.isFinite(endedMs) ? endedMs : nowMs;
+    return Math.max(0, Math.floor((end - startedMs) / 1000));
+  })();
+  const usageSeconds = Math.round(Number(snapshot?.usage_seconds ?? 0));
+  const reason = endReasonLabel(snapshot);
+
+  let callControls: ReactNode;
+  if (inCall) {
+    callControls = (
+      <>
+        <button type="button" className="cursor-pointer rounded border px-3 py-1 text-sm" onClick={toggleMute}>
+          {muted ? "ミュート解除" : "ミュート"}
+        </button>
+        <button type="button" className="cursor-pointer rounded bg-rose-800 px-3 py-1 text-sm text-white" onClick={() => void end()}>
+          終了
+        </button>
+      </>
+    );
+  } else if (phase === "closing") {
+    callControls = (
+      <>
+        <span className="text-sm text-slate-500">終了中…</span>
+        <button type="button" className="cursor-pointer rounded border px-3 py-1 text-sm" onClick={() => void end()}>
+          終了
+        </button>
+      </>
+    );
+  } else {
+    callControls = (
+      <button
+        type="button"
+        className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+        disabled={!enabled || !agentId}
+        onClick={() => void start()}
+      >
+        開始
+      </button>
+    );
+  }
+
   return (
-    <div className="h-full overflow-y-auto bg-slate-50">
-      <div className="mx-auto max-w-4xl p-4">
-      <h1 className="text-xl font-semibold">音声会話</h1>
-      <p className="mt-1 text-sm text-slate-500">{statusLabel(snapshot, inCall)}</p>
-      <audio ref={audioRef} autoPlay />
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50">
+      <header className="shrink-0 border-b border-slate-200 bg-white px-4 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold">音声会話</h1>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600">
+              <span className="font-medium text-slate-800" aria-live="polite">{statusLabel(snapshot, phase)}</span>
+              <span>通話 {formatDuration(elapsedSeconds)}</span>
+              <span>利用 {usageSeconds} 秒</span>
+              {taskCountItems.map((item) => (
+                <span key={item.key}>{item.label} {item.count}</span>
+              ))}
+            </div>
+            {reason && <p className="mt-1 text-xs text-slate-500">終了理由: {reason}</p>}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-sm">
+              Agent
+              <select
+                className="ml-2 rounded border px-2 py-1"
+                value={agentId}
+                disabled={!settingsEditable}
+                onChange={(e) => setAgentId(e.target.value)}
+              >
+                {agents.map((a) => (
+                  <option key={a.agent_id} value={a.agent_id}>{a.name}</option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="cursor-pointer rounded border px-3 py-1 text-sm"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((prev) => !prev)}
+            >
+              会話設定
+            </button>
+            {callControls}
+          </div>
+        </div>
+        <audio ref={audioRef} autoPlay />
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <label className="text-sm">
-          Agent
-          <select
-            className="ml-2 rounded border px-2 py-1"
-            value={agentId}
-            disabled={inCall}
-            onChange={(e) => setAgentId(e.target.value)}
+        {!enabled && liveStatus && (
+          <p className="mt-2 text-sm text-red-600">
+            {!liveStatus.api_key_configured ? "OpenAI API キーが設定されていません。" : "音声会話は無効になっています。"}
+          </p>
+        )}
+        {error && <p className="mt-2 text-sm text-red-600" role="alert">{error}</p>}
+        {conflictSessionId && (
+          <p className="mt-2 text-sm">
+            既存の通話があります。
+            <button type="button" className="ml-2 cursor-pointer underline" onClick={() => void closeConflict()}>既存の通話を終了</button>
+          </p>
+        )}
+        {snapshot?.status === "recovery_required" && (
+          <p className="mt-2 text-sm text-red-600">前回の接続は復旧できませんでした。新しい通話を開始してください。</p>
+        )}
+        {snapshot?.error && (
+          <p className="mt-2 text-sm text-red-600" role="alert">{snapshot.error}</p>
+        )}
+
+        {settingsOpen && (
+          <div className="mt-3 max-h-[55vh] overflow-y-auto rounded border border-slate-200 bg-slate-50 p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-medium">会話設定</h2>
+              {settingsEditable ? (
+                <button type="button" className="cursor-pointer text-sm underline" onClick={resetSettings}>
+                  設定に戻す
+                </button>
+              ) : (
+                <span className="text-xs text-slate-500">通話中は変更できません</span>
+              )}
+            </div>
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="text-sm">
+                声（voice）
+                <input
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  list="realtime-voice-options"
+                  value={settings.voice}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateSetting("voice", e.target.value)}
+                />
+                <datalist id="realtime-voice-options">
+                  {(liveStatus?.voices?.length ? liveStatus.voices : FALLBACK_VOICES).map((voice) => (
+                    <option key={voice} value={voice} />
+                  ))}
+                </datalist>
+              </label>
+              <label className="text-sm">
+                返答の早さ（speech_eagerness）
+                <select
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.speech_eagerness}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateSetting("speech_eagerness", e.target.value)}
+                >
+                  {EAGERNESS_OPTIONS.map((value) => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </label>
+              <label className="text-sm">
+                待機タイムアウト（idle_timeout_s: {IDLE_TIMEOUT_MIN}〜{IDLE_TIMEOUT_MAX}）
+                <input
+                  type="number"
+                  min={IDLE_TIMEOUT_MIN}
+                  max={IDLE_TIMEOUT_MAX}
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.idle_timeout_s}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateSetting("idle_timeout_s", Number(e.target.value))}
+                  onBlur={(e) => {
+                    const value = Number(e.target.value);
+                    const clamped = Number.isFinite(value)
+                    ? Math.min(IDLE_TIMEOUT_MAX, Math.max(IDLE_TIMEOUT_MIN, Math.round(value)))
+                    : IDLE_TIMEOUT_MAX;
+                    if (clamped !== settings.idle_timeout_s) updateSetting("idle_timeout_s", clamped);
+                  }}
+                />
+              </label>
+              <label className="text-sm">
+                話速（speech_pace）
+                <select
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.speech_pace}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("speech_pace", e.target.value)}
+                >
+                  {SPEECH_PACE_OPTIONS.map((value) => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </label>
+              <label className="text-sm">
+                アシスタント名
+                <input
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.assistant_name}
+                  maxLength={80}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("assistant_name", e.target.value)}
+                />
+              </label>
+              <label className="text-sm">
+                自分の呼び方
+                <input
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.user_name}
+                  maxLength={80}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("user_name", e.target.value)}
+                />
+              </label>
+              <label className="text-sm">
+                相づち（backchannel_policy）
+                <select
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.backchannel_policy}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("backchannel_policy", e.target.value)}
+                >
+                  {BACKCHANNEL_OPTIONS.map((value) => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </label>
+              <label className="text-sm md:col-span-2">
+                口調・性格・振る舞い
+                <textarea
+                  rows={2}
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.tone}
+                  maxLength={2000}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("tone", e.target.value)}
+                />
+              </label>
+              <label className="text-sm md:col-span-2">
+                割り込みポリシー
+                <textarea
+                  rows={2}
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.interruption_policy}
+                  maxLength={2000}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("interruption_policy", e.target.value)}
+                />
+              </label>
+              <label className="text-sm md:col-span-2">
+                返答待ち・沈黙時の振る舞い
+                <textarea
+                  rows={2}
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.patience}
+                  maxLength={2000}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("patience", e.target.value)}
+                />
+              </label>
+              <label className="text-sm md:col-span-2">
+                ツール実行中・委譲中の話し方
+                <textarea
+                  rows={2}
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.in_progress_speech}
+                  maxLength={2000}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("in_progress_speech", e.target.value)}
+                />
+              </label>
+              <label className="text-sm md:col-span-2">
+                その他の追加指示
+                <textarea
+                  rows={2}
+                  className="mt-1 w-full rounded border px-2 py-1 disabled:bg-slate-100"
+                  value={settings.instructions.extra}
+                  maxLength={4000}
+                  disabled={!settingsEditable}
+                  onChange={(e) => updateInstruction("extra", e.target.value)}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 lg:flex-row">
+        <div className="shrink-0 rounded border border-slate-200 bg-white lg:hidden">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between px-3 py-2 text-sm"
+            aria-expanded={mobileTasksOpen}
+            onClick={() => setMobileTasksOpen((prev) => !prev)}
           >
-            {agents.map((a) => (
-              <option key={a.agent_id} value={a.agent_id}>{a.name}</option>
-            ))}
-          </select>
-        </label>
-        {!inCall ? (
-          <button type="button" className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!enabled || !agentId || phase === "closing"} onClick={() => void start()}>
-            開始
+            <span className="font-medium">
+              タスク{activeTaskTotal > 0 ? `（${activeTaskTotal}）` : ""}
+            </span>
+            <span className="text-slate-500">{mobileTasksOpen ? "閉じる" : "開く"}</span>
           </button>
-        ) : (
-          <>
-            <button type="button" className="cursor-pointer rounded border px-3 py-1 text-sm" onClick={toggleMute}>
-              {muted ? "ミュート解除" : "ミュート"}
-            </button>
-            <button type="button" className="cursor-pointer rounded bg-rose-800 px-3 py-1 text-sm text-white" onClick={() => void end()}>
-              終了
-            </button>
-          </>
-        )}
-      </div>
+          {mobileTasksOpen && (
+            <div className="max-h-48 overflow-y-auto border-t border-slate-100 p-3">
+              <TaskList delegations={delegations} onCancel={(id) => void cancelDelegation(id)} />
+            </div>
+          )}
+        </div>
 
-      {!enabled && liveStatus && (
-        <p className="mt-2 text-sm text-red-600">
-          {!liveStatus.api_key_configured ? "OpenAI API キーが設定されていません。" : "音声会話は無効になっています。"}
-        </p>
-      )}
-      {error && <p className="mt-2 text-sm text-red-600" role="alert">{error}</p>}
-      {conflictSessionId && (
-        <p className="mt-2 text-sm">
-          既存の通話があります。
-          <button type="button" className="ml-2 cursor-pointer underline" onClick={() => void closeConflict()}>既存の通話を終了</button>
-        </p>
-      )}
-      {snapshot?.status === "recovery_required" && (
-        <p className="mt-2 text-sm text-red-600">前回の接続は復旧できませんでした。新しい通話を開始してください。</p>
-      )}
-      {snapshot?.close_reason === "expired" && <p className="mt-2 text-sm">セッションの有効期限が切れました。</p>}
-      {snapshot?.close_reason === "content" && <p className="mt-2 text-sm">セッションが終了しました。</p>}
-      {snapshot?.error && <p className="mt-2 text-sm text-red-600" role="alert">{snapshot.error}</p>}
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden lg:flex-row">
+          <CaptionPane
+            title="アシスタント"
+            speaker="assistant"
+            captions={assistantCaptions}
+            emptyText="—"
+          />
+          <CaptionPane
+            title="あなた"
+            speaker="user"
+            captions={userCaptions}
+            emptyText="話しかけてください"
+          />
+        </div>
 
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
-        <section aria-label="あなた" className="rounded border bg-white p-3">
-          <h2 className="text-sm font-medium">あなた</h2>
-          {userCaptions.length === 0 ? <p className="mt-2 text-sm text-slate-400">話しかけてください</p> :
-            userCaptions.map((c, i) => <p key={i} className="mt-1 text-sm">{c.text}</p>)}
-        </section>
-        <section aria-label="アシスタント" className="rounded border bg-white p-3">
-          <h2 className="text-sm font-medium">アシスタント</h2>
-          {assistantCaptions.length === 0 ? <p className="mt-2 text-sm text-slate-400">—</p> :
-            assistantCaptions.map((c, i) => <p key={i} className="mt-1 text-sm">{c.text}</p>)}
-        </section>
-      </div>
-
-      <section aria-label="実行中タスク" className="mt-4 rounded border p-3">
-        <h2 className="text-sm font-medium">タスク</h2>
-        {delegations.length === 0 ? <p className="mt-2 text-sm text-slate-400">タスクはありません。</p> : (
-          <ul className="mt-2 space-y-2">
-            {delegations.map((d) => (
-              <li key={d.delegation_id} className="flex flex-wrap items-center gap-2 text-sm">
-                <span>{delegationLabel(d)}</span>
-                <span className="max-w-md truncate text-slate-600">{d.task_text || d.error || ""}</span>
-                {(d.status === "queued" || d.status === "running" || d.status === "waiting_user" || d.status === "cancelling") && (
-                  <button type="button" className="cursor-pointer underline" onClick={() => void cancelDelegation(d.delegation_id)}>キャンセル</button>
-                )}
-                {d.hitl_run_id && <Link className="underline" to={ROUTES.HITL}>確認画面へ</Link>}
-                {d.status === "waiting_user" && d.agent_session_id && (
-                  <Link className="underline" to={`${ROUTES.AGENTS}?session_id=${encodeURIComponent(d.agent_session_id)}`}>Agent 画面へ</Link>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        <aside aria-label="実行中タスク" className="hidden min-h-0 w-80 shrink-0 flex-col rounded border border-slate-200 bg-white lg:flex">
+          <h2 className="shrink-0 border-b border-slate-100 px-3 py-2 text-sm font-medium">タスク</h2>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            <TaskList delegations={delegations} onCancel={(id) => void cancelDelegation(id)} />
+          </div>
+        </aside>
       </div>
     </div>
   );

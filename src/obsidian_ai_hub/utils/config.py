@@ -10,6 +10,8 @@ from typing import Literal, Optional
 
 import yaml
 
+from obsidian_ai_hub.realtime import defaults as realtime_defaults
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
 IS_TEST_ENV = os.environ.get("ENV", "").lower() == "test"
 
@@ -109,6 +111,15 @@ _APP_ENV_VARS = [
     "REALTIME_IDLE_TIMEOUT_S",
     "REALTIME_MAX_SESSION_MINUTES",
     "REALTIME_MAX_QUEUED_DELEGATIONS",
+    "REALTIME_INSTRUCTIONS_ASSISTANT_NAME",
+    "REALTIME_INSTRUCTIONS_USER_NAME",
+    "REALTIME_INSTRUCTIONS_TONE",
+    "REALTIME_INSTRUCTIONS_SPEECH_PACE",
+    "REALTIME_INSTRUCTIONS_BACKCHANNEL_POLICY",
+    "REALTIME_INSTRUCTIONS_INTERRUPTION_POLICY",
+    "REALTIME_INSTRUCTIONS_PATIENCE",
+    "REALTIME_INSTRUCTIONS_IN_PROGRESS_SPEECH",
+    "REALTIME_INSTRUCTIONS_EXTRA",
     "TTS_ENABLED",
     "TTS_PROVIDER",
     "TTS_BASE_URL",
@@ -2609,3 +2620,63 @@ REALTIME_MAX_SESSION_MINUTES = _positive_int(
 REALTIME_MAX_QUEUED_DELEGATIONS = _non_negative_int(
     _env_or_config("REALTIME_MAX_QUEUED_DELEGATIONS", "realtime", "max_queued_delegations", default=4), 4
 )
+REALTIME_INSTRUCTIONS_ASSISTANT_NAME = str(
+    _env_or_config(
+        "REALTIME_INSTRUCTIONS_ASSISTANT_NAME", "realtime", "instructions", "assistant_name",
+        default=realtime_defaults.DEFAULT_ASSISTANT_NAME,
+    )
+).strip()
+REALTIME_INSTRUCTIONS_USER_NAME = str(
+    _env_or_config(
+        "REALTIME_INSTRUCTIONS_USER_NAME", "realtime", "instructions", "user_name",
+        default=realtime_defaults.DEFAULT_USER_NAME,
+    )
+).strip()
+REALTIME_INSTRUCTIONS_TONE = str(
+    _env_or_config(
+        "REALTIME_INSTRUCTIONS_TONE", "realtime", "instructions", "tone",
+        default=realtime_defaults.DEFAULT_TONE,
+    )
+).strip()
+REALTIME_INSTRUCTIONS_SPEECH_PACE = (
+    str(
+        _env_or_config(
+            "REALTIME_INSTRUCTIONS_SPEECH_PACE", "realtime", "instructions", "speech_pace",
+            default=realtime_defaults.DEFAULT_SPEECH_PACE,
+        )
+    ).strip()
+    or realtime_defaults.DEFAULT_SPEECH_PACE
+)
+REALTIME_INSTRUCTIONS_BACKCHANNEL_POLICY = (
+    str(
+        _env_or_config(
+            "REALTIME_INSTRUCTIONS_BACKCHANNEL_POLICY", "realtime", "instructions", "backchannel_policy",
+            default=realtime_defaults.DEFAULT_BACKCHANNEL_POLICY,
+        )
+    ).strip()
+    or realtime_defaults.DEFAULT_BACKCHANNEL_POLICY
+)
+REALTIME_INSTRUCTIONS_INTERRUPTION_POLICY = str(
+    _env_or_config(
+        "REALTIME_INSTRUCTIONS_INTERRUPTION_POLICY", "realtime", "instructions", "interruption_policy",
+        default=realtime_defaults.DEFAULT_INTERRUPTION_POLICY,
+    )
+).strip()
+REALTIME_INSTRUCTIONS_PATIENCE = str(
+    _env_or_config(
+        "REALTIME_INSTRUCTIONS_PATIENCE", "realtime", "instructions", "patience",
+        default=realtime_defaults.DEFAULT_PATIENCE,
+    )
+).strip()
+REALTIME_INSTRUCTIONS_IN_PROGRESS_SPEECH = str(
+    _env_or_config(
+        "REALTIME_INSTRUCTIONS_IN_PROGRESS_SPEECH", "realtime", "instructions", "in_progress_speech",
+        default=realtime_defaults.DEFAULT_IN_PROGRESS_SPEECH,
+    )
+).strip()
+REALTIME_INSTRUCTIONS_EXTRA = str(
+    _env_or_config(
+        "REALTIME_INSTRUCTIONS_EXTRA", "realtime", "instructions", "extra",
+        default=realtime_defaults.DEFAULT_EXTRA,
+    )
+).strip()

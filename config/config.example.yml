@@ -302,6 +302,33 @@ review_draft:
   max_goals: 5
   max_focuses_per_goal: 3
 
+# Realtime voice conversation (GPT-Live, see docs/realtime-agent/specification.md).
+# Voice, reply timing, instructions and idle timeout are sent to OpenAI as the
+# session's audio.output.voice / speech_eagerness / instructions / idle_timeout_s.
+# voice, speech_eagerness, idle_timeout_s and instructions.* can be overridden on
+# the /realtime screen before starting a call; saved overrides live in the browser
+# and "設定に戻す" returns to these config defaults. OPENAI_API_KEY is in .env only.
+realtime:
+  enabled: true
+  model: gpt-live-1.2
+  voice: harema                 # audio.output.voice (e.g. harema, shida)
+  speech_eagerness: medium      # low | medium | high
+  idle_timeout_s: 60            # 5..60
+  max_session_minutes: 60
+  max_queued_delegations: 4
+  # Editable parts of session.instructions. Delegation policy, Agent name,
+  # transcript caveats and HITL/secret rules are fixed by the app.
+  instructions:
+    assistant_name: ""
+    user_name: ""
+    tone: "簡潔で自然に話す。親しみやすく落ち着いた口調。"
+    speech_pace: normal          # slow | normal | fast (prompt-based pace)
+    backchannel_policy: moderate # none | moderate | frequent | very_frequent
+    interruption_policy: "ユーザーが話し始めたら発話を止め、最後まで聞いてから応答する。"
+    patience: "質問や回答のあとはユーザーの番として、沈黙だけで追いかけない。"
+    in_progress_speech: "バックエンドでの処理中は、短く確認してから待つ。"
+    extra: ""
+
 # Agent message text-to-speech (see docs/tts/specification.md)
 # Default (and the meaning of a missing `provider`): local MLX engine.
 # The MLX server is unauthenticated: keep it on loopback only.

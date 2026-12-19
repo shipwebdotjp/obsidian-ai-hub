@@ -118,6 +118,12 @@ def test_status_requires_auth_and_hides_secrets(client):
     assert data["model"] == "gpt-live-1.2"
     assert data["api_key_configured"] is True
     assert "sk-test" not in str(data)
+    assert "harema" in data["voices"] and "shida" in data["voices"]
+    assert set(data["instructions"]) >= {
+        "assistant_name", "user_name", "tone", "speech_pace",
+        "backchannel_policy", "interruption_policy", "patience",
+        "in_progress_speech", "extra",
+    }
 
 
 def test_create_session_happy_and_idempotent_replay(client, auth, fake_client):
@@ -251,3 +257,82 @@ def test_sweep_other_instances():
     deleg = rt_store.get_delegation("rts_sweep1", "item_s1")
     assert deleg["status"] == "cancelled"
     assert deleg["cancel_reason"] == "recovery_required"
+
+def test_create_session_applies_and_stores_settings_overrides(client, auth, fake_client):
+    agent_id = _make_agent(client, auth, name="Override Agent")
+    payload = {
+        "agent_id": agent_id,
+        "sdp_offer": "v=0 offer",
+        "idempotency_key": "k-override",
+        "voice": "shida",
+        "speech_eagerness": "high",
+        "idle_timeout_s": 25,
+        "instructions": {
+            "assistant_name": "ハル",
+            "user_name": "シップ",
+            "tone": "落ち着いて丁寧",
+            "speech_pace": "slow",
+            "backchannel_policy": "frequent",
+            "interruption_policy": "",
+            "patience": "急かさない",
+            "in_progress_speech": "短く確認する",
+            "extra": "関西弁は使わない",
+        },
+    }
+    res = client.post("/api/v1/live/sessions", json=payload, headers=auth)
+    assert res.status_code == 201, res.text
+    live_id = res.json()["live_session_id"]
+
+    config = fake_client.created_configs[0][0]
+    assert config["audio"]["output"]["voice"] == "shida"
+    assert config["speech_eagerness"] == "high"
+    assert config["idle_timeout_s"] == 25
+    assert isinstance(config["instructions"], str) and config["instructions"]
+
+    row = rt_store.get_live_session(live_id)
+    assert row["voice"] == "shida"
+    assert row["speech_eagerness"] == "high"
+    assert row["idle_timeout_s"] == 25
+    assert row["instructions"] == config["instructions"]
+    import json
+    overrides = json.loads(row["instructions_overrides_json"])
+    assert overrides["assistant_name"] == "ハル"
+    assert overrides["user_name"] == "シップ"
+    assert overrides["speech_pace"] == "slow"
+    assert overrides["backchannel_policy"] == "frequent"
+    assert overrides["interruption_policy"] == ""
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
+    assert res.status_code == 200
+
+
+def test_create_session_rejects_invalid_settings_overrides(client, auth, fake_client):
+    agent_id = _make_agent(client, auth, name="Validation Agent")
+    base = {"agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-bad"}
+    for overrides in (
+        {"speech_eagerness": "extreme"},
+        {"idle_timeout_s": 4},
+        {"voice": "   "},
+        {"instructions": {"speech_pace": "warp"}},
+        {"instructions": {"backchannel_policy": "loud"}},
+        {"instructions": {"assistant_name": "line1\nline2"}},
+    ):
+        res = client.post("/api/v1/live/sessions", json={**base, **overrides}, headers=auth)
+        assert res.status_code == 400, (overrides, res.text)
+    assert fake_client.created_configs == []
+    assert rt_store.get_by_idempotency("k-bad") is None
+
+
+def test_migration_v104_adds_instruction_columns_idempotently():
+    conn = get_db_connection()
+    try:
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 104
+        cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
+        }
+        assert {"instructions", "instructions_overrides_json"} <= cols
+        from obsidian_ai_hub import database
+        database.run_migration_v104(conn)
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 104
+    finally:
+        conn.close()

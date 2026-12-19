@@ -877,6 +877,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 102:
         run_migration_v103(conn)
 
+    if current_version <= 103:
+        run_migration_v104(conn)
+
     return conn
 
 
@@ -4851,4 +4854,23 @@ def run_migration_v103(conn: sqlite3.Connection) -> None:
 
     category_store.backfill_activity_category_ids(conn, tables=("activity_segments",))
     conn.execute("PRAGMA user_version = 103;")
+    conn.commit()
+
+
+def run_migration_v104(conn: sqlite3.Connection) -> None:
+    """Store effective instructions and structured overrides per live session (v104)."""
+    cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
+    }
+    if cols:
+        for column in ("instructions", "instructions_overrides_json"):
+            if column not in cols:
+                try:
+                    conn.execute(f"ALTER TABLE realtime_live_sessions ADD COLUMN {column} TEXT;")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc):
+                        raise
+                    conn.rollback()
+    conn.execute("PRAGMA user_version = 104;")
     conn.commit()

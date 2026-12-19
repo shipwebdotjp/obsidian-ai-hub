@@ -11,6 +11,7 @@ from obsidian_ai_hub.agents import store as agent_store
 from obsidian_ai_hub.realtime import store as rt_store
 from obsidian_ai_hub.realtime.client import CreateFailed, CreateOutcomeUnknown
 from obsidian_ai_hub.realtime.config import get_realtime_config
+from obsidian_ai_hub.realtime.defaults import SUPPORTED_VOICES
 from obsidian_ai_hub.realtime.manager import (
     ActiveSessionExists,
     AgentNotFound,
@@ -28,10 +29,26 @@ router = APIRouter(prefix="/live", tags=["realtime"], dependencies=[Depends(requ
 MAX_SDP_BYTES = 256 * 1024
 
 
+class LiveInstructionOverrides(BaseModel):
+    assistant_name: str | None = None
+    user_name: str | None = None
+    tone: str | None = None
+    speech_pace: str | None = None
+    backchannel_policy: str | None = None
+    interruption_policy: str | None = None
+    patience: str | None = None
+    in_progress_speech: str | None = None
+    extra: str | None = None
+
+
 class CreateLiveSessionRequest(BaseModel):
     agent_id: str
     sdp_offer: str
     idempotency_key: str = Field(min_length=1, max_length=128)
+    voice: str | None = None
+    speech_eagerness: str | None = None
+    idle_timeout_s: int | None = None
+    instructions: LiveInstructionOverrides | None = None
 
 
 def _public_snapshot(row: dict) -> dict:
@@ -80,6 +97,8 @@ async def live_status():
         "max_session_minutes": cfg.max_session_minutes,
         "max_queued_delegations": cfg.max_queued_delegations,
         "api_key_configured": cfg.api_key_configured,
+        "voices": list(SUPPORTED_VOICES),
+        "instructions": cfg.instructions.to_dict(),
     }
 
 
@@ -97,12 +116,24 @@ async def create_live_session(payload: CreateLiveSessionRequest):
     if await asyncio.to_thread(agent_store.get_agent, payload.agent_id) is None:
         raise HTTPException(status_code=404, detail="agent not found")
 
+    overrides: dict = {}
+    if payload.voice is not None:
+        overrides["voice"] = payload.voice
+    if payload.speech_eagerness is not None:
+        overrides["speech_eagerness"] = payload.speech_eagerness
+    if payload.idle_timeout_s is not None:
+        overrides["idle_timeout_s"] = payload.idle_timeout_s
+    if payload.instructions is not None:
+        instr_overrides = payload.instructions.model_dump(exclude_none=True)
+        if instr_overrides:
+            overrides["instructions"] = instr_overrides
+
     manager = get_manager()
     manager.ensure_watchdog()
     try:
         row = await manager.create_session(
             agent_id=payload.agent_id, sdp_offer=payload.sdp_offer,
-            idempotency_key=payload.idempotency_key)
+            idempotency_key=payload.idempotency_key, overrides=overrides or None)
     except ActiveSessionExists as exc:
         return JSONResponse(status_code=409, content={
             "detail": "active_session_exists",

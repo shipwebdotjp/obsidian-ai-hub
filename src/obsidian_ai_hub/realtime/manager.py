@@ -11,7 +11,7 @@ from obsidian_ai_hub.agents import store as agent_store
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.realtime import store as rt_store
 from obsidian_ai_hub.realtime.client import CreateFailed, CreateOutcomeUnknown, OpenAILiveClient
-from obsidian_ai_hub.realtime.config import RealtimeConfig, get_realtime_config
+from obsidian_ai_hub.realtime.config import RealtimeConfig, get_realtime_config, resolve_session_settings
 from obsidian_ai_hub.realtime.instructions import TASK_VOICE_NOTE, build_live_instructions
 from obsidian_ai_hub.runs.instance import get_instance_id
 
@@ -114,7 +114,8 @@ class RealtimeManager:
         return self._client_factory(cfg)
 
     # -- lifecycle --------------------------------------------------------
-    async def create_session(self, *, agent_id: str, sdp_offer: str, idempotency_key: str) -> dict:
+    async def create_session(self, *, agent_id: str, sdp_offer: str, idempotency_key: str,
+                             overrides: dict | None = None) -> dict:
         cfg = get_realtime_config()
         if cfg.validation_error():
             raise InvalidRequest(cfg.validation_error() or "invalid realtime config")
@@ -124,6 +125,21 @@ class RealtimeManager:
         agent = await asyncio.to_thread(agent_store.get_agent, agent_id)
         if not agent:
             raise AgentNotFound(agent_id)
+
+        try:
+            settings = resolve_session_settings(cfg, overrides)
+        except ValueError as exc:
+            raise InvalidRequest(str(exc)) from exc
+        instruction_text = build_live_instructions(
+            str(agent.get("name") or ""),
+            settings.instructions,
+        )
+        raw_instruction_overrides = (overrides or {}).get("instructions")
+        instruction_overrides_json = (
+            json.dumps(raw_instruction_overrides, ensure_ascii=False)
+            if raw_instruction_overrides
+            else None
+        )
 
         # Serialize check+insert so two concurrent creates cannot both pass the
         # single-active-session check (the schema only uniques idempotency_key).
@@ -148,8 +164,11 @@ class RealtimeManager:
                         row = rt_store.create_live_session(
                             live_session_id=live_session_id, idempotency_key=idempotency_key,
                             owner_instance_id=get_instance_id(), agent_id=agent_id,
-                            agent_session_id=sess["session_id"], model=cfg.model, voice=cfg.voice,
-                            speech_eagerness=cfg.speech_eagerness, idle_timeout_s=cfg.idle_timeout_s,
+                            agent_session_id=sess["session_id"], model=cfg.model, voice=settings.voice,
+                            speech_eagerness=settings.speech_eagerness,
+                            idle_timeout_s=settings.idle_timeout_s,
+                            instructions=instruction_text,
+                            instructions_overrides_json=instruction_overrides_json,
                             conn=conn)
                     return row
 
@@ -170,12 +189,12 @@ class RealtimeManager:
 
         session_config = {
             "model": cfg.model,
-            "instructions": build_live_instructions(str(agent.get("name") or "")),
+            "instructions": instruction_text,
             "delegation": {"type": "client"},
-            "audio": {"output": {"voice": cfg.voice}},
-            "speech_eagerness": cfg.speech_eagerness,
+            "audio": {"output": {"voice": settings.voice}},
+            "speech_eagerness": settings.speech_eagerness,
             "wake_policy": {"type": "speech"},
-            "idle_timeout_s": cfg.idle_timeout_s,
+            "idle_timeout_s": settings.idle_timeout_s,
             "store": False,
             "input": [],
         }

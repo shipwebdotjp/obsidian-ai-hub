@@ -77,7 +77,8 @@ def list_non_terminal(conn=None) -> list[dict]:
 
 
 def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, agent_id,
-                        agent_session_id, model, voice, speech_eagerness, idle_timeout_s, conn=None) -> dict:
+                        agent_session_id, model, voice, speech_eagerness, idle_timeout_s,
+                        instructions=None, instructions_overrides_json=None, conn=None) -> dict:
     c = _conn(conn); owned = conn is None
     now = now_iso()
     try:
@@ -85,11 +86,13 @@ def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, 
             c.execute(
                 """INSERT INTO realtime_live_sessions
                    (live_session_id,idempotency_key,owner_instance_id,openai_session_id,sdp_answer,agent_id,agent_session_id,
-                    model,voice,speech_eagerness,idle_timeout_s,status,inference_state,finalization_state,
+                    model,voice,speech_eagerness,idle_timeout_s,instructions,instructions_overrides_json,
+                    status,inference_state,finalization_state,
                     conversation_revision,usage_seconds,created_at,updated_at)
-                   VALUES (?,?,?,NULL,NULL,?,?,?,?,?,? , 'creating','active','pending',0,0,?,?)""",
+                   VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,?,? , 'creating','active','pending',0,0,?,?)""",
                 (live_session_id, idempotency_key, owner_instance_id, agent_id, agent_session_id,
-                 model, voice, speech_eagerness, idle_timeout_s, now, now),
+                 model, voice, speech_eagerness, idle_timeout_s, instructions,
+                 instructions_overrides_json, now, now),
             )
         if owned:
             with c: _do()
