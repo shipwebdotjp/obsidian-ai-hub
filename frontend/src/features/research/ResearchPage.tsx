@@ -326,15 +326,15 @@ export default function ResearchPage() {
                 <label htmlFor="modal-theme" className="block text-xs font-medium text-slate-500">
                   テーマ
                 </label>
-                <input
+                <textarea
                   id="modal-theme"
-                  type="text"
                   required
+                  rows={4}
                   disabled={isSubmitting}
                   value={themeInput}
                   onChange={(e) => setThemeInput(e.target.value)}
                   placeholder="テーマを入力してください"
-                  className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
+                  className="mt-1 w-full resize-y rounded border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
                 />
               </div>
 

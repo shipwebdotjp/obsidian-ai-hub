@@ -68,7 +68,7 @@ uv run -m obsidian_ai_hub research theme-suggest
 
 ## Web UI で実行する
 
-**リサーチ** 画面（`/research`）では、ステータス・テーマ・direction で絞り込めます。**新規リサーチ** から実行します。
+**リサーチ** 画面（`/research`）では、ステータス・テーマ・direction で絞り込めます。**新規リサーチ** から実行します。テーマは複数行で入力できます。
 
 モーダルの **モード** 選択肢:
 
