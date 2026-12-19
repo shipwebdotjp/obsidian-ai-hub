@@ -338,7 +338,7 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-AGENT_SESSION_SOURCES = frozenset({"chat", "notebook", "task", "workflow"})
+AGENT_SESSION_SOURCES = frozenset({"chat", "notebook", "task", "workflow", "realtime"})
 EMPTY_CHAT_SESSION_TITLE = "新しい会話"
 
 #: TTL for ephemeral (temporary) chat sessions. They are purged regardless

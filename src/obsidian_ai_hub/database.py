@@ -871,6 +871,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 100:
         run_migration_v101(conn)
 
+    if current_version <= 101:
+        run_migration_v102(conn)
+
     return conn
 
 
@@ -4642,3 +4645,143 @@ def run_migration_v101(conn: sqlite3.Connection) -> None:
             conn.rollback()
     conn.execute("PRAGMA user_version = 101;")
     conn.commit()
+
+
+def run_migration_v102(conn: sqlite3.Connection) -> None:
+    """Add realtime voice conversation tables (v102).
+
+    Creates ``realtime_live_sessions`` / ``realtime_transcript_fragments`` /
+    ``realtime_delegations`` and adds ``'realtime'`` to the
+    ``agent_sessions.source`` CHECK constraint via a table rebuild (the
+    constraint is inline, as in v97). Existing rows are copied by column name
+    so columns added after v97 (e.g. ``notebook_id``) survive.
+    """
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    try:
+        cols = [
+            row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+            for row in conn.execute("PRAGMA table_info(agent_sessions);").fetchall()
+        ]
+        if cols:
+            has_notebook = "notebook_id" in cols
+            conn.execute("DROP TABLE IF EXISTS agent_sessions_v102;")
+            conn.execute("""
+                CREATE TABLE agent_sessions_v102 (
+                    session_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    pinned_at TEXT,
+                    title_is_edited INTEGER NOT NULL DEFAULT 0,
+                    source TEXT CHECK (
+                        source IS NULL OR source IN ('chat', 'task', 'workflow', 'notebook', 'realtime')
+                    ),
+                    is_ephemeral INTEGER NOT NULL DEFAULT 0,
+                    notebook_id TEXT,
+                    FOREIGN KEY(agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
+                );
+            """)
+            base_cols = "session_id, agent_id, title, created_at, updated_at, pinned_at, title_is_edited, source, is_ephemeral"
+            copy_cols = base_cols + ", notebook_id"
+            select_cols = base_cols + (", notebook_id" if has_notebook else ", NULL")
+            conn.execute(
+                f"INSERT INTO agent_sessions_v102 ({copy_cols}) "
+                f"SELECT {select_cols} FROM agent_sessions;"
+            )
+            conn.execute("DROP TABLE agent_sessions;")
+            conn.execute("ALTER TABLE agent_sessions_v102 RENAME TO agent_sessions;")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent_id "
+                "ON agent_sessions(agent_id);"
+            )
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS realtime_live_sessions (
+                live_session_id TEXT PRIMARY KEY,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                owner_instance_id TEXT NOT NULL,
+                openai_session_id TEXT UNIQUE,
+                sdp_answer TEXT,
+                agent_id TEXT NOT NULL,
+                agent_session_id TEXT NOT NULL,
+                model TEXT,
+                voice TEXT,
+                speech_eagerness TEXT,
+                idle_timeout_s INTEGER,
+                status TEXT NOT NULL,
+                inference_state TEXT NOT NULL DEFAULT 'active',
+                finalization_state TEXT NOT NULL DEFAULT 'pending',
+                close_reason TEXT,
+                conversation_revision INTEGER NOT NULL DEFAULT 0,
+                usage_seconds REAL NOT NULL DEFAULT 0,
+                last_error TEXT,
+                last_event_at TEXT,
+                last_client_seen_at TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                ended_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS realtime_transcript_fragments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                live_session_id TEXT NOT NULL REFERENCES realtime_live_sessions(live_session_id) ON DELETE CASCADE,
+                speaker TEXT NOT NULL,
+                delta TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                event_id TEXT,
+                created_at TEXT NOT NULL
+            );
+        """)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_realtime_fragments_event "
+            "ON realtime_transcript_fragments(live_session_id, event_id) WHERE event_id IS NOT NULL;"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_fragments_live_start "
+            "ON realtime_transcript_fragments(live_session_id, start_ms);"
+        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS realtime_delegations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                live_session_id TEXT NOT NULL REFERENCES realtime_live_sessions(live_session_id) ON DELETE CASCADE,
+                delegation_id TEXT NOT NULL,
+                offset_ms INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                task_text TEXT,
+                source_fragments_json TEXT,
+                conversation_revision INTEGER,
+                agent_session_id TEXT,
+                run_id TEXT,
+                hitl_run_id TEXT,
+                cancel_reason TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT,
+                updated_at TEXT NOT NULL,
+                UNIQUE(live_session_id, delegation_id)
+            );
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_sessions_status "
+            "ON realtime_live_sessions(status, created_at);"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_sessions_owner "
+            "ON realtime_live_sessions(owner_instance_id, status);"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_delegations_live "
+            "ON realtime_delegations(live_session_id, created_at);"
+        )
+        conn.execute("PRAGMA user_version = 102;")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON;")

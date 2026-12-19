@@ -20,6 +20,7 @@ from obsidian_ai_hub.web.routes import (
     planner,
     projects,
     recurring_events,
+    realtime,
     research,
     scheduler_jobs,
     stt,
@@ -61,3 +62,4 @@ router.include_router(planner.router)
 router.include_router(todo.router)
 router.include_router(healthcare.router)
 router.include_router(workflow_routes.router)
+router.include_router(realtime.router)

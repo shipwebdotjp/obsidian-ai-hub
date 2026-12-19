@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from obsidian_ai_hub.agents import store as agent_store
+from obsidian_ai_hub.realtime import store as rt_store
+from obsidian_ai_hub.realtime.client import CreateFailed, CreateOutcomeUnknown
+from obsidian_ai_hub.realtime.config import get_realtime_config
+from obsidian_ai_hub.realtime.manager import (
+    ActiveSessionExists,
+    AgentNotFound,
+    IdempotencyConflict,
+    InvalidRequest,
+    RealtimeUnavailable,
+    get_manager,
+)
+from obsidian_ai_hub.web.routes.deps import require_bearer_token
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/live", tags=["realtime"], dependencies=[Depends(require_bearer_token)])
+
+MAX_SDP_BYTES = 256 * 1024
+
+
+class CreateLiveSessionRequest(BaseModel):
+    agent_id: str
+    sdp_offer: str
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+def _public_snapshot(row: dict) -> dict:
+    delegations = []
+    for d in row.get("delegations") or []:
+        delegations.append({
+            "delegation_id": d["delegation_id"],
+            "status": d["status"],
+            "task_text": d.get("task_text"),
+            "run_id": d.get("run_id"),
+            "agent_session_id": d.get("agent_session_id"),
+            "hitl_run_id": d.get("hitl_run_id"),
+            "cancel_reason": d.get("cancel_reason"),
+            "error": d.get("error"),
+            "created_at": d.get("created_at"),
+            "started_at": d.get("started_at"),
+            "completed_at": d.get("completed_at"),
+        })
+    return {
+        "live_session_id": row["live_session_id"],
+        "agent_id": row["agent_id"],
+        "agent_session_id": row["agent_session_id"],
+        "status": row["status"],
+        "inference_state": row.get("inference_state"),
+        "finalization_state": row.get("finalization_state"),
+        "usage_seconds": row.get("usage_seconds"),
+        "close_reason": row.get("close_reason"),
+        "error": row.get("last_error"),
+        "conversation_revision": row.get("conversation_revision"),
+        "created_at": row.get("created_at"),
+        "started_at": row.get("started_at"),
+        "ended_at": row.get("ended_at"),
+        "delegations": delegations,
+    }
+
+
+@router.get("/status")
+async def live_status():
+    cfg = get_realtime_config()
+    return {
+        "enabled": cfg.enabled,
+        "model": cfg.model,
+        "voice": cfg.voice,
+        "speech_eagerness": cfg.speech_eagerness,
+        "idle_timeout_s": cfg.idle_timeout_s,
+        "max_session_minutes": cfg.max_session_minutes,
+        "max_queued_delegations": cfg.max_queued_delegations,
+        "api_key_configured": cfg.api_key_configured,
+    }
+
+
+@router.post("/sessions")
+async def create_live_session(payload: CreateLiveSessionRequest):
+    cfg = get_realtime_config()
+    if cfg.validation_error():
+        raise HTTPException(status_code=400, detail=cfg.validation_error())
+    if not cfg.usable:
+        raise HTTPException(status_code=503, detail="realtime is not available")
+    if len(payload.sdp_offer.encode("utf-8")) > MAX_SDP_BYTES:
+        raise HTTPException(status_code=400, detail="sdp_offer too large")
+    if "m=video" in payload.sdp_offer:
+        raise HTTPException(status_code=400, detail="video offers are not supported in v1")
+    if await asyncio.to_thread(agent_store.get_agent, payload.agent_id) is None:
+        raise HTTPException(status_code=404, detail="agent not found")
+
+    manager = get_manager()
+    manager.ensure_watchdog()
+    try:
+        row = await manager.create_session(
+            agent_id=payload.agent_id, sdp_offer=payload.sdp_offer,
+            idempotency_key=payload.idempotency_key)
+    except ActiveSessionExists as exc:
+        return JSONResponse(status_code=409, content={
+            "detail": "active_session_exists",
+            "error": "active_session_exists",
+            "live_session_id": exc.live_session_id,
+        })
+    except IdempotencyConflict:
+        raise HTTPException(status_code=409, detail="idempotency_key conflict")
+    except AgentNotFound:
+        raise HTTPException(status_code=404, detail="agent not found")
+    except RealtimeUnavailable:
+        raise HTTPException(status_code=503, detail="realtime is not available")
+    except InvalidRequest as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except CreateOutcomeUnknown:
+        return JSONResponse(status_code=502, content={"detail": "create_outcome_unknown", "error": "create_outcome_unknown"})
+    except CreateFailed as exc:
+        logger.warning("realtime live session create failed: %s", exc)
+        return JSONResponse(status_code=502, content={"detail": "create_failed", "error": "create_failed"})
+
+    # Idempotent replay of an in-flight creation: no SDP answer yet.
+    if row.get("status") == "creating":
+        return JSONResponse(status_code=202, content={
+            "live_session_id": row["live_session_id"], "agent_id": row["agent_id"],
+            "agent_session_id": row["agent_session_id"], "status": row["status"],
+            "openai_session_id": row.get("openai_session_id"), "sdp_answer": row.get("sdp_answer"),
+        })
+    if row.get("status") == "failed":
+        return JSONResponse(status_code=502, content={
+            "detail": row.get("last_error") or "create_failed", "error": row.get("last_error") or "create_failed",
+            "live_session_id": row["live_session_id"]})
+    return JSONResponse(status_code=201, content={
+        "live_session_id": row["live_session_id"],
+        "agent_id": row["agent_id"],
+        "agent_session_id": row["agent_session_id"],
+        "openai_session_id": row.get("openai_session_id"),
+        "sdp_answer": row.get("sdp_answer"),
+        "status": row["status"],
+    })
+
+
+@router.get("/sessions/{live_session_id}")
+async def get_live_session(live_session_id: str):
+    await asyncio.to_thread(rt_store.touch_client_seen, live_session_id)
+    row = await asyncio.to_thread(rt_store.snapshot, live_session_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="live session not found")
+    return _public_snapshot(row)
+
+
+@router.post("/sessions/{live_session_id}/delegations/{delegation_id}/cancel")
+async def cancel_delegation(live_session_id: str, delegation_id: str):
+    manager = get_manager()
+    try:
+        await manager.cancel_delegation(live_session_id, delegation_id)
+    except AgentNotFound:
+        raise HTTPException(status_code=404, detail="delegation not found")
+    row = await asyncio.to_thread(rt_store.snapshot, live_session_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="live session not found")
+    return _public_snapshot(row)
+
+
+@router.post("/sessions/{live_session_id}/close")
+async def close_live_session(live_session_id: str):
+    manager = get_manager()
+    try:
+        await manager.close_session(live_session_id)
+    except AgentNotFound:
+        raise HTTPException(status_code=404, detail="live session not found")
+    row = await asyncio.to_thread(rt_store.snapshot, live_session_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="live session not found")
+    snap = _public_snapshot(row)
+    code = 200 if snap["status"] in rt_store.TERMINAL_LIVE_STATUSES else 202
+    return JSONResponse(status_code=code, content=snap)

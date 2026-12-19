@@ -2152,3 +2152,100 @@ export function importWorkflowDefinition(
     },
   );
 }
+
+export interface LiveStatus {
+  enabled: boolean;
+  model: string;
+  voice: string;
+  speech_eagerness: string;
+  idle_timeout_s: number;
+  max_session_minutes: number;
+  max_queued_delegations: number;
+  api_key_configured: boolean;
+}
+
+export interface LiveDelegation {
+  delegation_id: string;
+  status: string;
+  task_text: string | null;
+  run_id: string | null;
+  agent_session_id: string | null;
+  hitl_run_id: string | null;
+  cancel_reason: string | null;
+  error: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface LiveSessionSnapshot {
+  live_session_id: string;
+  agent_id: string;
+  agent_session_id: string;
+  status: string;
+  inference_state: string | null;
+  finalization_state: string | null;
+  usage_seconds: number | null;
+  close_reason: string | null;
+  error: string | null;
+  conversation_revision: number | null;
+  created_at: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  delegations: LiveDelegation[];
+}
+
+export function getLiveStatus(): Promise<LiveStatus> {
+  return request<LiveStatus>("/api/v1/live/status");
+}
+
+export function createLiveSession(payload: {
+  agent_id: string;
+  sdp_offer: string;
+  idempotency_key: string;
+}): Promise<{
+  live_session_id: string;
+  agent_id: string;
+  agent_session_id: string;
+  openai_session_id: string | null;
+  sdp_answer: string | null;
+  status: string;
+}> {
+  return request("/api/v1/live/sessions", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getLiveSession(liveSessionId: string): Promise<LiveSessionSnapshot> {
+  return request<LiveSessionSnapshot>(`/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}`);
+}
+
+export function cancelLiveDelegation(
+  liveSessionId: string,
+  delegationId: string,
+): Promise<LiveSessionSnapshot> {
+  return request<LiveSessionSnapshot>(
+    `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/delegations/${encodeURIComponent(delegationId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export function closeLiveSession(liveSessionId: string): Promise<LiveSessionSnapshot> {
+  return request<LiveSessionSnapshot>(
+    `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/close`,
+    { method: "POST" },
+  );
+}
+
+export function closeLiveSessionKeepalive(liveSessionId: string): void {
+  const token = getToken();
+  fetch(`/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/close`, {
+    method: "POST",
+    keepalive: true,
+    headers: {
+      Accept: "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  }).catch(() => undefined);
+}

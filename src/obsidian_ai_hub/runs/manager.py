@@ -112,11 +112,19 @@ def startup_recovery(instance_id: str) -> dict[str, Any]:
         workflow_store.purge_terminal_runs()
     except Exception:
         logger.exception("Workflow startup recovery failed")
+    realtime_count = 0
+    try:
+        from obsidian_ai_hub.realtime import store as realtime_store
+
+        realtime_count = realtime_store.sweep_other_instances(instance_id)
+    except Exception:
+        logger.exception("Realtime startup recovery failed")
     return {
         "agent_interrupted": agent_count,
         "coding_interrupted": coding_count,
         "task_interrupted": task_count,
         "workflow_interrupted": workflow_count,
+        "realtime_recovery_required": realtime_count,
     }
 
 

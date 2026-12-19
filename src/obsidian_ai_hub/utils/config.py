@@ -101,6 +101,13 @@ _APP_ENV_VARS = [
     "IMAGE_GENERATION_MAX_INPUT_BYTES",
     "IMAGE_GENERATION_LOCK_LLM_QUALITY",
     "IMAGE_GENERATION_LLM_QUALITY",
+    "REALTIME_ENABLED",
+    "REALTIME_MODEL",
+    "REALTIME_VOICE",
+    "REALTIME_SPEECH_EAGERNESS",
+    "REALTIME_IDLE_TIMEOUT_S",
+    "REALTIME_MAX_SESSION_MINUTES",
+    "REALTIME_MAX_QUEUED_DELEGATIONS",
     "TTS_ENABLED",
     "TTS_PROVIDER",
     "TTS_BASE_URL",
@@ -2148,6 +2155,14 @@ def _positive_int(value, default: int) -> int:
     return parsed if parsed > 0 else default
 
 
+def _non_negative_int(value, default: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
 IMAGE_GENERATION_MAX_COUNT = _positive_int(
     _env_or_config(
         "IMAGE_GENERATION_MAX_COUNT", "image_generation", "max_count", default=4
@@ -2496,4 +2511,30 @@ EMBEDDING_DOCUMENT_PREFIX = str(
     _env_or_config(
         "EMBEDDING_DOCUMENT_PREFIX", "embedding", "document_prefix", default=""
     )
+)
+
+# --- Realtime voice conversation (GPT-Live) ---------------------------------
+
+REALTIME_ENABLED = _bool_value(
+    _env_or_config("REALTIME_ENABLED", "realtime", "enabled", default=True), True
+)
+REALTIME_MODEL = (
+    str(_env_or_config("REALTIME_MODEL", "realtime", "model", default="gpt-live-1.2")).strip()
+    or "gpt-live-1.2"
+)
+REALTIME_VOICE = (
+    str(_env_or_config("REALTIME_VOICE", "realtime", "voice", default="harema")).strip()
+    or "harema"
+)
+REALTIME_SPEECH_EAGERNESS = (
+    str(_env_or_config("REALTIME_SPEECH_EAGERNESS", "realtime", "speech_eagerness", default="medium")).strip() or "medium"
+)
+REALTIME_IDLE_TIMEOUT_S = _positive_int(
+    _env_or_config("REALTIME_IDLE_TIMEOUT_S", "realtime", "idle_timeout_s", default=60), 60
+)
+REALTIME_MAX_SESSION_MINUTES = _positive_int(
+    _env_or_config("REALTIME_MAX_SESSION_MINUTES", "realtime", "max_session_minutes", default=60), 60
+)
+REALTIME_MAX_QUEUED_DELEGATIONS = _non_negative_int(
+    _env_or_config("REALTIME_MAX_QUEUED_DELEGATIONS", "realtime", "max_queued_delegations", default=4), 4
 )

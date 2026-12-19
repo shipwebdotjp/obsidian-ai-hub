@@ -1103,6 +1103,7 @@ async def generate_agent_stream(
     max_iterations: int = 10,
     max_history_messages: int = 20,
     now: Optional[datetime] = None,
+    disable_ask_user: bool = False,
 ) -> AsyncGenerator[str, None]:
     """
     Execute LLM tool loop for agent conversation and yield SSE events.
@@ -1128,7 +1129,11 @@ async def generate_agent_stream(
     provider = (agent.get("provider") or "").strip() or default_provider
     model = (agent.get("model") or "").strip() or default_model
     tool_ids = list(agent.get("tool_ids") or [])
-    if "ask_user" not in tool_ids:
+    # Realtime voice runs must not block on ask_user (no voice answer path in v1).
+    _disable_ask = disable_ask_user or str(session.get("source") or "") == "realtime"
+    if _disable_ask:
+        tool_ids = [t for t in tool_ids if t != "ask_user"]
+    elif "ask_user" not in tool_ids:
         tool_ids.append("ask_user")
 
     try:

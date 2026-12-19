@@ -56,6 +56,7 @@ const sidebars: SidebarsConfig = {
         'features/trends',
         'features/research',
         'features/agents',
+        'features/realtime',
         'features/image-generation',
         'features/media',
         'features/coding',

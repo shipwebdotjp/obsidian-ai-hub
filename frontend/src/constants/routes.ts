@@ -6,6 +6,7 @@ export const ROUTES = {
   TRENDS: "/trends",
   RESEARCH: "/research",
   AGENTS: "/agents",
+  REALTIME: "/realtime",
   AGENT_HANDOFF: "/agents/handoff",
   AGENT_NEW: `${AGENT_NEW_BASE}/:agentId`,
   CODING: "/coding",

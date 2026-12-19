@@ -10,6 +10,7 @@ import NewsPage from "./features/news/NewsPage";
 import TrendsPage from "./features/trends/TrendsPage";
 import ResearchPage from "./features/research/ResearchPage";
 import AgentsPage from "./features/agents/AgentsPage";
+import RealtimePage from "./features/realtime/RealtimePage";
 import AgentHandoffPage from "./features/agents/AgentHandoffPage";
 import NewAgentChatPage from "./features/agents/NewAgentChatPage";
 import CodingPage from "./features/coding/CodingPage";
@@ -322,6 +323,7 @@ export default function App() {
           <Route path={ROUTES.RESEARCH} element={<ResearchPage />} />
           <Route path={ROUTES.AGENT_HANDOFF} element={<AgentHandoffPage />} />
           <Route path={ROUTES.AGENTS} element={<AgentsPage />} />
+          <Route path={ROUTES.REALTIME} element={<RealtimePage />} />
           <Route path={ROUTES.AGENT_NEW} element={<NewAgentChatPage />} />
           <Route path={ROUTES.CODING} element={<CodingPage />} />
           <Route path={ROUTES.HITL} element={<HitlPage />} />

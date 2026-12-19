@@ -139,6 +139,9 @@ export default function Sidebar({
         <NavLink to={ROUTES.AGENTS} className={linkClass} onClick={onClose}>
           AIエージェント
         </NavLink>
+        <NavLink to={ROUTES.REALTIME} className={linkClass} onClick={onClose}>
+          音声会話
+        </NavLink>
         <NavLink to={ROUTES.CODING} className={linkClass} onClick={onClose}>
           コーディング
         </NavLink>
