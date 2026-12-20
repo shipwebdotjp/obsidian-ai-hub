@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -336,3 +337,216 @@ def test_migration_v104_adds_instruction_columns_idempotently():
         assert conn.execute("PRAGMA user_version;").fetchone()[0] == 104
     finally:
         conn.close()
+
+
+def _seed_history_session(conn, *, live_session_id, created_at, agent_id, status="closed",
+                          agent_name="History Agent", **extra):
+    agent = agent_store.get_agent(agent_id, conn=conn)
+    if agent is None:
+        agent = agent_store.create_agent(
+            name=agent_name, system_prompt="p", tool_ids=[], conn=conn)
+    agent_id = agent["agent_id"]
+    sess = agent_store.create_session(
+        agent_id, title=f"live {live_session_id}", source="realtime", conn=conn)
+    row = rt_store.create_live_session(
+        live_session_id=live_session_id,
+        idempotency_key=f"idem-{live_session_id}",
+        owner_instance_id="inst_history_test",
+        agent_id=agent_id,
+        agent_session_id=sess["session_id"],
+        model="gpt-live-1.2",
+        voice="harema",
+        speech_eagerness="medium",
+        idle_timeout_s=60,
+        instructions="effective instructions",
+        instructions_overrides_json=json.dumps({"assistant_name": "ハル"}),
+        conn=conn,
+    )
+    fields = {
+        "created_at": created_at,
+        "sdp_answer": "v=0 SECRET_SDP",
+        "openai_session_id": f"live_secret_{live_session_id}",
+        "status": status,
+        "started_at": "2026-01-01T10:00:01+00:00",
+        "ended_at": "2026-01-01T10:01:01+00:00" if status == "closed" else None,
+        "usage_seconds": 12.6,
+        "close_reason": "close_requested" if status == "closed" else None,
+        "finalization_state": "confirmed" if status == "closed" else "pending",
+        "last_client_seen_at": "2025-12-31T00:00:00+00:00",
+        "last_event_at": "2025-12-31T00:00:00+00:00",
+    }
+    fields.update(extra)
+    rt_store.update_live_session(live_session_id, conn=conn, **fields)
+    return agent_id, sess["session_id"], row
+
+
+def test_history_list_and_record_are_read_only_and_curated(client, auth):
+    conn = get_db_connection()
+    try:
+        agent_id, sess_id, _ = _seed_history_session(
+            conn, live_session_id="rts_hist_z", created_at="2026-01-02T10:00:00+00:00",
+            agent_id="__new__", agent_name="History Agent")
+        # Same created_at: live_session_id DESC tie-breaker puts z before a.
+        _seed_history_session(
+            conn, live_session_id="rts_hist_a", created_at="2026-01-02T10:00:00+00:00",
+            agent_id=agent_id)
+        _seed_history_session(
+            conn, live_session_id="rts_hist_old", created_at="2026-01-01T10:00:00+00:00",
+            agent_id=agent_id, status="recovery_required")
+        rt_store.add_fragment(
+            live_session_id="rts_hist_z", speaker="user", delta=" 明日の予定は？ ",
+            start_ms=100, end_ms=500, event_id="frag-1", conn=conn)
+        rt_store.add_fragment(
+            live_session_id="rts_hist_z", speaker="assistant", delta="確認します。",
+            start_ms=600, end_ms=900, event_id="frag-2", conn=conn)
+        rt_store.create_delegation(
+            live_session_id="rts_hist_z", delegation_id="item_hist_1",
+            offset_ms=1000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id="rts_hist_z", delegation_id="item_hist_1", conn=conn,
+            status="succeeded", task_text="予定を確認する", run_id="arun_1",
+            agent_session_id=sess_id, hitl_run_id="hrun_1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    before_list = rt_store.get_live_session("rts_hist_z")
+    res = client.get("/api/v1/live/sessions", headers=auth)
+    assert res.status_code == 200, res.text
+    payload = res.json()
+    assert payload["total"] == 3
+    assert payload["limit"] == 20
+    assert payload["offset"] == 0
+    assert [s["live_session_id"] for s in payload["sessions"]] == [
+        "rts_hist_z", "rts_hist_a", "rts_hist_old"]
+    first = payload["sessions"][0]
+    assert first == {
+        "live_session_id": "rts_hist_z",
+        "agent_id": agent_id,
+        "agent_name": "History Agent",
+        "status": "closed",
+        "inference_state": "active",
+        "finalization_state": "confirmed",
+        "usage_seconds": 12.6,
+        "close_reason": "close_requested",
+        "error": None,
+        "created_at": "2026-01-02T10:00:00+00:00",
+        "started_at": "2026-01-01T10:00:01+00:00",
+        "ended_at": "2026-01-01T10:01:01+00:00",
+        "delegation_count": 1,
+    }
+    for forbidden in ("sdp_answer", "openai_session_id", "idempotency_key",
+                      "owner_instance_id", "last_client_seen_at", "source_fragments_json"):
+        assert forbidden not in first
+    assert "SECRET_SDP" not in res.text
+    assert "live_secret_" not in res.text
+
+    # Pagination and validation.
+    page = client.get("/api/v1/live/sessions?limit=2&offset=1", headers=auth)
+    assert page.status_code == 200
+    body = page.json()
+    assert body["total"] == 3
+    assert body["limit"] == 2
+    assert body["offset"] == 1
+    assert [s["live_session_id"] for s in body["sessions"]] == [
+        "rts_hist_a", "rts_hist_old"]
+    assert client.get("/api/v1/live/sessions?limit=0", headers=auth).status_code == 422
+    assert client.get("/api/v1/live/sessions?limit=101", headers=auth).status_code == 422
+    assert client.get("/api/v1/live/sessions?offset=-1", headers=auth).status_code == 422
+
+    record = client.get("/api/v1/live/sessions/rts_hist_z/record", headers=auth)
+    assert record.status_code == 200, record.text
+    rec = record.json()
+    assert rec["live_session_id"] == "rts_hist_z"
+    assert rec["agent_name"] == "History Agent"
+    assert rec["delegation_count"] == 1
+    assert rec["conversation_revision"] == 1
+    assert rec["settings"] == {
+        "model": "gpt-live-1.2",
+        "voice": "harema",
+        "speech_eagerness": "medium",
+        "idle_timeout_s": 60,
+        "instructions": "effective instructions",
+        "instructions_overrides": {"assistant_name": "ハル"},
+    }
+    assert rec["fragments"] == [
+        {
+            "id": rec["fragments"][0]["id"],
+            "speaker": "user",
+            "delta": " 明日の予定は？ ",
+            "start_ms": 100,
+            "end_ms": 500,
+            "created_at": rec["fragments"][0]["created_at"],
+        },
+        {
+            "id": rec["fragments"][1]["id"],
+            "speaker": "assistant",
+            "delta": "確認します。",
+            "start_ms": 600,
+            "end_ms": 900,
+            "created_at": rec["fragments"][1]["created_at"],
+        },
+    ]
+    for frag in rec["fragments"]:
+        assert "event_id" not in frag
+    assert rec["delegations"] == [{
+        "delegation_id": "item_hist_1",
+        "status": "succeeded",
+        "offset_ms": 1000,
+        "task_text": "予定を確認する",
+        "run_id": "arun_1",
+        "agent_session_id": sess_id,
+        "hitl_run_id": "hrun_1",
+        "cancel_reason": None,
+        "error": None,
+        "created_at": rec["delegations"][0]["created_at"],
+        "started_at": None,
+        "completed_at": rec["delegations"][0]["completed_at"],
+    }]
+    for forbidden in ("sdp_answer", "openai_session_id", "idempotency_key",
+                      "owner_instance_id", "last_client_seen_at", "source_fragments_json"):
+        assert forbidden not in rec
+    assert "SECRET_SDP" not in record.text
+    assert "live_secret_" not in record.text
+
+    # Both history endpoints must not touch heartbeat state.
+    after_list = rt_store.get_live_session("rts_hist_z")
+    assert after_list["last_client_seen_at"] == before_list["last_client_seen_at"]
+    assert after_list["updated_at"] == before_list["updated_at"]
+
+
+def test_history_record_handles_deleted_agent_and_unknown_id(client, auth):
+    conn = get_db_connection()
+    try:
+        live_id = "rts_hist_missing_agent"
+        rt_store.create_live_session(
+            live_session_id=live_id,
+            idempotency_key="idem-missing-agent",
+            owner_instance_id="inst_history_test",
+            agent_id="agent_deleted",
+            agent_session_id="asess_deleted",
+            model="gpt-live-1.2", voice="harema", speech_eagerness="medium",
+            idle_timeout_s=60, conn=conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+    res = client.get(f"/api/v1/live/sessions/{live_id}/record", headers=auth)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["agent_id"] == "agent_deleted"
+    assert body["agent_name"] is None
+    assert body["fragments"] == []
+    assert body["delegations"] == []
+    assert body["settings"]["instructions_overrides"] is None
+
+    assert client.get("/api/v1/live/sessions/rts_unknown/record", headers=auth).status_code == 404
+    assert client.get("/api/v1/live/sessions/rts_unknown", headers=auth).status_code == 404
+    assert client.get("/api/v1/live/sessions").status_code == 401
+    assert client.get(f"/api/v1/live/sessions/{live_id}/record").status_code == 401
+
+
+def test_history_list_empty(client, auth):
+    res = client.get("/api/v1/live/sessions", headers=auth)
+    assert res.status_code == 200
+    assert res.json() == {"sessions": [], "total": 0, "limit": 20, "offset": 0}

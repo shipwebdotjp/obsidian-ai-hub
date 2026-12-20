@@ -171,7 +171,7 @@ describe("RealtimePage", () => {
   });
 
   it("shows no end reason while a session is active", async () => {
-    const { endReasonLabel } = await import("./RealtimePage");
+    const { endReasonLabel } = await import("./realtimeFormat");
     expect(endReasonLabel(null)).toBeNull();
     expect(endReasonLabel({
       live_session_id: "rts_1", agent_id: "a", agent_session_id: "s",

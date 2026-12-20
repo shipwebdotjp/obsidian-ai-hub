@@ -26,7 +26,7 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 
 - カメラ・画面・canvas の映像共有（GPT-Live-1.2 の映像対応は v2 以降）
 - テキスト入力（typed input）・UI コンテキスト共有（`Share UI context`）
-- 音声の保存・録音の再生・履歴閲覧 UI（DB 保存のみ。音声保存とリプレイはロードマップ）
+- 音声の保存・録音の再生（履歴閲覧 UI は v2 候補の V2-1 で実装済み。音声保存とリプレイはロードマップ）
 - 音声による HITL/`ask_user` の回答収集と、回答後 run の再開結果の読み上げ
 - Responses delegation への切替（方式はセッション作成時に固定。v1 は client delegation のみ）
 - サーバー側ガードレール、文字起こしからの先読みツール実行、サーバー起点の Instant Connect
@@ -405,6 +405,27 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
 - `max_session_minutes`（既定60分）を超えたセッションはウォッチドッグが同じ close 手順で強制終了する。
 - `recovery_required` になったセッションは終端相当として扱い、close API は現在スナップショットを返す
   （新規の close 処理は行わない）。
+
+### 6.6 履歴 API（v2 候補 V2-1）
+
+読み取り専用の履歴閲覧用 API。既存の `GET /api/v1/live/sessions/{id}` はハートビート用に
+`last_client_seen_at` を更新するため、履歴用途では使わず、状態を変更しない。
+
+- `GET /api/v1/live/sessions?limit=20&offset=0`: 一覧。`sessions`（`live_session_id` /
+  `agent_id` / `agent_name` / `status` / `inference_state` / `finalization_state` /
+  `usage_seconds` / `close_reason` / `error` / `created_at` / `started_at` / `ended_at` /
+  `delegation_count`）・`total`・`limit`・`offset` を返す。`created_at DESC, live_session_id DESC`。
+  `limit` は 1〜100。
+- `GET /api/v1/live/sessions/{live_session_id}/record`: 詳細。概要＋`conversation_revision`、
+  `fragments`（`id` / `speaker` / `delta` / `start_ms` / `end_ms` / `created_at`）、
+  `delegations`（`delegation_id` / `status` / `offset_ms` / `task_text` / `run_id` /
+  `agent_session_id` / `hitl_run_id` / `cancel_reason` / `error` / 時刻）、
+  `settings`（`model` / `voice` / `speech_eagerness` / `idle_timeout_s` / 実効 `instructions` /
+  `instructions_overrides`）を返す。
+- どちらも Bearer 必須、状態を変更せず、`sdp_answer` / `openai_session_id` /
+  `idempotency_key` / `owner_instance_id` / `last_client_seen_at` / `source_fragments_json` は
+  返さない。画面は `/realtime/history` と `/realtime/history/:liveSessionId`（読み取り専用、
+  自動ポーリングなし）。
 
 ## 7. サイドバンド制御
 
@@ -889,6 +910,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   （実装時。README には詳細を書かない）。
 
 ## 17. ロードマップ（v2 以降）
+
+詳細な候補・設計案・優先度は [roadmap.md](roadmap.md) を参照。
 
 - **映像共有**: GPT-Live-1.2 のカメラ／画面共有（SDP offer に送信専用映像トランスシーバーを含める
   必要があるため、音声のみの既存セッションとは別作成。`replaceTrack` で開始/停止、停止時に

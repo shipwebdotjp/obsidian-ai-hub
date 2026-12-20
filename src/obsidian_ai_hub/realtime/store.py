@@ -76,6 +76,35 @@ def list_non_terminal(conn=None) -> list[dict]:
         _close(c, owned)
 
 
+def list_live_sessions(*, limit: int = 20, offset: int = 0, conn=None) -> list[dict]:
+    """Read-only history list, newest first with a stable tie-breaker."""
+    c = _conn(conn); owned = conn is None
+    try:
+        rows = c.execute(
+            """SELECT s.live_session_id, s.agent_id, s.status, s.inference_state,
+                      s.finalization_state, s.usage_seconds, s.close_reason, s.last_error,
+                      s.created_at, s.started_at, s.ended_at,
+                      (SELECT COUNT(*) FROM realtime_delegations d
+                       WHERE d.live_session_id = s.live_session_id) AS delegation_count
+               FROM realtime_live_sessions s
+               ORDER BY s.created_at DESC, s.live_session_id DESC
+               LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        _close(c, owned)
+
+
+def count_live_sessions(conn=None) -> int:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute("SELECT COUNT(*) FROM realtime_live_sessions").fetchone()
+        return int(r[0]) if r else 0
+    finally:
+        _close(c, owned)
+
+
 def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, agent_id,
                         agent_session_id, model, voice, speech_eagerness, idle_timeout_s,
                         instructions=None, instructions_overrides_json=None, conn=None) -> dict:

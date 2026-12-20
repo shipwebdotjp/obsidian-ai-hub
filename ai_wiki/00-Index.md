@@ -36,6 +36,8 @@
 - [画像生成・生成メディア ロードマップ](../docs/image-generation/roadmap.md)（画像編集・ギャラリー・削除/保持などの今後の計画）
 - [ストリーミング音声I/O ロードマップ](../docs/voice/roadmap.md)（逐次STT・サーバー直Run・文単位TTS）と
   [決定記録](../docs/voice/adr/progressive-voice-io.md)
+- [リアルタイム音声会話 v2 候補ロードマップ](../docs/realtime-agent/roadmap.md)（v1 仕様は
+  [specification.md](../docs/realtime-agent/specification.md)）
 
 ## 主要な決定
 

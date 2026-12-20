@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -85,6 +86,41 @@ def _public_snapshot(row: dict) -> dict:
     }
 
 
+def _history_summary(row: dict, *, agent_name: str | None, delegation_count: int) -> dict:
+    return {
+        "live_session_id": row["live_session_id"],
+        "agent_id": row["agent_id"],
+        "agent_name": agent_name,
+        "status": row["status"],
+        "inference_state": row.get("inference_state"),
+        "finalization_state": row.get("finalization_state"),
+        "usage_seconds": row.get("usage_seconds"),
+        "close_reason": row.get("close_reason"),
+        "error": row.get("last_error"),
+        "created_at": row.get("created_at"),
+        "started_at": row.get("started_at"),
+        "ended_at": row.get("ended_at"),
+        "delegation_count": delegation_count,
+    }
+
+
+def _history_delegation(row: dict) -> dict:
+    return {
+        "delegation_id": row["delegation_id"],
+        "status": row["status"],
+        "offset_ms": row.get("offset_ms"),
+        "task_text": row.get("task_text"),
+        "run_id": row.get("run_id"),
+        "agent_session_id": row.get("agent_session_id"),
+        "hitl_run_id": row.get("hitl_run_id"),
+        "cancel_reason": row.get("cancel_reason"),
+        "error": row.get("error"),
+        "created_at": row.get("created_at"),
+        "started_at": row.get("started_at"),
+        "completed_at": row.get("completed_at"),
+    }
+
+
 @router.get("/status")
 async def live_status():
     cfg = get_realtime_config()
@@ -100,6 +136,28 @@ async def live_status():
         "voices": list(SUPPORTED_VOICES),
         "instructions": cfg.instructions.to_dict(),
     }
+
+
+@router.get("/sessions")
+async def list_live_history(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    rows = await asyncio.to_thread(rt_store.list_live_sessions, limit=limit, offset=offset)
+    total = await asyncio.to_thread(rt_store.count_live_sessions)
+    names: dict[str, str | None] = {}
+    if rows:
+        agents = await asyncio.to_thread(agent_store.list_agents)
+        names = {a["agent_id"]: a.get("name") for a in agents}
+    sessions = [
+        _history_summary(
+            row,
+            agent_name=names.get(row["agent_id"]),
+            delegation_count=int(row.get("delegation_count") or 0),
+        )
+        for row in rows
+    ]
+    return {"sessions": sessions, "total": total, "limit": limit, "offset": offset}
 
 
 @router.post("/sessions")
@@ -173,6 +231,47 @@ async def create_live_session(payload: CreateLiveSessionRequest):
         "sdp_answer": row.get("sdp_answer"),
         "status": row["status"],
     })
+
+
+@router.get("/sessions/{live_session_id}/record")
+async def get_live_history_record(live_session_id: str):
+    row = await asyncio.to_thread(rt_store.snapshot, live_session_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="live session not found")
+    agent = await asyncio.to_thread(agent_store.get_agent, row["agent_id"])
+    fragments = await asyncio.to_thread(rt_store.list_fragments, live_session_id)
+    delegations = row.get("delegations") or []
+    raw_overrides = row.get("instructions_overrides_json")
+    overrides = json.loads(raw_overrides) if raw_overrides else None
+    record = _history_summary(
+        row,
+        agent_name=agent.get("name") if agent else None,
+        delegation_count=len(delegations),
+    )
+    record.update({
+        "conversation_revision": row.get("conversation_revision"),
+        "fragments": [
+            {
+                "id": f["id"],
+                "speaker": f["speaker"],
+                "delta": f["delta"],
+                "start_ms": f["start_ms"],
+                "end_ms": f["end_ms"],
+                "created_at": f.get("created_at"),
+            }
+            for f in fragments
+        ],
+        "delegations": [_history_delegation(d) for d in delegations],
+        "settings": {
+            "model": row.get("model"),
+            "voice": row.get("voice"),
+            "speech_eagerness": row.get("speech_eagerness"),
+            "idle_timeout_s": row.get("idle_timeout_s"),
+            "instructions": row.get("instructions"),
+            "instructions_overrides": overrides,
+        },
+    })
+    return record
 
 
 @router.get("/sessions/{live_session_id}")

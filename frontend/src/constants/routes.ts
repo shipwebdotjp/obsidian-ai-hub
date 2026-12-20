@@ -7,6 +7,8 @@ export const ROUTES = {
   RESEARCH: "/research",
   AGENTS: "/agents",
   REALTIME: "/realtime",
+  REALTIME_HISTORY: "/realtime/history",
+  REALTIME_HISTORY_DETAIL: "/realtime/history/:liveSessionId",
   AGENT_HANDOFF: "/agents/handoff",
   AGENT_NEW: `${AGENT_NEW_BASE}/:agentId`,
   CODING: "/coding",
@@ -105,4 +107,8 @@ export function coachGoalDetailPath(goalId: string): string {
 
 export function notebookDetailPath(notebookId: string): string {
   return `/notebooks/${encodeURIComponent(notebookId)}`;
+}
+
+export function realtimeHistoryDetailPath(liveSessionId: string): string {
+  return `/realtime/history/${encodeURIComponent(liveSessionId)}`;
 }

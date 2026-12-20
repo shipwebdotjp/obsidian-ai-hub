@@ -17,11 +17,17 @@ import {
 import type { Agent } from "../../api/types";
 import { ROUTES } from "../../constants/routes";
 import { getErrorMessage } from "../../utils/error";
+import {
+  TERMINAL_LIVE_STATUSES,
+  canMergeCaption,
+  delegationStatusLabel,
+  endReasonLabel,
+  formatDuration,
+} from "./realtimeFormat";
 
 const AGENT_STORAGE_KEY = "obsidian-ai-hub:realtime-agent-id";
 const SESSION_STORAGE_KEY = "obsidian-ai-hub:realtime-live-session-id";
 const SETTINGS_STORAGE_KEY = "obsidian-ai-hub:realtime-settings";
-const TERMINAL = new Set(["closed", "failed", "recovery_required"]);
 
 const FALLBACK_VOICES = ["harema", "shida"];
 const IDLE_TIMEOUT_MIN = 5;
@@ -129,16 +135,6 @@ interface CaptionSegment {
   endMs: number;
 }
 
-export function formatDuration(totalSeconds: number): string {
-  const total = Math.max(0, Math.floor(totalSeconds));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  const mm = String(minutes).padStart(2, "0");
-  const ss = String(seconds).padStart(2, "0");
-  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
 function statusLabel(snapshot: LiveSessionSnapshot | null, phase: "idle" | "starting" | "active" | "closing"): string {
   if (phase === "starting") return "接続中";
   if (phase === "closing") return "終了中";
@@ -151,30 +147,6 @@ function statusLabel(snapshot: LiveSessionSnapshot | null, phase: "idle" | "star
   if (snapshot?.status === "failed") return "エラー";
   if (snapshot?.status === "closed") return "終了";
   return "待機中";
-}
-
-export function endReasonLabel(snapshot: LiveSessionSnapshot | null): string | null {
-  if (!snapshot || !TERMINAL.has(snapshot.status)) return null;
-  if (snapshot.status === "recovery_required") return "復旧できません";
-  if (snapshot.close_reason === "close_requested") return "手動で終了";
-  if (snapshot.close_reason === "expired") return "期限切れ";
-  if (snapshot.close_reason === "content") return "コンテンツ制限";
-  if (snapshot.error === "close_unconfirmed") return "終了の確定に失敗";
-  if (snapshot.status === "failed" || snapshot.error) return "エラー";
-  return null;
-}
-
-function delegationLabel(d: LiveDelegation): string {
-  switch (d.status) {
-    case "queued": return "待機中";
-    case "running": return "実行中";
-    case "waiting_user": return "確認待ち";
-    case "cancelling": return "キャンセル中";
-    case "succeeded": return "完了";
-    case "failed": return "失敗";
-    case "cancelled": return "キャンセル済み";
-    default: return d.status;
-  }
 }
 
 function CaptionPane({
@@ -258,7 +230,7 @@ function TaskList({
       {delegations.map((d) => (
         <li key={d.delegation_id} className="rounded border border-slate-100 p-2 text-sm">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">{delegationLabel(d)}</span>
+            <span className="font-medium">{delegationStatusLabel(d.status)}</span>
             {(d.status === "queued" || d.status === "running" || d.status === "waiting_user" || d.status === "cancelling") && (
               <button
                 type="button"
@@ -404,7 +376,7 @@ export default function RealtimePage() {
       setCaptions((prev) => {
         const last = prev[prev.length - 1];
         // Merge into the last bubble when timing is missing or segments are < 2s apart.
-        if (last && last.speaker === speaker && (!hasTiming || (startMs - last.endMs < 2000 && startMs >= last.endMs - 2000))) {
+        if (last && canMergeCaption(last.speaker, last.endMs, speaker, startMs, hasTiming)) {
           const next = [...prev];
           next[next.length - 1] = { ...last, text: last.text + delta, endMs };
           return next;
@@ -624,7 +596,7 @@ export default function RealtimePage() {
           startedRef.current = true;
           setPhase((prev) => (prev === "starting" ? "active" : prev));
         }
-        if (TERMINAL.has(snap.status)) {
+        if (TERMINAL_LIVE_STATUSES.has(snap.status)) {
           cleanupMedia();
           setMuted(false);
           setPhase("idle");
@@ -853,6 +825,14 @@ export default function RealtimePage() {
             >
               会話設定
             </button>
+            {phase === "idle" && (
+              <Link
+                to={ROUTES.REALTIME_HISTORY}
+                className="rounded border px-3 py-1 text-sm hover:bg-slate-50"
+              >
+                履歴
+              </Link>
+            )}
             {callControls}
           </div>
         </div>

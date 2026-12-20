@@ -1,0 +1,171 @@
+import type {
+  LiveHistoryFragment,
+  LiveHistorySession,
+  LiveSessionSnapshot,
+} from "../../api/client";
+import { formatDateTime } from "../../utils/date";
+
+export const TERMINAL_LIVE_STATUSES = new Set([
+  "closed",
+  "failed",
+  "recovery_required",
+]);
+
+export interface LiveSessionStatusFields {
+  status: string;
+  close_reason: string | null;
+  error: string | null;
+}
+
+export interface TranscriptSegment {
+  speaker: "user" | "assistant";
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export function formatDuration(totalSeconds: number): string {
+  const total = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const mm = String(minutes).padStart(2, "0");
+  const ss = String(seconds).padStart(2, "0");
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function formatCallDuration(
+  startedAt: string | null | undefined,
+  endedAt: string | null | undefined,
+): string | null {
+  if (!startedAt || !endedAt) return null;
+  const start = Date.parse(startedAt);
+  const end = Date.parse(endedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return formatDuration(Math.max(0, Math.floor((end - start) / 1000)));
+}
+
+export function formatHistoryDateTime(
+  value: string | null | undefined,
+): string {
+  if (!value) return "—";
+  return formatDateTime(value) || value;
+}
+
+export function roundedUsageSeconds(
+  value: number | null | undefined,
+): number {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? Math.round(numeric) : 0;
+}
+
+export function endReasonLabel(
+  snapshot: LiveSessionStatusFields | LiveSessionSnapshot | LiveHistorySession | null,
+): string | null {
+  if (!snapshot || !TERMINAL_LIVE_STATUSES.has(snapshot.status)) return null;
+  if (snapshot.status === "recovery_required") return "復旧できません";
+  if (snapshot.close_reason === "close_requested") return "手動で終了";
+  if (snapshot.close_reason === "expired") return "期限切れ";
+  if (snapshot.close_reason === "content") return "コンテンツ制限";
+  if (snapshot.error === "close_unconfirmed") return "終了の確定に失敗";
+  if (snapshot.status === "failed" || snapshot.error) return "エラー";
+  return null;
+}
+
+export function historyStatusLabel(
+  session: { status: string; inference_state?: string | null },
+): string {
+  switch (session.status) {
+    case "creating":
+    case "starting":
+      return "接続中";
+    case "active":
+      return session.inference_state === "standby" ? "スタンバイ" : "会話中";
+    case "standby":
+      return "スタンバイ";
+    case "closing":
+      return "終了中";
+    case "closed":
+      return "終了";
+    case "failed":
+      return "エラー";
+    case "recovery_required":
+      return "復旧できません";
+    default:
+      return session.status;
+  }
+}
+
+export function delegationStatusLabel(status: string): string {
+  switch (status) {
+    case "queued": return "待機中";
+    case "running": return "実行中";
+    case "waiting_user": return "確認待ち";
+    case "cancelling": return "キャンセル中";
+    case "succeeded": return "完了";
+    case "failed": return "失敗";
+    case "cancelled": return "キャンセル済み";
+    default: return status;
+  }
+}
+
+export function canMergeCaption(
+  lastSpeaker: string,
+  lastEndMs: number,
+  speaker: string,
+  startMs: number,
+  hasTiming = true,
+): boolean {
+  if (lastSpeaker !== speaker) return false;
+  if (!hasTiming) return true;
+  return startMs - lastEndMs < 2000 && startMs >= lastEndMs - 2000;
+}
+
+/**
+ * Group saved transcript fragments into display segments.
+ * Ordering follows start_ms then fragment id; contiguous fragments from the
+ * same speaker merge with the same timing rule as the live caption view.
+ */
+export function groupTranscriptFragments(
+  fragments: readonly LiveHistoryFragment[],
+): TranscriptSegment[] {
+  const normalized = fragments.map((fragment) => {
+    const startMs = Number.isFinite(fragment.start_ms) ? fragment.start_ms : 0;
+    const endMs = Number.isFinite(fragment.end_ms)
+      ? fragment.end_ms
+      : startMs;
+    return {
+      id: fragment.id,
+      speaker: (fragment.speaker === "user" ? "user" : "assistant") as "user" | "assistant",
+      text: fragment.delta,
+      startMs,
+      endMs,
+    };
+  });
+  normalized.sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+  const segments: TranscriptSegment[] = [];
+  for (const fragment of normalized) {
+    const last = segments[segments.length - 1];
+    if (
+      last &&
+      canMergeCaption(last.speaker, last.endMs, fragment.speaker, fragment.startMs)
+    ) {
+      last.text += fragment.text;
+      last.endMs = Math.max(last.endMs, fragment.endMs);
+    } else {
+      segments.push({
+        speaker: fragment.speaker,
+        text: fragment.text,
+        startMs: fragment.startMs,
+        endMs: fragment.endMs,
+      });
+    }
+  }
+  return segments;
+}
+
+export function agentDisplayName(
+  session: { agent_name: string | null; agent_id: string },
+): string {
+  return session.agent_name || `${session.agent_id}（削除済み）`;
+}

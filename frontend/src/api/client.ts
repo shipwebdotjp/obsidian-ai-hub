@@ -2209,8 +2209,80 @@ export interface LiveSessionSnapshot {
   delegations: LiveDelegation[];
 }
 
+export interface LiveHistorySession {
+  live_session_id: string;
+  agent_id: string;
+  agent_name: string | null;
+  status: string;
+  inference_state: string | null;
+  finalization_state: string | null;
+  usage_seconds: number | null;
+  close_reason: string | null;
+  error: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  delegation_count: number;
+}
+
+export interface LiveHistoryListResponse {
+  sessions: LiveHistorySession[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface LiveHistoryFragment {
+  id: number;
+  speaker: string;
+  delta: string;
+  start_ms: number;
+  end_ms: number;
+  created_at: string | null;
+}
+
+export interface LiveHistoryDelegation extends LiveDelegation {
+  offset_ms: number | null;
+}
+
+export interface LiveHistorySettings {
+  model: string | null;
+  voice: string | null;
+  speech_eagerness: string | null;
+  idle_timeout_s: number | null;
+  instructions: string | null;
+  instructions_overrides: Partial<LiveInstructionSettings> | null;
+}
+
+export interface LiveHistoryRecord extends LiveHistorySession {
+  conversation_revision: number | null;
+  fragments: LiveHistoryFragment[];
+  delegations: LiveHistoryDelegation[];
+  settings: LiveHistorySettings;
+}
+
 export function getLiveStatus(): Promise<LiveStatus> {
   return request<LiveStatus>("/api/v1/live/status");
+}
+
+export function listLiveHistory(params?: {
+  limit?: number;
+  offset?: number;
+}): Promise<LiveHistoryListResponse> {
+  return request<LiveHistoryListResponse>(
+    withQuery("/api/v1/live/sessions", {
+      limit: params?.limit,
+      offset: params?.offset,
+    }),
+  );
+}
+
+export function getLiveHistoryRecord(
+  liveSessionId: string,
+): Promise<LiveHistoryRecord> {
+  return request<LiveHistoryRecord>(
+    `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/record`,
+  );
 }
 
 export function createLiveSession(payload: {
