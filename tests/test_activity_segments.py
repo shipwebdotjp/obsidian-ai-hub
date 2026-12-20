@@ -586,3 +586,175 @@ def test_timeline_does_not_glue_away_across_observation_gap():
     # The active interval is capped at the 120s gap limit; nothing spans the
     # 48-minute unobserved gap to the 09:50 locked sample.
     assert all(draft.end_at <= BASE + timedelta(minutes=10) for draft in drafts)
+
+
+def _write_pilot_samples(pilot_dir: Path, samples: list[Sample]) -> None:
+    pilot_dir.mkdir(parents=True, exist_ok=True)
+    (pilot_dir / f"{DAY.isoformat()}.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "sampled_at": sample.sampled_at.isoformat(timespec="seconds"),
+                    "app_name": sample.app_name,
+                    "window_title": sample.window_title,
+                    "window_id": sample.window_id,
+                    "idle_seconds": sample.idle_seconds,
+                    "is_locked": sample.is_locked,
+                    "input_event_count": sample.input_event_count,
+                    "input_counts": sample.input_counts,
+                    "visible_windows": list(sample.visible_windows),
+                }
+            )
+            + "\n"
+            for sample in samples
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_refresh_seals_fixed_lag_prefix_and_keeps_open_tail_provisional(
+    test_memory_db_path, tmp_path
+):
+    pilot_dir = tmp_path / "pilot"
+    evidence_dir = tmp_path / "evidence"
+    camera_dir = tmp_path / "camera"
+    evidence_dir.mkdir()
+    camera_dir.mkdir()
+    samples = []
+    for minute in range(21):
+        samples.append(
+            Sample(
+                sampled_at=BASE + timedelta(minutes=minute),
+                app_name="Code",
+                window_title="main.py",
+                window_id=7,
+                idle_seconds=1.0,
+                is_locked=False,
+                input_event_count=1000 + minute * 10,
+            )
+        )
+    for minute in range(21, 31):
+        samples.append(
+            Sample(
+                sampled_at=BASE + timedelta(minutes=minute),
+                app_name="Safari",
+                window_title="Docs",
+                window_id=8,
+                idle_seconds=1.0,
+                is_locked=False,
+                input_event_count=1000 + minute * 10,
+            )
+        )
+    _write_pilot_samples(pilot_dir, samples)
+    now = BASE + timedelta(minutes=30, seconds=10)
+    first = interpretation.refresh_day_segments(
+        DAY,
+        pilot_dir=pilot_dir,
+        evidence_dir=evidence_dir,
+        camera_facts_dir=camera_dir,
+        now=now,
+        seal_lag_seconds=300,
+    )
+    assert first["built"] >= 2
+    assert first["sealed"] >= 1
+    assert first["provisional"] >= 1
+    conn = memory.get_db_connection()
+    try:
+        all_rows = conn.execute(
+            "SELECT state, interpretation_status FROM activity_segments WHERE activity_date = ?",
+            (DAY.isoformat(),),
+        ).fetchall()
+        sealed = [r for r in all_rows if r["state"] == "sealed"]
+        provisional = [r for r in all_rows if r["state"] == "provisional"]
+        assert sealed and provisional
+        assert all(
+            row["state"] == "sealed"
+            for row in segment_store.get_segments_by_date(DAY.isoformat(), conn=conn)
+        )
+        assert all(
+            row["state"] == "provisional"
+            for row in segment_store.get_provisional_segments(DAY, DAY, conn=conn)
+        )
+        pending = segment_store.get_pending_segments(DAY, DAY, conn=conn)
+        assert len(pending) == len(sealed)
+        assert all(row["state"] == "sealed" for row in pending)
+
+        calls: list[str] = []
+
+        def fake_llm(prompt_text: str) -> str:
+            calls.append(prompt_text)
+            ids = re.findall(r'"segment_id": "(seg_[^"]+)"', prompt_text)
+            return json.dumps(
+                {
+                    "segments": [
+                        {
+                            "segment_id": segment_id,
+                            "summary": "実装作業",
+                            "status": "known",
+                            "confidence": "high",
+                            "category_id": "c01",
+                            "keywords": [],
+                            "project_id": None,
+                            "unknown_reasons": [],
+                            "parallel_activities": [],
+                            "evidence_refs": [],
+                        }
+                        for segment_id in ids
+                    ]
+                }
+            )
+
+        counts = interpretation.run_interpretation(
+            DAY,
+            DAY,
+            conn=conn,
+            llm_caller=fake_llm,
+            projects=[],
+            build=False,
+        )
+        assert len(calls) == 1
+        assert counts["interpreted"] == len(sealed)
+        assert all(
+            row["interpretation_status"] == "pending"
+            for row in segment_store.get_provisional_segments(DAY, DAY, conn=conn)
+        )
+    finally:
+        conn.close()
+
+
+
+def test_ensure_segments_built_uses_caller_now_for_sealing(
+    test_memory_db_path, tmp_path, monkeypatch
+):
+    from obsidian_ai_hub.utils import config as app_config
+
+    pilot_dir = tmp_path / "pilot"
+    evidence_dir = tmp_path / "evidence"
+    camera_dir = tmp_path / "camera"
+    evidence_dir.mkdir()
+    camera_dir.mkdir()
+    samples = [
+        Sample(
+            sampled_at=BASE + timedelta(minutes=minute),
+            app_name="Code",
+            window_title="main.py",
+            window_id=1,
+            idle_seconds=1.0,
+            is_locked=False,
+            input_event_count=1000 + minute,
+        )
+        for minute in range(21)
+    ]
+    _write_pilot_samples(pilot_dir, samples)
+    monkeypatch.setattr(app_config, "ACTIVITY_PILOT_DIR", pilot_dir)
+    monkeypatch.setattr(app_config, "ACTIVITY_EVIDENCE_DIR", evidence_dir)
+    monkeypatch.setattr(app_config, "ACTIVITY_CAMERA_FACTS_DIR", camera_dir)
+    interpretation._LAST_BUILD_MONOTONIC.clear()
+    ok = interpretation.ensure_segments_built(
+        DAY, now=BASE + timedelta(minutes=24)
+    )
+    assert ok is True
+    # Latest sample 09:20 minus 300s lag => 09:15; block ending 09:20 stays provisional.
+    provisional = segment_store.get_provisional_segments(DAY, DAY)
+    assert len(provisional) == 1
+    assert segment_store.get_pending_segments(DAY, DAY) == []

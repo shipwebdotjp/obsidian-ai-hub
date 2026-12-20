@@ -41,6 +41,28 @@ def _normalize_now(now: Optional[datetime] = None) -> datetime:
     return value.astimezone(JST)
 
 
+def _ensure_today_built(
+    start_date: date,
+    end_date: date,
+    now_dt: datetime,
+    conn,
+) -> None:
+    """Refresh today's sealed/provisional segments only for app-owned reads."""
+    if conn is not None:
+        return
+    today = now_dt.date()
+    if not (start_date <= today <= end_date):
+        return
+    try:
+        from obsidian_ai_hub.activity.interpretation import ensure_segments_built
+
+        ensure_segments_built(today, now=now_dt)
+    except Exception:
+        logger.warning(
+            "on-demand segment build failed for activity reads", exc_info=True
+        )
+
+
 def candidate_id_for(day: str, start_dt: datetime, stable_key: str) -> str:
     digest = hashlib.sha1(stable_key.encode("utf-8")).hexdigest()[:8]
     return f"act_{day}_{start_dt.strftime('%H%M')}_{digest}"
@@ -248,20 +270,7 @@ def list_activity_candidates(
     if start_date > end_date:
         return []
     now_dt = _normalize_now(now)
-    today = now_dt.date()
-    if start_date <= today <= end_date:
-        # Populate today's segments from observations before projecting
-        # candidates; interpretation stays with the nightly batch.
-        try:
-            from obsidian_ai_hub.activity.interpretation import (
-                ensure_segments_built,
-            )
-
-            ensure_segments_built(today)
-        except Exception:
-            logger.warning(
-                "on-demand segment build failed for today candidates", exc_info=True
-            )
+    _ensure_today_built(start_date, end_date, now_dt, conn)
     close_conn = False
     if conn is None:
         conn = get_db_connection()
@@ -316,6 +325,50 @@ def list_activity_candidates(
             result.append(candidate)
 
         result.sort(key=lambda item: (item["date"], item["start_at"]))
+        return result
+    finally:
+        if close_conn:
+            conn.close()
+
+
+def list_provisional_activities(
+    start_date: date,
+    end_date: date,
+    *,
+    now: Optional[datetime] = None,
+    conn=None,
+) -> list[dict]:
+    """Return in-progress provisional segments (display only, never confirmable)."""
+    if start_date > end_date:
+        return []
+    now_dt = _normalize_now(now)
+    _ensure_today_built(start_date, end_date, now_dt, conn)
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
+    try:
+        effective_start = max(start_date, now_dt.date())
+        if effective_start > end_date:
+            return []
+        rows = segment_store.get_provisional_segments(
+            effective_start, end_date, conn=conn
+        )
+        result = []
+        for row in rows:
+            result.append(
+                {
+                    "segment_id": row.get("segment_id"),
+                    "date": row.get("activity_date"),
+                    "start_at": row.get("start_at"),
+                    "end_at": row.get("end_at"),
+                    "duration_minutes": max(
+                        1, int(float(row.get("duration_seconds") or 0) // 60)
+                    ),
+                    "label": row.get("primary_label") or "不明",
+                    "app_name": row.get("primary_app_name"),
+                }
+            )
         return result
     finally:
         if close_conn:

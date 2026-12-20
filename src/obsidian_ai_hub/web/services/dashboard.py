@@ -105,12 +105,12 @@ def parse_iso_datetime(iso_str: str) -> datetime:
     return dt
 
 
-def _ensure_day_built(day: date) -> None:
-    """Populate segments for ``day`` from raw observations (throttled, no LLM)."""
+def _ensure_day_built(day: date, now: datetime | None = None) -> None:
+    """Refresh sealed/provisional segments for ``day`` (throttled, no LLM)."""
     try:
         from obsidian_ai_hub.activity.interpretation import ensure_segments_built
 
-        ensure_segments_built(day)
+        ensure_segments_built(day, now=now)
     except Exception:
         # Dashboard reads must not fail because an on-demand build did.
         pass
@@ -256,7 +256,7 @@ def get_dashboard_home(now: Optional[datetime] = None) -> dict:
 
     # Today's activity (segments are built from observations on demand;
     # nightly interpretation fills in summaries later)
-    _ensure_day_built(now.date())
+    _ensure_day_built(now.date(), now=now)
     today_logs = activity_store.get_segments_by_date(today_str)
     mapped_logs = [_segment_log_view(log) for log in today_logs]
 
@@ -452,9 +452,10 @@ def get_dashboard_stats(
     if start_date > end_date:
         raise ValueError("start_date must be before or equal to end_date")
 
-    today = datetime.now(JST).date()
+    now = datetime.now(JST)
+    today = now.date()
     if start_date <= today <= end_date:
-        _ensure_day_built(today)
+        _ensure_day_built(today, now=now)
 
     duration = (end_date - start_date).days + 1
 

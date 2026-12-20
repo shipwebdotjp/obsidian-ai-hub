@@ -7,6 +7,7 @@ import {
 } from "react";
 import type {
   PlannerActivityCandidate,
+  PlannerProvisionalActivity,
   PlannerActivityCandidateConfirmPayload,
   PlannerAppleEvent,
   PlannerAppleEventConfirmPayload,
@@ -245,6 +246,7 @@ export default function DayLogPanel({
   date,
   entries,
   candidates,
+  provisionalActivities = [],
   plans,
   categories,
   total,
@@ -274,6 +276,7 @@ export default function DayLogPanel({
   date: string;
   entries: PlannerTimeEntry[];
   candidates: PlannerActivityCandidate[];
+  provisionalActivities?: PlannerProvisionalActivity[];
   plans: PlannerTimePlan[];
   categories: PlannerCategory[];
   total: PlannerDailyTotal | null;
@@ -976,6 +979,47 @@ export default function DayLogPanel({
                           >
                             削除
                           </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            {provisionalActivities.length > 0 ? (
+              <div className="mb-3">
+                <div className="mb-1 text-[10px] font-semibold text-slate-500">
+                  進行中（未確定）
+                </div>
+                <div className="flex flex-col gap-1">
+                  {provisionalActivities.map((item) => {
+                    const start = parseJstDateTime(item.start_at);
+                    const end = parseJstDateTime(item.end_at);
+                    return (
+                      <div
+                        key={item.segment_id}
+                        data-testid="planner-provisional-row"
+                        className="rounded border border-dotted border-slate-300 bg-slate-50/70 p-2 text-xs text-slate-500"
+                      >
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-medium">
+                            {start ? formatMinutes(start.minutes) : "-"}–
+                            {end ? formatMinutes(end.minutes) : ""}
+                          </span>
+                          <span className="rounded bg-slate-200 px-1 text-[10px] text-slate-600">
+                            {item.label}
+                          </span>
+                          <span className="ml-auto text-[10px]">
+                            {formatDuration(item.duration_minutes)}
+                          </span>
+                        </div>
+                        {item.app_name ? (
+                          <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                            {item.app_name}
+                          </div>
+                        ) : null}
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          進行中・LLM解釈待ち
                         </div>
                       </div>
                     );

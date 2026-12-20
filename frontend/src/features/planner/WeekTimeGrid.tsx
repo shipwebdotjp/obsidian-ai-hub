@@ -45,6 +45,9 @@ function blockClass(item: GridItem): string {
   if (item.layer === "plan") {
     return "border-2 border-dashed border-indigo-400 bg-indigo-50 text-indigo-900";
   }
+  if (item.layer === "provisional") {
+    return "border border-dotted border-slate-300 bg-white text-slate-500";
+  }
   if (item.layer === "candidate") {
     return "border border-dashed border-slate-500 bg-slate-100 text-slate-700";
   }
@@ -669,6 +672,7 @@ export default function WeekTimeGrid({
               "plan",
               "pending",
               "proposal",
+              "provisional",
               "record",
             ] as const;
             const markers = dayItems.filter((item) => item.kind === "marker");

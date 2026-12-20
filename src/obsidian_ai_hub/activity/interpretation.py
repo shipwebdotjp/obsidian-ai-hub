@@ -15,11 +15,13 @@ import re
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
 
 from obsidian_ai_hub.activity import segment_store, timeline
+from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.activity.segment_store import PROMPT_VERSION
 from obsidian_ai_hub.planner import categories as category_store
 from obsidian_ai_hub.utils import config, llm_client, prompt
@@ -28,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 STATUSES = ("known", "unknown", "unknown_conflict")
 CONFIDENCES = ("high", "medium", "low")
+JST = ZoneInfo("Asia/Tokyo")
+DEFAULT_SEAL_LAG_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -45,12 +49,37 @@ class SegmentInterpretation:
 
 
 def _default_llm_caller(prompt_text: str) -> str:
+    max_tokens = int(
+        getattr(config, "ACTIVITY_INTERPRETATION_MAX_TOKENS", 16384) or 16384
+    )
     return llm_client.generate_llm_response(
         provider=config.MAKE_TODAY_TARGET_PROVIDER,
         model=config.MAKE_TODAY_TARGET_MODEL,
         prompt=prompt_text,
-        max_tokens=8192,
+        max_tokens=max_tokens,
     )
+
+
+def _normalize_now(now: datetime | None = None) -> datetime:
+    value = now or datetime.now().astimezone()
+    if value.tzinfo is None:
+        return value.replace(tzinfo=JST)
+    return value.astimezone(JST)
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=JST)
+    return parsed.astimezone(JST)
 
 
 def parse_llm_response(response: str) -> dict[str, Any]:
@@ -365,6 +394,120 @@ def interpret_segments_batch(
     return {"interpreted": interpreted, "errors": errors}
 
 
+def refresh_day_segments(
+    day: date,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    pilot_dir: Path | None = None,
+    evidence_dir: Path | None = None,
+    camera_facts_dir: Path | None = None,
+    now: datetime | None = None,
+    seal_lag_seconds: float | None = None,
+    observations: tuple[list[Any], list[Any], list[Any], list[Any]] | None = None,
+) -> dict[str, int]:
+    """Incrementally refresh one day using a sealed-prefix fixed lag.
+
+    Already sealed segments are frozen and excluded from re-segmentation;
+    only the unsealed suffix is partitioned. For today, blocks ending more
+    than ``seal_lag_seconds`` before the latest observation are sealed; the
+    trailing in-progress block stays provisional (never sent to the LLM).
+    For a past day every newly built block is sealed.
+    """
+    now_dt = _normalize_now(now)
+    day_start = datetime.combine(day, time.min, tzinfo=JST)
+    day_end = day_start + timedelta(days=1)
+    if observations is None:
+        samples, evidence_records, camera_records, presence_records = (
+            timeline.load_observations_for_range(
+                day,
+                day,
+                pilot_dir=Path(pilot_dir or config.ACTIVITY_PILOT_DIR),
+                evidence_dir=Path(evidence_dir or config.ACTIVITY_EVIDENCE_DIR),
+                camera_facts_dir=Path(camera_facts_dir or config.ACTIVITY_CAMERA_FACTS_DIR),
+            )
+        )
+    else:
+        samples, evidence_records, camera_records, presence_records = observations
+    owns_conn = conn is None
+    active = get_db_connection() if owns_conn else conn
+    try:
+        existing_sealed = segment_store.get_sealed_segments(
+            day.isoformat(), conn=active
+        )
+        sealed_ranges: list[tuple[datetime, datetime]] = []
+        for row in existing_sealed:
+            start_at = _parse_iso(row.get("start_at"))
+            end_at = _parse_iso(row.get("end_at"))
+            if start_at is not None and end_at is not None and end_at > start_at:
+                sealed_ranges.append((start_at, end_at))
+        drafts = timeline.build_segments_for_date(
+            day,
+            samples,
+            evidence_records,
+            camera_records,
+            presence_records,
+            sealed_ranges=sealed_ranges,
+        )
+        day_sample_times = [
+            sample.sampled_at
+            for sample in samples
+            if day_start <= sample.sampled_at < day_end
+        ]
+        latest_at = max(day_sample_times, default=None)
+        is_past = day < now_dt.date()
+        lag = (
+            float(seal_lag_seconds)
+            if seal_lag_seconds is not None
+            else float(
+                getattr(
+                    config,
+                    "ACTIVITY_SEGMENT_SEAL_LAG_SECONDS",
+                    DEFAULT_SEAL_LAG_SECONDS,
+                )
+            )
+        )
+        cutoff = (
+            None
+            if is_past or latest_at is None
+            else latest_at - timedelta(seconds=max(0.0, lag))
+        )
+        keep_ids = {row["segment_id"] for row in existing_sealed}
+        sealed = 0
+        provisional = 0
+        for draft in drafts:
+            state = (
+                "sealed"
+                if is_past or (cutoff is not None and draft.end_at <= cutoff)
+                else "provisional"
+            )
+            segment_store.upsert_segment(
+                active, **draft.to_store_kwargs(), state=state
+            )
+            keep_ids.add(draft.segment_id)
+            if state == "sealed":
+                sealed += 1
+            else:
+                provisional += 1
+        pruned = segment_store.delete_stale_segments(
+            active, activity_date=day.isoformat(), keep_ids=keep_ids
+        )
+        if owns_conn:
+            active.commit()
+    except Exception:
+        if owns_conn:
+            active.rollback()
+        raise
+    finally:
+        if owns_conn:
+            active.close()
+    return {
+        "built": len(drafts),
+        "sealed": sealed,
+        "provisional": provisional,
+        "pruned": pruned,
+    }
+
+
 def build_and_persist_segments(
     start_date: date,
     end_date: date,
@@ -402,24 +545,24 @@ _LAST_BUILD_MONOTONIC: dict[str, float] = {}
 _BUILD_LOCK = threading.Lock()
 
 
-def ensure_segments_built(day: date, *, throttle_seconds: float = 60.0) -> bool:
-    """Build today's segments on demand (throttled), without LLM interpretation.
-
-    Read paths (dashboard/planner) call this so the current day is populated
-    before the nightly interpretation batch runs. Uses its own connection so
-    writes commit independently of any caller-scoped connection.
-    """
+def ensure_segments_built(
+    day: date,
+    *,
+    throttle_seconds: float = 60.0,
+    now: datetime | None = None,
+) -> bool:
+    """Refresh one day's sealed/provisional segments on demand (throttled)."""
     import time as _time
 
     key = day.isoformat()
-    now = _time.monotonic()
+    monotonic_now = _time.monotonic()
     with _BUILD_LOCK:
         last = _LAST_BUILD_MONOTONIC.get(key, 0.0)
-        if now - last < throttle_seconds:
+        if monotonic_now - last < throttle_seconds:
             return False
-        _LAST_BUILD_MONOTONIC[key] = now
+        _LAST_BUILD_MONOTONIC[key] = monotonic_now
     try:
-        build_and_persist_segments(day, day)
+        refresh_day_segments(day, now=now)
         return True
     except Exception:
         logger.warning("on-demand segment build failed for %s", key, exc_info=True)
@@ -440,20 +583,45 @@ def run_interpretation(
     categories: list[dict[str, Any]] | None = None,
     projects: list[dict[str, Any]] | None = None,
     build: bool = True,
+    now: datetime | None = None,
+    seal_lag_seconds: float | None = None,
 ) -> dict[str, int]:
-    """Build segment drafts for a range, persist them, interpret pending ones."""
-    counts = {"built": 0, "pending": 0, "interpreted": 0, "failed": 0, "pruned": 0}
+    """Refresh sealed/provisional segments incrementally and interpret sealed pending ones."""
+    counts = {
+        "built": 0,
+        "pending": 0,
+        "interpreted": 0,
+        "failed": 0,
+        "pruned": 0,
+        "sealed": 0,
+        "provisional": 0,
+        "requests": 0,
+    }
     if build:
-        built = build_and_persist_segments(
+        preloaded = timeline.load_observations_for_range(
             start_date,
             end_date,
-            conn=conn,
-            pilot_dir=pilot_dir,
-            evidence_dir=evidence_dir,
-            camera_facts_dir=camera_facts_dir,
+            pilot_dir=Path(pilot_dir or config.ACTIVITY_PILOT_DIR),
+            evidence_dir=Path(evidence_dir or config.ACTIVITY_EVIDENCE_DIR),
+            camera_facts_dir=Path(camera_facts_dir or config.ACTIVITY_CAMERA_FACTS_DIR),
         )
-        counts["built"] = built["built"]
-        counts["pruned"] = built["pruned"]
+        cursor = start_date
+        while cursor <= end_date:
+            refreshed = refresh_day_segments(
+                cursor,
+                conn=conn,
+                pilot_dir=pilot_dir,
+                evidence_dir=evidence_dir,
+                camera_facts_dir=camera_facts_dir,
+                now=now,
+                seal_lag_seconds=seal_lag_seconds,
+                observations=preloaded,
+            )
+            counts["built"] += refreshed["built"]
+            counts["sealed"] += refreshed["sealed"]
+            counts["provisional"] += refreshed["provisional"]
+            counts["pruned"] += refreshed["pruned"]
+            cursor += timedelta(days=1)
 
     pending = segment_store.get_pending_segments(start_date, end_date, conn=conn)
     counts["pending"] = len(pending)
@@ -472,7 +640,6 @@ def run_interpretation(
 
     batch_size = int(getattr(config, "ACTIVITY_INTERPRETATION_BATCH_SIZE", 8) or 8)
     batch_size = max(1, min(batch_size, 20))
-    counts["requests"] = 0
     for offset in range(0, len(pending), batch_size):
         batch = pending[offset : offset + batch_size]
         counts["requests"] += 1
@@ -515,12 +682,16 @@ def run_interpretation(
     return counts
 
 
-def interpret_yesterday(
+def run_incremental_cycle(
     *,
     conn: Optional[sqlite3.Connection] = None,
     today: date | None = None,
+    now: datetime | None = None,
     **kwargs: Any,
 ) -> dict[str, int]:
-    """Nightly entry point: build and interpret yesterday's segments."""
-    yesterday = (today or date.today()) - timedelta(days=1)
-    return run_interpretation(yesterday, yesterday, conn=conn, **kwargs)
+    """Frequent incremental pass: seal yesterday's tail and today's closed blocks."""
+    today_date = today or _normalize_now(now).date()
+    start = today_date - timedelta(days=1)
+    return run_interpretation(
+        start, today_date, conn=conn, now=now, **kwargs
+    )

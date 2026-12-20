@@ -1669,6 +1669,16 @@ class PlannerActivityCandidate(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+class PlannerProvisionalActivity(BaseModel):
+    segment_id: str
+    date: str
+    start_at: str
+    end_at: str
+    duration_minutes: int
+    label: str
+    app_name: Optional[str] = None
+
+
 class PlannerActivityCandidateConfirmRequest(BaseModel):
     model_config = {"extra": "forbid"}
     title: Optional[str] = None
@@ -1886,6 +1896,7 @@ class PlannerTimelineResponse(BaseModel):
     inbox_pending: list[PlannerInboxPending]
     ai_proposals: list[PlannerProposal]
     activity_candidates: list[PlannerActivityCandidate] = []
+    provisional_activities: list[PlannerProvisionalActivity] = []
     time_entries: list[PlannerTimeEntry] = []
     daily_totals: list[PlannerDailyTotal] = []
     time_templates: list[PlannerTimeTemplate] = []

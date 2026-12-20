@@ -326,7 +326,7 @@ def test_create_session_rejects_invalid_settings_overrides(client, auth, fake_cl
 def test_migration_v104_adds_instruction_columns_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 104
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 105
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
         }

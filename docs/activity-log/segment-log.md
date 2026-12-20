@@ -41,9 +41,13 @@
   区切る。画面証拠・在席サンプルは境界にせず区間内の材料として保持し、
   観測がない狭い区間（既定300秒未満）は統合される。活動時間60秒未満の
   ブロックは記録しない。
+  確定: `state='sealed'` の区間は凍結し、未確定サフィックスだけを再分割する。
+  当日は最新観測から `seal_lag_seconds`（既定300秒）より前に終わった区間を
+  sealed、末尾の進行中区間を provisional にする（過去日は全件 sealed）。
         ▼
-解釈層（activity/interpretation.py・翌日バッチ）
-  区間証拠パッケージ（既定8区間までを1リクエストにまとめる）→ LLM →
+解釈層（activity/interpretation.py・頻繁な増分バッチ＋夜間回収）
+  確定済み（sealed）の未解釈区間だけを証拠パッケージにし、既定8区間までを
+  1リクエストにまとめる（provisional は対象外）→ LLM →
   区間ごとに検証・保存 → activity_segments
 ```
 
@@ -71,6 +75,13 @@
   失敗はバッチ全件をfailed、個別の欠落・不正項目はその区間だけfailedにし、
   同じバッチの正常な区間は保存する。証拠パッケージには代表的な画面証拠・
   カメラ事実（各最大8件、OCR抜粋300文字）だけを含め、画像パスは送らない。
+- `state='provisional'` の末尾区間はLLM解釈の対象にせず、プランナー画面で
+  「進行中（未確定）」として主アプリ・主ラベルだけを表示する（候補確定不可）。
+- `activity_interpretation.max_tokens`（既定16384、1024〜32768）を解釈リクエストの
+  出力上限に使う。`activity_interpretation.seal_lag_seconds`（既定300、1〜3600秒）で
+  当日区間を確定するまでのラグを調整する。
+- 既存の定期ジョブは15分ごとに `activity log`（既定: 前日と当日）を実行し、
+  昨日の末尾確定と当日の増分確定・未解釈確定区間の小バッチ解釈を回収する。
 - LLM 出力はカテゴリID・プロジェクトIDの allowlist と enum で検証して
   から書き込む。検証失敗・タイムアウト時は failed として試行を数え、
   部分書き込みをしない。時間・割合・主窓は LLM に変更させない。
@@ -101,8 +112,8 @@ day-context はすべて `activity_segments` を読む。候補生成は区間�
 | --- | --- | --- | --- | --- | --- | --- |
 | カメラ在席・事実取得 | カメラデバイス、設定、既存facts-v2 | `frame_id`、presenceの`sampled_at` | 5分facts JSONL、presence JSONL、5分JPEG | 時間層・証拠収集 | ロック中・デバイス失敗・推論失敗はfailed/capture_skippedを記録し、absentとみなさない | ローカル画像・JSONL追記 |
 | 画面証拠取得 | 変化トリガー、OCR、クリップボード（マスク済み） | `evidence_id`、`captured_at` | SCREENSHOT_PATHのPNG、evidence JSONL | 区間生成・解釈バッチ | 取得/OCR失敗は証拠なしとして記録し、推測テキストを作らない | ローカル画像・テキスト保存（削除機能なし） |
-| 区間生成 | 10秒sampler・presence・画面証拠・カメラfacts | `segment_id`、`evidence_hash` | `activity_segments` にpending行 | 解釈バッチ、読み手 | 観測欠落はunknown/gapとして保持し、区間を捏造しない | ローカルDB追記 |
-| 区間解釈バッチ | 区間証拠パッケージ（複数区間まとめ）、カテゴリ・プロジェクト、設定済みLLM | `segment_id`、`evidence_hash` | 検証済み解釈フィールドを区間単位で原子的に更新 | サマリー、ダッシュボード、プランナー候補 | 通信・パース失敗はバッチ全件をfailed、欠落・検証失敗はその区間だけfailedとして試行を数え再試行する。不正な部分は書き込まない | 設定されたLLMプロバイダーへの外部送信 |
+| 区間生成 | 10秒sampler・presence・画面証拠・カメラfacts、既存sealed区間 | `segment_id`、`evidence_hash`、`state` | `activity_segments` にsealed/provisional行 | 解釈バッチ、プランナー表示 | 観測欠落はunknown/gapとして保持し、区間を捏造しない。既存sealedは再分割しない | ローカルDB追記 |
+| 区間解釈バッチ | sealed区間の証拠パッケージ（複数区間まとめ）、カテゴリ・プロジェクト、設定済みLLM | `segment_id`、`evidence_hash` | 検証済み解釈フィールドを区間単位で原子的に更新 | サマリー、ダッシュボード、プランナー候補 | 通信・パース失敗はバッチ全件をfailed、欠落・検証失敗はその区間だけfailedとして試行を数え再試行する。provisionalは送信しない。不正な部分は書き込まない | 設定されたLLMプロバイダーへの外部送信 |
 | 正本切替 | 既存`activity_logs`、新`activity_segments` | schema migration v103、`segment_id` | v103で新テーブルを作成。旧テーブルは変更・削除せず、実行経路から参照しない | 全ての読み手 | 作成失敗時はロールバック。旧テーブルはそのまま | なし（旧テーブルのDROPは行わない） |
 
 ## 7. 対象外

@@ -413,3 +413,5 @@ activity_camera:
 
 activity_interpretation:
   batch_size: 8
+  max_tokens: 16384
+  seal_lag_seconds: 300

@@ -1351,6 +1351,7 @@ Vision（実測: 既存VLMラベル比で検出率87.8%・誤検出0/35・約13m
 - 観測根拠は sampler JSONL、画面証拠 JSONL、カメラ facts JSONL、presence JSONL。画像は既存の `SCREENSHOT_PATH` に置き、自動削除はしない。
 - カメラ採用属性は従来どおり `person_present` / `object_use`。在席Visionは画像を保存せず生検出結果だけを残し、失敗を不在とみなさない。
 - 読み手（サマリー・ダッシュボード・プランナー候補・検索・day-context）は区間正本だけを読む。確定・却下の書き込み先は従来どおり `planner_time_entries` のみ。
+- 区間は `state='sealed'` と `state='provisional'` を分ける。当日は既存 sealed 区間を凍結し、未確定サフィックスだけを再分割する。最新観測から300秒（設定可）より前に終わった区間を sealed、末尾の進行中区間を provisional とし、provisional は LLM 解釈の対象にせずプランナーに主アプリ・主ラベルのみ表示する。確定区間の LLM 解釈は8区間（設定可）を1リクエストにまとめ、増分ジョブが15分ごとに回収する。
 
 ### 操作シナリオ契約
 

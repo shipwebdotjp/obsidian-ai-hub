@@ -1064,6 +1064,16 @@ export interface PlannerActivityCandidate {
   evidence?: PlannerActivityCandidateEvidence;
 }
 
+export interface PlannerProvisionalActivity {
+  segment_id: string;
+  date: string;
+  start_at: string;
+  end_at: string;
+  duration_minutes: number;
+  label: string;
+  app_name?: string | null;
+}
+
 export interface PlannerActivityCandidateConfirmPayload {
   title?: string;
   category_id?: string | null;
@@ -1267,6 +1277,7 @@ export interface PlannerTimelineResponse {
   inbox_pending: PlannerInboxPending[];
   ai_proposals: PlannerProposal[];
   activity_candidates: PlannerActivityCandidate[];
+  provisional_activities: PlannerProvisionalActivity[];
   time_entries: PlannerTimeEntry[];
   daily_totals: PlannerDailyTotal[];
   time_templates: PlannerTimeTemplate[];

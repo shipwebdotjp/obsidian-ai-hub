@@ -355,6 +355,37 @@ def _partition_episode(
     return ranges
 
 
+def _subtract_sealed_ranges(
+    intervals: Sequence[pilot_analysis.Interval],
+    sealed_ranges: Sequence[tuple[datetime, datetime]],
+) -> list[pilot_analysis.Interval]:
+    """Exclude observations covered by sealed segments.
+
+    Sealed boundaries come from earlier interval boundaries, so overlap is
+    normally whole-interval; any partially overlapping interval is dropped
+    rather than split so the originating sampler ``sample`` association (keyed
+    by interval start time) is never lost.
+    """
+    ranges = [
+        (start, end)
+        for start, end in sealed_ranges
+        if isinstance(start, datetime)
+        and isinstance(end, datetime)
+        and end > start
+    ]
+    if not ranges:
+        return list(intervals)
+    result: list[pilot_analysis.Interval] = []
+    for interval in intervals:
+        if any(
+            start < range_end and range_start < interval.end
+            for range_start, range_end in ranges
+        ):
+            continue
+        result.append(interval)
+    return result
+
+
 def _segment_draft(
     day: date,
     group: list[_SubInterval],
@@ -597,8 +628,14 @@ def build_segments_for_date(
     penalty_seconds: float = DEFAULT_SEGMENT_PENALTY_SECONDS,
     state_entropy_weight: float = DEFAULT_STATE_ENTROPY_WEIGHT,
     away_episode_break_seconds: float = DEFAULT_AWAY_EPISODE_BREAK_SECONDS,
+    sealed_ranges: Sequence[tuple[datetime, datetime]] = (),
 ) -> list[SegmentDraft]:
-    """Build deterministic coarse segment drafts for one JST day."""
+    """Build deterministic coarse segment drafts for one JST day.
+
+    ``sealed_ranges`` are already-committed fixed segments: observations in
+    them are removed before segmentation so only the unsealed suffix is
+    partitioned.
+    """
     day_start = datetime.combine(day, time.min, tzinfo=JST)
     day_end = day_start + timedelta(days=1)
     ordered_samples = sorted(samples, key=lambda item: item.sampled_at)
@@ -621,6 +658,7 @@ def build_segments_for_date(
         if end <= start:
             continue
         clipped.append(replace(interval, start=start, end=end))
+    clipped = _subtract_sealed_ranges(clipped, sealed_ranges)
     if not clipped:
         return []
 
@@ -695,6 +733,32 @@ def build_segments_for_date(
     return drafts
 
 
+def load_observations_for_range(
+    start_date: date,
+    end_date: date,
+    *,
+    pilot_dir: Path,
+    evidence_dir: Path,
+    camera_facts_dir: Path,
+) -> tuple[
+    list[pilot_analysis.Sample],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    load_start = start_date - timedelta(days=1)
+    load_end = end_date + timedelta(days=1)
+    samples = pilot_analysis.load_samples(Path(pilot_dir), load_start, load_end)
+    evidence_records = load_evidence_records(Path(evidence_dir), load_start, load_end)
+    camera_records = load_camera_fact_records(
+        Path(camera_facts_dir), start_date=load_start, end_date=load_end
+    )
+    presence_records = load_presence_records(
+        Path(camera_facts_dir), start_date=load_start, end_date=load_end
+    )
+    return samples, evidence_records, camera_records, presence_records
+
+
 def build_segments_for_range(
     start_date: date,
     end_date: date,
@@ -706,15 +770,14 @@ def build_segments_for_range(
     """Load raw observations around a range and build drafts per JST day."""
     if end_date < start_date:
         return []
-    load_start = start_date - timedelta(days=1)
-    load_end = end_date + timedelta(days=1)
-    samples = pilot_analysis.load_samples(Path(pilot_dir), load_start, load_end)
-    evidence_records = load_evidence_records(Path(evidence_dir), load_start, load_end)
-    camera_records = load_camera_fact_records(
-        Path(camera_facts_dir), start_date=load_start, end_date=load_end
-    )
-    presence_records = load_presence_records(
-        Path(camera_facts_dir), start_date=load_start, end_date=load_end
+    samples, evidence_records, camera_records, presence_records = (
+        load_observations_for_range(
+            start_date,
+            end_date,
+            pilot_dir=pilot_dir,
+            evidence_dir=evidence_dir,
+            camera_facts_dir=camera_facts_dir,
+        )
     )
     drafts: list[SegmentDraft] = []
     day = start_date

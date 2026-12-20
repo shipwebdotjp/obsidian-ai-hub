@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from obsidian_ai_hub.cli.args import validate_date
 from obsidian_ai_hub.cli.parser import group, native
@@ -42,18 +43,20 @@ def _activity_search(args: argparse.Namespace) -> None:
 
 
 def _activity_log(args: argparse.Namespace) -> None:
-    """Build segments from observations and interpret pending ones.
+    """Refresh sealed/provisional segments and interpret newly sealed ones.
 
-    The command name predates segment-based logging; it now runs the nightly
-    interpretation batch for the requested range (default: yesterday).
+    The command name predates segment-based logging; without dates it runs an
+    incremental pass over yesterday (closing its tail) and today (default for
+    the frequent scheduler job).
     """
     from obsidian_ai_hub.activity.interpretation import run_interpretation
 
     start_date = date.fromisoformat(args.start_date) if args.start_date else None
     end_date = date.fromisoformat(args.end_date) if args.end_date else None
     if start_date is None and end_date is None:
-        yesterday = date.today() - timedelta(days=1)
-        start_date = end_date = yesterday
+        today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+        start_date = today - timedelta(days=1)
+        end_date = today
     elif start_date is None:
         start_date = end_date
     elif end_date is None:
@@ -66,7 +69,8 @@ def _activity_log(args: argparse.Namespace) -> None:
         emit_json({"counts": counts})
         return
     print(
-        f"区間を構築・解釈しました: built={counts['built']} "
+        f"区間を更新・解釈しました: built={counts['built']} "
+        f"sealed={counts.get('sealed', 0)} provisional={counts.get('provisional', 0)} "
         f"interpreted={counts['interpreted']} failed={counts['failed']}"
     )
 
@@ -77,7 +81,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     log = native(
         commands,
         "log",
-        "アクティビティ区間を構築・解釈する（既定: 前日）",
+        "アクティビティ区間を更新・解釈する（既定: 前日と当日）",
         handler=_activity_log,
     )
     log.add_argument("--from", dest="start_date", type=validate_date, metavar="YYYY-MM-DD")

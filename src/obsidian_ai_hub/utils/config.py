@@ -948,6 +948,28 @@ except (TypeError, ValueError):
 ACTIVITY_INTERPRETATION_BATCH_SIZE = (
     _interpret_batch if 1 <= _interpret_batch <= 20 else 8
 )
+try:
+    _interpret_max_tokens_raw = _config_value(
+        "activity_interpretation", "max_tokens", default=16384
+    )
+    _interpret_max_tokens = int(_interpret_max_tokens_raw)
+except (TypeError, ValueError):
+    _interpret_max_tokens = 16384
+ACTIVITY_INTERPRETATION_MAX_TOKENS = (
+    _interpret_max_tokens
+    if 1024 <= _interpret_max_tokens <= 32768
+    else 16384
+)
+try:
+    _seal_lag_raw = _config_value(
+        "activity_interpretation", "seal_lag_seconds", default=300
+    )
+    _seal_lag = float(_seal_lag_raw)
+except (TypeError, ValueError):
+    _seal_lag = 300.0
+ACTIVITY_SEGMENT_SEAL_LAG_SECONDS = (
+    _seal_lag if _seal_lag > 0 and _seal_lag <= 3600 else 300.0
+)
 
 # Template for weekly notes
 WEEKLY_TEMPLATE_PATH = DAILY_PATH / TEMPLATE_DIR_NAME / WEEKLY_TEMPLATE_FILENAME

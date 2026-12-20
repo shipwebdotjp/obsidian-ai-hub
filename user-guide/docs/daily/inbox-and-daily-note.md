@@ -76,7 +76,7 @@ uv run -m obsidian_ai_hub screenshot capture --display 2
 uv run -m obsidian_ai_hub line scan-inbox
 ```
 
-観測ファイルから活動区間を構築し、前日までの区間を解釈（要約・カテゴリ付け）します。
+観測ファイルから活動区間を更新し、確定した区間を解釈（要約・カテゴリ付け）します。既定では前日と当日の未確定分を処理します。
 
 ```bash
 uv run -m obsidian_ai_hub activity log

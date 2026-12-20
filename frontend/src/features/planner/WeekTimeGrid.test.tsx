@@ -13,6 +13,7 @@ function emptyTimeline(): PlannerTimelineResponse {
     inbox_pending: [],
     ai_proposals: [],
     activity_candidates: [],
+    provisional_activities: [],
     time_entries: [],
     daily_totals: [],
     time_templates: [],

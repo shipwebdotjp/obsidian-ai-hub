@@ -26,6 +26,7 @@ function emptyTimeline(): PlannerTimelineResponse {
     inbox_pending: [],
     ai_proposals: [],
     activity_candidates: [],
+    provisional_activities: [],
     time_entries: [],
     daily_totals: [],
     time_templates: [],
@@ -365,6 +366,34 @@ describe("recurring grid items", () => {
 });
 
 describe("activity candidate grid items", () => {
+  it("renders a provisional activity as a non-confirmable provisional block", () => {
+    const timeline = emptyTimeline();
+    timeline.provisional_activities = [
+      {
+        segment_id: "seg_provisional_1",
+        date: "2026-11-22",
+        start_at: "2026-11-22T09:00:00+09:00",
+        end_at: "2026-11-22T09:20:00+09:00",
+        duration_minutes: 20,
+        label: "Editor",
+        app_name: "CuriousApp",
+      },
+    ];
+    const items = toGridItems(timeline);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: "provisional-seg_provisional_1",
+      layer: "provisional",
+      source: "activity",
+      status: "provisional",
+      kind: "block",
+      startMinutes: 9 * 60,
+      endMinutes: 9 * 60 + 20,
+    });
+    expect(items[0].candidateId).toBeUndefined();
+  });
+
+
   it("renders a candidate as a dashed candidate block", () => {
     const timeline = emptyTimeline();
     timeline.activity_candidates = [

@@ -258,6 +258,9 @@ def get_planner_timeline(start_date: date, end_date: date) -> dict:
                 start_date, end_date
             )
         ],
+        "provisional_activities": activity_candidates.list_provisional_activities(
+            start_date, end_date
+        ),
         "time_entries": [
             _attach_category(entry, category_by_id) for entry in recorded_entries
         ],

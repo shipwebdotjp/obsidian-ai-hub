@@ -451,6 +451,13 @@ export default function PlannerPage() {
     );
   }, [timeline, selectedDay]);
 
+  const selectedDayProvisional = useMemo(() => {
+    if (!timeline || !selectedDay) return [];
+    return (timeline.provisional_activities ?? []).filter(
+      (item) => item.date === selectedDay,
+    );
+  }, [timeline, selectedDay]);
+
   const selectedDayPlans = useMemo(() => {
     if (!timeline || !selectedDay) return [];
     return (timeline.time_plans ?? []).filter(
@@ -1368,6 +1375,7 @@ export default function PlannerPage() {
                   date={selectedDay}
                   entries={timeline?.time_entries ?? []}
                   candidates={selectedDayCandidates}
+                  provisionalActivities={selectedDayProvisional}
                   plans={selectedDayPlans}
                   categories={timeline?.categories ?? []}
                   total={selectedDayTotal}

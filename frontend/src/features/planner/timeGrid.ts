@@ -9,6 +9,7 @@ export const FUTURE_RECORD_TOLERANCE_MINUTES = 5;
 
 export type GridLayer =
   | "context"
+  | "provisional"
   | "candidate"
   | "plan"
   | "pending"
@@ -477,6 +478,22 @@ export function toGridItems(timeline: PlannerTimelineResponse): GridItem[] {
     }
     const dateMoment = start ?? due;
     if (dateMoment) pushAllDayItems(items, base, dateMoment, null);
+  });
+
+  (timeline.provisional_activities ?? []).forEach((provisional) => {
+    const start = parseJstDateTime(provisional.start_at);
+    const end = parseJstDateTime(provisional.end_at);
+    if (!start || start.dateOnly) return;
+    const base = blockBase(
+      `provisional-${provisional.segment_id}`,
+      "provisional",
+      "activity",
+      "provisional",
+      `進行中: ${provisional.label}${
+        provisional.app_name ? `（${provisional.app_name}）` : ""
+      }`,
+    );
+    pushTimedItem(items, base, start, end);
   });
 
   (timeline.activity_candidates ?? []).forEach((candidate) => {

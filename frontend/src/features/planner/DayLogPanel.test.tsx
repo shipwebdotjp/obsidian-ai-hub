@@ -395,6 +395,25 @@ describe("DayLogPanel", () => {
 });
 
 describe("DayLogPanel activity candidates", () => {
+  it("renders an in-progress provisional activity without confirm controls", () => {
+    renderPanel({
+      provisionalActivities: [
+        {
+          segment_id: "seg_provisional_1",
+          date: "2020-01-01",
+          start_at: "2020-01-01T09:00:00+09:00",
+          end_at: "2020-01-01T09:20:00+09:00",
+          duration_minutes: 20,
+          label: "Editor",
+          app_name: "CuriousApp",
+        },
+      ],
+    });
+    expect(screen.getByTestId("planner-provisional-row")).toBeInTheDocument();
+    expect(screen.getByText(/CuriousApp/)).toBeInTheDocument();
+    expect(screen.queryByTestId("planner-candidate-row")).not.toBeInTheDocument();
+  });
+
   const candidate = {
     candidate_id: "act_2020-01-01_0900_abcd1234",
     date: "2020-01-01",

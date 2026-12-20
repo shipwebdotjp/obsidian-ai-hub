@@ -23,7 +23,7 @@ from obsidian_ai_hub.database import get_db_connection
 logger = logging.getLogger(__name__)
 
 SEGMENT_SCHEMA_VERSION = 1
-SEGMENTER_VERSION = 2
+SEGMENTER_VERSION = 3
 INTERPRETATION_MAX_ATTEMPTS = 3
 PROMPT_VERSION = "segment-interpretation-v2"
 
@@ -40,6 +40,7 @@ _SEGMENT_COLUMNS = [
     "evidence_json",
     "evidence_hash",
     "segmenter_version",
+    "state",
     "summary",
     "category_id",
     "category",
@@ -203,13 +204,16 @@ def upsert_segment(
     evidence: dict[str, Any] | None = None,
     evidence_hash: str | None = None,
     segmenter_version: int = SEGMENTER_VERSION,
+    state: str = "sealed",
 ) -> dict[str, Any]:
     """Insert a pending segment, or refresh deterministic fields if evidence changed.
 
-    An unchanged ``evidence_hash`` preserves completed interpretation so
-    nightly rebuilds are idempotent. A changed hash resets interpretation to
-    ``pending`` in the same write.
+    An unchanged ``evidence_hash`` and ``state`` preserve completed
+    interpretation so rebuilds are idempotent. A changed hash or state resets
+    interpretation to ``pending`` in the same write.
     """
+    if state not in ("provisional", "sealed"):
+        raise ValueError(f"invalid segment state: {state!r}")
     start_iso = _iso(start_at)
     end_iso = _iso(end_at)
     duration = max(0.0, (_parse_dt(end_iso) - _parse_dt(start_iso)).total_seconds())
@@ -222,7 +226,12 @@ def upsert_segment(
         existing = active.execute(
             "SELECT * FROM activity_segments WHERE segment_id = ?", (segment_id,)
         ).fetchone()
-        if existing is not None and existing["evidence_hash"] == digest:
+        existing_state = existing["state"] if existing is not None else None
+        if (
+            existing is not None
+            and existing["evidence_hash"] == digest
+            and existing_state == state
+        ):
             return deserialize_segment(existing)
         record = {
             "segment_id": segment_id,
@@ -237,6 +246,7 @@ def upsert_segment(
             "evidence": ev,
             "evidence_hash": digest,
             "segmenter_version": int(segmenter_version),
+            "state": state,
             "summary": None,
             "category_id": None,
             "category": None,
@@ -301,8 +311,11 @@ def add_segment(
     unknown_reasons: list[str] | None = None,
     parallel_activities: list[dict[str, Any]] | None = None,
     interpretation_status: str | None = None,
+    state: str = "sealed",
 ) -> dict[str, Any]:
     """Persist one complete segment (segmenter output and seed/demo data)."""
+    if state not in ("provisional", "sealed"):
+        raise ValueError(f"invalid segment state: {state!r}")
     start_value = start_at if start_at is not None else occurred_at
     if start_value is None:
         day = activity_date or datetime.now().date().isoformat()
@@ -367,6 +380,7 @@ def add_segment(
             "evidence": ev,
             "evidence_hash": digest,
             "segmenter_version": SEGMENTER_VERSION,
+            "state": state,
             "summary": summary,
             "category_id": resolved_category_id,
             "category": resolved_category,
@@ -433,6 +447,46 @@ def delete_stale_segments(
     return _execute(conn, work)
 
 
+def get_sealed_segments(
+    activity_date: str, *, conn: Optional[sqlite3.Connection] = None
+) -> list[dict[str, Any]]:
+    def work(active: sqlite3.Connection):
+        rows = active.execute(
+            """
+            SELECT * FROM activity_segments
+            WHERE activity_date = ? AND state = 'sealed'
+            ORDER BY start_at ASC
+            """,
+            (activity_date,),
+        ).fetchall()
+        return [deserialize_segment(row) for row in rows]
+
+    return _execute(conn, work)
+
+
+def get_provisional_segments(
+    start_date: date | str,
+    end_date: date | str,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> list[dict[str, Any]]:
+    start_text = start_date.isoformat() if isinstance(start_date, date) else str(start_date)
+    end_text = end_date.isoformat() if isinstance(end_date, date) else str(end_date)
+
+    def work(active: sqlite3.Connection):
+        rows = active.execute(
+            """
+            SELECT * FROM activity_segments
+            WHERE activity_date >= ? AND activity_date <= ? AND state = 'provisional'
+            ORDER BY activity_date ASC, start_at ASC
+            """,
+            (start_text, end_text),
+        ).fetchall()
+        return [deserialize_segment(row) for row in rows]
+
+    return _execute(conn, work)
+
+
 def get_segment(
     segment_id: str, *, conn: Optional[sqlite3.Connection] = None
 ) -> dict[str, Any] | None:
@@ -454,7 +508,7 @@ def get_segments_by_date(
             SELECT s.*, p.display_name AS project_name
             FROM activity_segments s
             LEFT JOIN projects p ON s.project_id = p.project_id
-            WHERE s.activity_date = ?
+            WHERE s.activity_date = ? AND s.state = 'sealed'
             ORDER BY s.start_at ASC
             """,
             (activity_date,),
@@ -480,6 +534,7 @@ def get_segments_by_range(
             FROM activity_segments s
             LEFT JOIN projects p ON s.project_id = p.project_id
             WHERE s.activity_date >= ? AND s.activity_date <= ?
+              AND s.state = 'sealed'
             ORDER BY s.activity_date ASC, s.start_at ASC
             """,
             (start_text, end_text),
@@ -504,6 +559,7 @@ def get_pending_segments(
             """
             SELECT * FROM activity_segments
             WHERE activity_date >= ? AND activity_date <= ?
+              AND state = 'sealed'
               AND (
                 interpretation_status = 'pending'
                 OR (
@@ -560,6 +616,7 @@ def get_recent_activities(
             FROM activity_segments s
             LEFT JOIN projects p ON s.project_id = p.project_id
             WHERE s.activity_date >= ? AND s.activity_date <= ?
+              AND s.state = 'sealed'
               AND s.summary IS NOT NULL AND TRIM(s.summary) != ''
             ORDER BY s.activity_date DESC, s.start_at DESC
             """,

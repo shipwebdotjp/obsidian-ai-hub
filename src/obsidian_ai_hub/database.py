@@ -880,6 +880,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 103:
         run_migration_v104(conn)
 
+    if current_version <= 104:
+        run_migration_v105(conn)
+
     return conn
 
 
@@ -4873,4 +4876,27 @@ def run_migration_v104(conn: sqlite3.Connection) -> None:
                         raise
                     conn.rollback()
     conn.execute("PRAGMA user_version = 104;")
+    conn.commit()
+
+
+def run_migration_v105(conn: sqlite3.Connection) -> None:
+    """Add ``activity_segments.state`` (provisional/sealed) — v105.
+
+    Existing segments are treated as sealed so historical records and seeded
+    data keep their meaning; only incremental refreshes create provisional
+    trailing rows.
+    """
+    cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(activity_segments);").fetchall()
+    }
+    if cols and "state" not in cols:
+        conn.execute(
+            "ALTER TABLE activity_segments ADD COLUMN state TEXT NOT NULL DEFAULT 'sealed';"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_activity_segments_state "
+            "ON activity_segments(state, activity_date);"
+        )
+    conn.execute("PRAGMA user_version = 105;")
     conn.commit()
