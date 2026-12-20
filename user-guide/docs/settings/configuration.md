@@ -334,6 +334,8 @@ activity_camera:
 - 在席検出はローカルVisionで常駐ストリームの最新フレームから行い、生の検出結果だけを
   `logs/activity_camera/presence/YYYY-MM-DD.jsonl` に残します（画像は保存しません）。
   ロック中・取得失敗は不在とみなさず、欠落として区間判断に使います。
+- 区間のLLM解釈は `activity_interpretation.batch_size`（既定8、1〜20）で複数区間を
+  1リクエストにまとめます。画面証拠は代表的なものだけを渡し、ローカル画像パスは送りません。
 
 ## 埋め込みモデル
 

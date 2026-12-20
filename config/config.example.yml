@@ -410,3 +410,6 @@ activity_camera:
     max_attempts: 2
   storage:
     facts_dir: logs/activity_camera
+
+activity_interpretation:
+  batch_size: 8

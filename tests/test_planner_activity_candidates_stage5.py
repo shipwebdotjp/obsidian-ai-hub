@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -94,8 +95,18 @@ def _write_presence(day: str, start: datetime, minutes: int, *, presence: str):
 
 
 def _interpret_day(llm_payload: dict) -> dict:
-    def fake_llm(_prompt: str) -> str:
-        return json.dumps(llm_payload, ensure_ascii=False)
+    def fake_llm(prompt_text: str) -> str:
+        ids = re.findall(r'"segment_id": "(seg_[^"]+)"', prompt_text)
+        assert ids
+        return json.dumps(
+            {
+                "segments": [
+                    {**llm_payload, "segment_id": segment_id}
+                    for segment_id in ids
+                ]
+            },
+            ensure_ascii=False,
+        )
 
     return interpretation.run_interpretation(
         datetime.fromisoformat(DAY).date(),
@@ -142,10 +153,10 @@ def test_timeline_uses_interpreted_segment_and_confirm_contract(
         ],
     )
     counts = _interpret_day(_known_payload())
-    # The 09:05 content-change cut splits the run into two segments.
-    assert counts["interpreted"] == 2
+    assert counts["interpreted"] == 1
+    assert counts["requests"] == 1
     segments_before = segment_store.get_segments_by_date(DAY)
-    assert len(segments_before) == 2
+    assert len(segments_before) == 1
 
     with patch(
         "obsidian_ai_hub.web.services.planner.apple.get_external_data",
@@ -156,7 +167,7 @@ def test_timeline_uses_interpreted_segment_and_confirm_contract(
         )
     assert initial.status_code == 200
     candidates = initial.json()["activity_candidates"]
-    assert len(candidates) == 2
+    assert len(candidates) == 1
     candidate = candidates[0]
     assert candidate["candidate_id"].startswith("act_2026-11-20_0900_")
     assert candidate["category_id"] == "c01"
@@ -166,15 +177,12 @@ def test_timeline_uses_interpreted_segment_and_confirm_contract(
     assert candidate["confidence"] == "high"
     assert candidate["concurrent_activities"] == []
     assert candidate["background_info"] == []
-    # The evidence record at the 09:05 cut belongs to the second segment.
-    assert len(candidate["evidence"]["screen"]) == 0
-    assert len(candidates[1]["evidence"]["screen"]) == 1
-    assert candidate["evidence"]["pc"]["state_seconds"]["active_input"] == pytest.approx(300)
+    assert len(candidate["evidence"]["screen"]) == 1
+    assert candidate["evidence"]["pc"]["state_seconds"]["active_input"] == pytest.approx(1200)
     assert candidate["evidence"]["pc"]["short_switch_count"] == 0
     assert "interpretation_pending" not in candidate["evidence"]["unknown_reasons"]
     assert candidate["start_at"] == "2026-11-20T09:00:00+09:00"
-    # Evidence at 09:05 is a content-change cut, so the first segment ends there.
-    assert candidate["end_at"] == "2026-11-20T09:05:00+09:00"
+    assert candidate["end_at"] == "2026-11-20T09:20:00+09:00"
 
     confirm = client.post(
         f"/api/v1/planner/activity-candidates/{candidate['candidate_id']}/confirm",
@@ -209,9 +217,9 @@ def test_timeline_uses_interpreted_segment_and_confirm_contract(
         after = client.get(
             "/api/v1/planner/timeline?start=2026-11-20&end=2026-11-20"
         )
-    # The post-cut remainder segment (09:05-09:20) is still a candidate.
     remaining_ids = [item["candidate_id"] for item in after.json()["activity_candidates"]]
     assert candidate["candidate_id"] not in remaining_ids
+    assert after.json()["activity_candidates"] == []
 
 
 def test_unknown_segment_requires_explicit_category_and_title(

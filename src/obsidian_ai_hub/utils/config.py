@@ -938,6 +938,16 @@ ACTIVITY_EVIDENCE_ENABLED = _bool_value(
     _config_value("activity_evidence", "enabled", default=True),
     True,
 )
+try:
+    _interpret_batch_raw = _config_value(
+        "activity_interpretation", "batch_size", default=8
+    )
+    _interpret_batch = int(_interpret_batch_raw)
+except (TypeError, ValueError):
+    _interpret_batch = 8
+ACTIVITY_INTERPRETATION_BATCH_SIZE = (
+    _interpret_batch if 1 <= _interpret_batch <= 20 else 8
+)
 
 # Template for weekly notes
 WEEKLY_TEMPLATE_PATH = DAILY_PATH / TEMPLATE_DIR_NAME / WEEKLY_TEMPLATE_FILENAME

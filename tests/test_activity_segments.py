@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -165,24 +166,25 @@ def _timeline_inputs():
     return samples, evidence_records, camera_records, presence_records
 
 
-def test_timeline_cuts_on_evidence_and_accounts_time():
+def test_timeline_absorbs_evidence_into_coarse_block_and_accounts_time():
     samples, evidence_records, camera_records, presence_records = _timeline_inputs()
     drafts = timeline.build_segments_for_date(
         DAY, samples, evidence_records, camera_records, presence_records
     )
-    assert len(drafts) == 2
-    first, second = drafts
+    assert len(drafts) == 1
+    first = drafts[0]
     assert first.start_at == BASE
-    assert first.end_at == BASE + timedelta(minutes=5)
+    assert first.end_at == BASE + timedelta(minutes=20)
     stats = first.time_stats
-    assert stats["state_seconds"]["active_input"] == 300
+    assert stats["state_seconds"]["active_input"] == 1200
+    assert stats["engaged_seconds"] == 1200
     assert stats["foreground"][0]["label"] == "Code"
     assert stats["foreground"][0]["percent"] == 100.0
     assert stats["primary_window"]["window_title"] == "main.py"
-    assert stats["input_counts"]["key"] == 12  # 4 in-segment steps x 3 keys
+    assert stats["input_counts"]["key"] == 57  # 19 sampled transitions x 3 keys
     assert stats["presence"]["present_seconds"] > 0
     assert stats["camera"]["in_use_objects"] == ["smartphone"]
-    assert second.evidence["evidence_ids"] == ["ev-0905"]
+    assert first.evidence["evidence_ids"] == ["ev-0905"]
 
 
 def _insert_pending_segment(conn, segment_id: str, start: datetime) -> dict:
@@ -215,30 +217,38 @@ def test_interpretation_validates_allowlist_and_marks_failures(test_memory_db_pa
         _insert_pending_segment(conn, "seg_interp_bad", BASE + timedelta(hours=2))
 
         def fake_llm(prompt_text: str) -> str:
-            if "seg_interp_bad" in prompt_text:
-                return json.dumps(
-                    {
-                        "summary": "bad category",
-                        "status": "known",
-                        "confidence": "high",
-                        "category_id": "nope",
-                        "keywords": [],
-                        "project_id": None,
-                    }
-                )
-            return json.dumps(
-                {
-                    "summary": "実装作業",
-                    "status": "known",
-                    "confidence": "high",
-                    "category_id": "c01",
-                    "keywords": ["python"],
-                    "project_id": 42,
-                    "unknown_reasons": [],
-                    "parallel_activities": [],
-                    "evidence_refs": ["ev-not-a-real-ref"],
-                }
-            )
+            ids = re.findall(r'"segment_id": "(seg_[^"]+)"', prompt_text)
+            assert ids
+            items = []
+            for segment_id in ids:
+                if segment_id == "seg_interp_bad":
+                    items.append(
+                        {
+                            "segment_id": segment_id,
+                            "summary": "bad category",
+                            "status": "known",
+                            "confidence": "high",
+                            "category_id": "nope",
+                            "keywords": [],
+                            "project_id": None,
+                        }
+                    )
+                else:
+                    items.append(
+                        {
+                            "segment_id": segment_id,
+                            "summary": "実装作業",
+                            "status": "known",
+                            "confidence": "high",
+                            "category_id": "c01",
+                            "keywords": ["python"],
+                            "project_id": 42,
+                            "unknown_reasons": [],
+                            "parallel_activities": [],
+                            "evidence_refs": ["ev-not-a-real-ref"],
+                        }
+                    )
+            return json.dumps({"segments": items})
 
         counts = interpretation.run_interpretation(
             DAY,
@@ -250,6 +260,7 @@ def test_interpretation_validates_allowlist_and_marks_failures(test_memory_db_pa
         )
         assert counts["interpreted"] == 1
         assert counts["failed"] == 1
+        assert counts["requests"] == 1
 
         ok = segment_store.get_segment("seg_interp_ok", conn=conn)
         assert ok["summary"] == "実装作業"
@@ -305,18 +316,25 @@ def test_run_interpretation_end_to_end_from_observation_files(test_memory_db_pat
         encoding="utf-8",
     )
 
-    def fake_llm(_prompt: str) -> str:
+    def fake_llm(prompt_text: str) -> str:
+        ids = re.findall(r'"segment_id": "(seg_[^"]+)"', prompt_text)
         return json.dumps(
             {
-                "summary": "実装作業",
-                "status": "known",
-                "confidence": "high",
-                "category_id": "c01",
-                "keywords": ["python"],
-                "project_id": None,
-                "unknown_reasons": [],
-                "parallel_activities": [],
-                "evidence_refs": [],
+                "segments": [
+                    {
+                        "segment_id": segment_id,
+                        "summary": "実装作業",
+                        "status": "known",
+                        "confidence": "high",
+                        "category_id": "c01",
+                        "keywords": ["python"],
+                        "project_id": None,
+                        "unknown_reasons": [],
+                        "parallel_activities": [],
+                        "evidence_refs": [],
+                    }
+                    for segment_id in ids
+                ]
             },
             ensure_ascii=False,
         )
@@ -330,10 +348,11 @@ def test_run_interpretation_end_to_end_from_observation_files(test_memory_db_pat
         llm_caller=fake_llm,
         projects=[],
     )
-    assert counts["built"] == 2
-    assert counts["interpreted"] == 2
+    assert counts["built"] == 1
+    assert counts["interpreted"] == 1
+    assert counts["requests"] == 1
     segments = segment_store.get_segments_by_date(DAY.isoformat())
-    assert len(segments) == 2
+    assert len(segments) == 1
     assert all(segment["summary"] == "実装作業" for segment in segments)
     assert segments[0]["time_stats"]["presence"]["present_seconds"] > 0
 
@@ -409,3 +428,161 @@ def test_day_activity_times_unions_overlaps_and_zero_engaged():
     # The day window ends at the mocked "now" (18:00), so inactive is 1080-90.
     assert active == 90.0
     assert inactive == 990.0
+
+
+def test_timeline_merges_micro_switch_but_splits_sustained_context():
+    samples = []
+    moment = BASE
+    for index in range(40):
+        app = "Code" if index < 20 else "Safari"
+        title = "main.py" if index < 20 else "Docs"
+        samples.append(
+            Sample(
+                sampled_at=moment + timedelta(minutes=index),
+                app_name=app,
+                window_title=title,
+                window_id=1 if app == "Code" else 2,
+                idle_seconds=1.0,
+                is_locked=False,
+                input_event_count=1000 + index * 10,
+            )
+        )
+    drafts = timeline.build_segments_for_date(DAY, samples, [], [], [])
+    assert len(drafts) == 2
+    assert drafts[0].primary_label == "Code"
+    assert drafts[1].primary_label == "Safari"
+    assert drafts[0].duration_seconds >= 900
+    assert drafts[1].duration_seconds >= 900
+
+
+def test_interpretation_batches_segments_into_single_request(test_memory_db_path):
+    conn = memory.get_db_connection()
+    try:
+        segments = [
+            _insert_pending_segment(conn, f"seg_batch_{i:02d}", BASE + timedelta(minutes=i * 30))
+            for i in range(10)
+        ]
+        calls: list[str] = []
+
+        def fake_llm(prompt_text: str) -> str:
+            calls.append(prompt_text)
+            ids = re.findall(r'"segment_id": "(seg_[^"]+)"', prompt_text)
+            return json.dumps(
+                {
+                    "segments": [
+                        {
+                            "segment_id": segment_id,
+                            "summary": "実装作業",
+                            "status": "known",
+                            "confidence": "high",
+                            "category_id": "c01",
+                            "keywords": [],
+                            "project_id": None,
+                            "unknown_reasons": [],
+                            "parallel_activities": [],
+                            "evidence_refs": [],
+                        }
+                        for segment_id in ids
+                    ]
+                }
+            )
+
+        counts = interpretation.run_interpretation(
+            DAY,
+            DAY,
+            conn=conn,
+            llm_caller=fake_llm,
+            projects=[],
+            build=False,
+        )
+        assert len(segments) == 10
+        assert len(calls) == 2
+        assert counts["requests"] == 2
+        assert counts["interpreted"] == 10
+        assert counts["failed"] == 0
+        done = [
+            segment_store.get_segment(f"seg_batch_{i:02d}", conn=conn)
+            for i in range(10)
+        ]
+        assert all(item["interpretation_status"] == "done" for item in done)
+    finally:
+        conn.close()
+
+
+def test_timeline_breaks_episode_across_accumulated_away_intervals():
+    samples = []
+    for minute in range(11):
+        samples.append(
+            Sample(
+                sampled_at=BASE + timedelta(minutes=minute),
+                app_name="Code",
+                window_title="main.py",
+                window_id=1,
+                idle_seconds=1.0,
+                is_locked=False,
+                input_event_count=1000 + minute,
+            )
+        )
+    locked_start = BASE + timedelta(minutes=10, seconds=30)
+    for index in range(21):
+        samples.append(
+            Sample(
+                sampled_at=locked_start + timedelta(seconds=30 * index),
+                app_name="loginwindow",
+                window_title="loginwindow",
+                window_id=1,
+                idle_seconds=None,
+                is_locked=True,
+                input_event_count=2000 + index,
+            )
+        )
+    second_active_start = locked_start + timedelta(seconds=30 * 21)
+    for minute in range(11):
+        samples.append(
+            Sample(
+                sampled_at=second_active_start + timedelta(minutes=minute),
+                app_name="Code",
+                window_title="main.py",
+                window_id=1,
+                idle_seconds=1.0,
+                is_locked=False,
+                input_event_count=3000 + minute,
+            )
+        )
+    drafts = timeline.build_segments_for_date(DAY, samples, [], [], [])
+    assert len(drafts) == 2
+    assert drafts[0].end_at <= locked_start
+    assert drafts[1].start_at >= second_active_start
+
+
+def test_timeline_does_not_glue_away_across_observation_gap():
+    samples = [
+        Sample(
+            sampled_at=BASE + timedelta(minutes=minute),
+            app_name="Code",
+            window_title="main.py",
+            window_id=1,
+            idle_seconds=1.0,
+            is_locked=False,
+            input_event_count=1000 + minute,
+        )
+        for minute in range(3)
+    ]
+    locked_start = BASE + timedelta(minutes=50)
+    for index in range(3):
+        samples.append(
+            Sample(
+                sampled_at=locked_start + timedelta(seconds=30 * index),
+                app_name="loginwindow",
+                window_title="loginwindow",
+                window_id=1,
+                idle_seconds=None,
+                is_locked=True,
+                input_event_count=2000 + index,
+            )
+        )
+    drafts = timeline.build_segments_for_date(DAY, samples, [], [], [])
+    assert drafts
+    # The active interval is capped at the 120s gap limit; nothing spans the
+    # 48-minute unobserved gap to the 09:50 locked sample.
+    assert all(draft.end_at <= BASE + timedelta(minutes=10) for draft in drafts)

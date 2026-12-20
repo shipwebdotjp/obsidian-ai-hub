@@ -163,12 +163,65 @@ def validate_interpretation(
     )
 
 
-def build_segment_package(
-    segment: dict[str, Any],
-    *,
-    categories: list[dict[str, Any]],
-    projects: list[dict[str, Any]],
-) -> dict[str, Any]:
+def _evenly_selected(items: list[Any], limit: int) -> list[Any]:
+    if limit <= 0 or not items:
+        return []
+    if len(items) <= limit:
+        return list(items)
+    if limit == 1:
+        return [items[0]]
+    return [
+        items[int(index * (len(items) - 1) / (limit - 1))]
+        for index in range(limit)
+    ]
+
+
+def build_segment_package(segment: dict[str, Any]) -> dict[str, Any]:
+    """Compact LLM-facing evidence package for one segment.
+
+    Keeps time accounting deterministic and bounded: drops local file paths,
+    caps long ranking lists, and samples representative screen/camera
+    evidence instead of sending every capture in a broad block.
+    """
+    stats = dict(segment.get("time_stats") or {})
+    for key, limit in (
+        ("foreground", 10),
+        ("apps", 10),
+        ("windows", 10),
+        ("short_switches", 10),
+        ("visible_windows", 5),
+    ):
+        if isinstance(stats.get(key), list):
+            stats[key] = stats[key][:limit]
+    raw_evidence = segment.get("evidence") or {}
+    raw_entries = [
+        item for item in (raw_evidence.get("evidence") or []) if isinstance(item, dict)
+    ]
+    selected_entries = _evenly_selected(raw_entries, 8)
+    screen_evidence = [
+        {
+            "evidence_id": item.get("evidence_id"),
+            "captured_at": item.get("captured_at"),
+            "trigger": item.get("trigger"),
+            "app_name": item.get("app_name"),
+            "window_title": item.get("window_title"),
+            "ocr_excerpt": str(item.get("ocr_excerpt") or "")[:300],
+            "image_hash": item.get("image_hash"),
+        }
+        for item in selected_entries
+    ]
+    raw_camera = [
+        item for item in (raw_evidence.get("camera_facts") or []) if isinstance(item, dict)
+    ]
+    camera_facts = [
+        {
+            "frame_id": item.get("frame_id"),
+            "captured_at": item.get("captured_at"),
+            "person_present": item.get("person_present"),
+            "object_use": item.get("object_use") or {},
+        }
+        for item in _evenly_selected(raw_camera, 8)
+    ]
     return {
         "segment_id": segment.get("segment_id"),
         "activity_date": segment.get("activity_date"),
@@ -178,25 +231,12 @@ def build_segment_package(
         "primary_app_name": segment.get("primary_app_name"),
         "primary_window_title": segment.get("primary_window_title"),
         "primary_label": segment.get("primary_label"),
-        "time_stats": segment.get("time_stats") or {},
-        "evidence": segment.get("evidence") or {},
-        "categories": [
-            {
-                "category_id": cat.get("category_id"),
-                "name": cat.get("name"),
-                "description": cat.get("description"),
-            }
-            for cat in categories
-        ],
-        "projects": [
-            {
-                "id": project.get("id"),
-                "display_name": project.get("display_name"),
-                "domain": project.get("domain"),
-                "keywords": project.get("keywords") or [],
-            }
-            for project in projects
-        ],
+        "time_stats": stats,
+        "evidence": {
+            "evidence": screen_evidence,
+            "camera_facts": camera_facts,
+            "unknown_reasons": (raw_evidence.get("unknown_reasons") or []),
+        },
     }
 
 
@@ -209,8 +249,16 @@ def _categories_prompt(categories: list[dict[str, Any]]) -> str:
     return "\n".join(lines) or "- （候補なし）"
 
 
-def interpret_segment(
-    segment: dict[str, Any],
+def _valid_project_ids(projects: list[dict[str, Any]]) -> set[int]:
+    return {
+        int(project["id"])
+        for project in projects
+        if isinstance(project, dict) and isinstance(project.get("id"), int)
+    }
+
+
+def interpret_segments_batch(
+    segments: list[dict[str, Any]],
     *,
     conn: Optional[sqlite3.Connection] = None,
     llm_caller: Callable[[str], str] = _default_llm_caller,
@@ -219,43 +267,102 @@ def interpret_segment(
     provider: str | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
-    """Interpret one persisted segment and store the validated result."""
-    package = build_segment_package(segment, categories=categories, projects=projects)
+    """Interpret several adjacent segments in one LLM request.
+
+    Only one request is sent for the whole batch. Each returned item is
+    validated and persisted per segment; missing, duplicate, or invalid
+    items fail only their own segment while valid items in the batch still
+    commit. A transport/parse error fails the entire caller-side batch
+    (caller marks every segment failed).
+    """
+    packages = [build_segment_package(segment) for segment in segments]
     rendered = prompt.render_prompt(
         config.ACTIVITY_SEGMENT_INTERPRETATION_PROMPT_PATH,
         {
             "categories_str": _categories_prompt(categories),
             "projects_str": json.dumps(projects, ensure_ascii=False, indent=2),
-            "segment_package_json": json.dumps(package, ensure_ascii=False, indent=2),
+            "segments_json": json.dumps(packages, ensure_ascii=False, indent=2),
         },
     )
     response = llm_caller(rendered)
     raw = parse_llm_response(response)
-    valid_ids = {
-        int(project["id"])
-        for project in projects
-        if isinstance(project, dict) and isinstance(project.get("id"), int)
-    }
-    result = validate_interpretation(
-        raw, segment=segment, categories=categories, valid_project_ids=valid_ids
-    )
-    return segment_store.update_interpretation(
-        conn,
-        str(segment["segment_id"]),
-        summary=result.summary,
-        category_id=result.category_id,
-        category=result.category,
-        keywords=result.keywords,
-        project_id=result.project_id,
-        status=result.status,
-        confidence=result.confidence,
-        unknown_reasons=result.unknown_reasons,
-        parallel_activities=result.parallel_activities,
-        evidence_refs=result.evidence_refs,
-        provider=provider or config.MAKE_TODAY_TARGET_PROVIDER,
-        model=model or config.MAKE_TODAY_TARGET_MODEL,
-        prompt_version=PROMPT_VERSION,
-    )
+    items = raw.get("segments")
+    if not isinstance(items, list):
+        raise ValueError("LLM response must contain a 'segments' list")
+
+    by_id: dict[str, dict[str, Any]] = {}
+    duplicates: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        segment_id = item.get("segment_id")
+        if not isinstance(segment_id, str) or not segment_id.strip():
+            continue
+        key = segment_id.strip()
+        if key in by_id:
+            duplicates.add(key)
+            continue
+        by_id[key] = item
+
+    valid_ids = _valid_project_ids(projects)
+    interpreted: list[dict[str, Any]] = []
+    errors: list[tuple[str, str]] = []
+    for segment in segments:
+        segment_id = str(segment["segment_id"])
+        raw_item = by_id.get(segment_id)
+        if segment_id in duplicates:
+            error = "duplicate segment_id in batch response"
+        elif raw_item is None:
+            error = "missing from batch response"
+        else:
+            try:
+                result = validate_interpretation(
+                    raw_item,
+                    segment=segment,
+                    categories=categories,
+                    valid_project_ids=valid_ids,
+                )
+                updated = segment_store.update_interpretation(
+                    conn,
+                    segment_id,
+                    summary=result.summary,
+                    category_id=result.category_id,
+                    category=result.category,
+                    keywords=result.keywords,
+                    project_id=result.project_id,
+                    status=result.status,
+                    confidence=result.confidence,
+                    unknown_reasons=result.unknown_reasons,
+                    parallel_activities=result.parallel_activities,
+                    evidence_refs=result.evidence_refs,
+                    provider=provider or config.MAKE_TODAY_TARGET_PROVIDER,
+                    model=model or config.MAKE_TODAY_TARGET_MODEL,
+                    prompt_version=PROMPT_VERSION,
+                )
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+            else:
+                interpreted.append(updated)
+                continue
+        logger.warning(
+            "segment interpretation rejected segment_id=%s: %s", segment_id, error
+        )
+        try:
+            segment_store.mark_interpretation_failed(
+                conn,
+                segment_id,
+                error,
+                provider=provider or config.MAKE_TODAY_TARGET_PROVIDER,
+                model=model or config.MAKE_TODAY_TARGET_MODEL,
+            )
+        except Exception:
+            logger.warning(
+                "failed to mark segment failed segment_id=%s",
+                segment_id,
+                exc_info=True,
+            )
+        errors.append((segment_id, error))
+    return {"interpreted": interpreted, "errors": errors}
 
 
 def build_and_persist_segments(
@@ -276,23 +383,17 @@ def build_and_persist_segments(
         camera_facts_dir=Path(camera_facts_dir or config.ACTIVITY_CAMERA_FACTS_DIR),
     )
     keep_ids_by_date: dict[str, set[str]] = {}
-    keep_ranges_by_date: dict[str, list[tuple[str, str]]] = {}
     for draft in drafts:
         segment_store.upsert_segment(conn, **draft.to_store_kwargs())
         keep_ids_by_date.setdefault(draft.activity_date, set()).add(draft.segment_id)
-        keep_ranges_by_date.setdefault(draft.activity_date, []).append(
-            (
-                draft.start_at.isoformat(timespec="seconds"),
-                draft.end_at.isoformat(timespec="seconds"),
-            )
-        )
     pruned = 0
+    # Only days that actually produced a fresh build are pruned: a day with
+    # no raw observations (e.g. seeded/demo rows or legacy data) is left alone.
     for activity_date, keep_ids in keep_ids_by_date.items():
         pruned += segment_store.delete_stale_segments(
             conn,
             activity_date=activity_date,
             keep_ids=keep_ids,
-            keep_ranges=keep_ranges_by_date[activity_date],
         )
     return {"built": len(drafts), "pruned": pruned}
 
@@ -369,10 +470,15 @@ def run_interpretation(
             logger.warning("failed to load active projects for interpretation", exc_info=True)
             projects = []
 
-    for segment in pending:
+    batch_size = int(getattr(config, "ACTIVITY_INTERPRETATION_BATCH_SIZE", 8) or 8)
+    batch_size = max(1, min(batch_size, 20))
+    counts["requests"] = 0
+    for offset in range(0, len(pending), batch_size):
+        batch = pending[offset : offset + batch_size]
+        counts["requests"] += 1
         try:
-            interpret_segment(
-                segment,
+            outcome = interpret_segments_batch(
+                batch,
                 conn=conn,
                 llm_caller=llm_caller,
                 categories=categories,
@@ -380,21 +486,32 @@ def run_interpretation(
                 provider=provider,
                 model=model,
             )
-            counts["interpreted"] += 1
         except Exception as exc:
             logger.warning(
-                "segment interpretation failed segment_id=%s: %s",
-                segment.get("segment_id"),
+                "segment batch interpretation failed segment_ids=%s: %s",
+                [segment.get("segment_id") for segment in batch],
                 exc,
             )
-            segment_store.mark_interpretation_failed(
-                conn,
-                str(segment["segment_id"]),
-                f"{type(exc).__name__}: {exc}",
-                provider=provider or config.MAKE_TODAY_TARGET_PROVIDER,
-                model=model or config.MAKE_TODAY_TARGET_MODEL,
-            )
-            counts["failed"] += 1
+            error = f"{type(exc).__name__}: {exc}"
+            for segment in batch:
+                try:
+                    segment_store.mark_interpretation_failed(
+                        conn,
+                        str(segment["segment_id"]),
+                        error,
+                        provider=provider or config.MAKE_TODAY_TARGET_PROVIDER,
+                        model=model or config.MAKE_TODAY_TARGET_MODEL,
+                    )
+                except Exception:
+                    logger.warning(
+                        "failed to mark batch segment failed segment_id=%s",
+                        segment.get("segment_id"),
+                        exc_info=True,
+                    )
+            counts["failed"] += len(batch)
+            continue
+        counts["interpreted"] += len(outcome["interpreted"])
+        counts["failed"] += len(outcome["errors"])
     return counts
 
 

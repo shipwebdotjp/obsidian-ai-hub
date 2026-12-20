@@ -1,16 +1,17 @@
-"""Deterministic timeline accounting and activity segment construction.
+"""Deterministic timeline accounting and coarse activity segment construction.
 
-This module is the only place segment boundaries and time percentages are
-computed. It layers, in order: 10-second sampler intervals (duration-weighted),
-content/state split points from screen evidence and presence samples, and
-sustained-context grouping (micro switches are absorbed into their parent
-segment as evidence rather than becoming segments of their own). LLM output
-never reaches this layer.
+Segments are produced by penalized optimal partitioning over 1-minute
+observation bins. The block cost is the duration-weighted conditional entropy
+of foreground context (app/site/window label) and observation state, plus a
+fixed complexity penalty per block; minimizing total cost yields broad blocks
+that follow sustained context changes while absorbing micro-switches and
+screen-evidence events as material inside the block. Time accounting and
+boundaries are deterministic; LLM output never reaches this layer.
 """
 
 from __future__ import annotations
 
-import bisect
+import math
 import logging
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -37,8 +38,12 @@ JST = ZoneInfo("Asia/Tokyo")
 
 DEFAULT_MAX_GAP_SECONDS = pilot_analysis.DEFAULT_MAX_GAP_SECONDS
 DEFAULT_MAX_SEGMENT_SECONDS = 3600.0
-DEFAULT_MIN_CONTEXT_RUN_SECONDS = 60.0
-HARD_EVIDENCE_TRIGGERS = {"initial", "context_change", "idle_return"}
+DEFAULT_MIN_SEGMENT_SECONDS = 300.0
+DEFAULT_SEGMENT_PENALTY_SECONDS = 1200.0
+DEFAULT_STATE_ENTROPY_WEIGHT = 0.5
+DEFAULT_AWAY_EPISODE_BREAK_SECONDS = 300.0
+MIN_ENGAGED_SECONDS_FOR_SEGMENT = 60.0
+BIN_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -83,8 +88,6 @@ class _SubInterval:
     app_name: str | None
     window_title: str | None
     sample: pilot_analysis.Sample | None = None
-    gap_truncated: bool = False
-    evidence_ids: list[str] = field(default_factory=list)
 
     @property
     def duration_seconds(self) -> float:
@@ -97,6 +100,13 @@ class _SubInterval:
     @property
     def context_key(self) -> tuple[str | None, str | None, str]:
         return (self.app_name, self.window_title, self.label)
+
+
+@dataclass
+class _Bin:
+    labels: Counter[str] = field(default_factory=Counter)
+    states: Counter[str] = field(default_factory=Counter)
+    observed_seconds: float = 0.0
 
 
 def _parse_dt(value: Any) -> datetime | None:
@@ -126,91 +136,16 @@ def _percent(part: float, total: float) -> float:
     return round(100.0 * part / total, 2) if total > 0 else 0.0
 
 
-def _hamming_hex(a: Any, b: Any) -> int | None:
-    if not isinstance(a, str) or not isinstance(b, str):
-        return None
-    try:
-        return bin(int(a, 16) ^ int(b, 16)).count("1")
-    except ValueError:
-        return None
-
-
-def _evidence_cut_times(records: Sequence[dict[str, Any]]) -> set[datetime]:
-    """Evidence timestamps that mark a content/state change worth a cut."""
-    cuts: set[datetime] = set()
-    previous: dict[str, Any] | None = None
-    for record in records:
-        captured = _parse_dt(record.get("captured_at"))
-        if captured is None:
-            continue
-        trigger = str(record.get("trigger") or "")
-        changed = trigger in HARD_EVIDENCE_TRIGGERS
-        if previous is not None:
-            if (record.get("app_name"), record.get("window_title")) != (
-                previous.get("app_name"),
-                previous.get("window_title"),
-            ):
-                changed = True
-            distance = _hamming_hex(record.get("image_hash"), previous.get("image_hash"))
-            if distance is not None and distance > 10:
-                changed = True
-        if changed:
-            cuts.add(captured)
-        previous = record
-    return cuts
-
-
-def _split_intervals(
-    intervals: Sequence[pilot_analysis.Interval],
-    split_times: Sequence[datetime],
-    samples_by_time: dict[datetime, pilot_analysis.Sample],
-) -> list[_SubInterval]:
-    times = sorted(set(split_times))
-    subs: list[_SubInterval] = []
-    for interval in intervals:
-        points = [interval.start]
-        lo = bisect.bisect_right(times, interval.start)
-        hi = bisect.bisect_left(times, interval.end)
-        points.extend(times[lo:hi])
-        points.append(interval.end)
-        sample = samples_by_time.get(interval.start)
-        for start, end in zip(points, points[1:]):
-            if end <= start:
-                continue
-            subs.append(
-                _SubInterval(
-                    start=start,
-                    end=end,
-                    state=interval.state,
-                    app_name=interval.app_name,
-                    window_title=interval.window_title,
-                    sample=sample,
-                    gap_truncated=interval.gap_truncated,
-                )
-            )
-    return subs
-
-
-def _attach_evidence(
-    subs: list[_SubInterval], records: Sequence[dict[str, Any]]
-) -> dict[str, dict[str, Any]]:
-    by_id: dict[str, dict[str, Any]] = {}
-    parsed: list[tuple[datetime, dict[str, Any]]] = []
-    for record in records:
-        captured = _parse_dt(record.get("captured_at"))
-        evidence_id = record.get("evidence_id")
-        if captured is None or not evidence_id:
-            continue
-        by_id[str(evidence_id)] = record
-        parsed.append((captured, record))
-    starts = [sub.start for sub in subs]
-    for captured, record in parsed:
-        index = bisect.bisect_right(starts, captured) - 1
-        if index >= 0:
-            sub = subs[index]
-            if sub.start <= captured < sub.end:
-                sub.evidence_ids.append(str(record["evidence_id"]))
-    return by_id
+def _entropy(counter: Counter[str]) -> float:
+    total = sum(counter.values())
+    if total <= 0:
+        return 0.0
+    value = 0.0
+    for amount in counter.values():
+        if amount > 0:
+            probability = amount / total
+            value -= probability * math.log2(probability)
+    return value
 
 
 def _context_runs(subs: Sequence[_SubInterval]) -> list[tuple[int, int, float]]:
@@ -265,11 +200,166 @@ def _input_deltas(samples: Sequence[pilot_analysis.Sample]) -> tuple[dict[str, i
     return dict(by_type), int(total)
 
 
+def _episodes(
+    intervals: Sequence[pilot_analysis.Interval],
+    *,
+    away_break_seconds: float,
+) -> list[list[pilot_analysis.Interval]]:
+    episodes: list[list[pilot_analysis.Interval]] = []
+    current: list[pilot_analysis.Interval] = []
+    last_end: datetime | None = None
+    away_run_seconds = 0.0
+    in_long_away = False
+    for interval in intervals:
+        if interval.end <= interval.start:
+            continue
+        duration = (interval.end - interval.start).total_seconds()
+        if interval.state == "away":
+            if in_long_away:
+                continue
+            # A locked/away stretch arrives as contiguous short intervals
+            # (heartbeat <=120s), so accumulate consecutive away time — but
+            # never across an observation gap (sleep/truncated sampling).
+            if current and last_end is not None and (
+                interval.start - last_end
+            ).total_seconds() > 1.0:
+                episodes.append(current)
+                current = []
+                last_end = None
+                away_run_seconds = 0.0
+            away_run_seconds += duration
+            if away_run_seconds < away_break_seconds:
+                current.append(interval)
+                last_end = interval.end
+                continue
+            while current and current[-1].state == "away":
+                current.pop()
+            if current:
+                episodes.append(current)
+            current = []
+            last_end = None
+            away_run_seconds = 0.0
+            in_long_away = True
+            continue
+        away_run_seconds = 0.0
+        in_long_away = False
+        if current and last_end is not None and (
+            interval.start - last_end
+        ).total_seconds() > 1.0:
+            episodes.append(current)
+            current = []
+        current.append(interval)
+        last_end = interval.end
+    if current:
+        episodes.append(current)
+    return episodes
+
+
+def _episode_bins(
+    episode: Sequence[pilot_analysis.Interval],
+    day_start: datetime,
+) -> tuple[int, int, dict[int, _Bin]]:
+    bins: dict[int, _Bin] = {}
+    first_minute: int | None = None
+    last_minute: int | None = None
+    for interval in episode:
+        relative = (interval.start - day_start).total_seconds()
+        minute = max(0, min(1439, int(relative // BIN_SECONDS)))
+        first_minute = minute if first_minute is None else min(first_minute, minute)
+        last_minute = minute if last_minute is None else max(last_minute, minute)
+        bin_obj = bins.setdefault(minute, _Bin())
+        duration = interval.duration_seconds
+        bin_obj.observed_seconds += duration
+        bin_obj.states[interval.state] += duration
+        if interval.state != "away" and interval.app_name:
+            bin_obj.labels[
+                pilot_analysis.classify_activity_label(
+                    interval.app_name, interval.window_title
+                )
+            ] += duration
+    assert first_minute is not None and last_minute is not None
+    return first_minute, last_minute, bins
+
+
+def _partition_episode(
+    *,
+    bins: dict[int, _Bin],
+    first_minute: int,
+    last_minute: int,
+    min_seconds: float,
+    max_seconds: float,
+    penalty_seconds: float,
+    state_entropy_weight: float,
+) -> list[tuple[int, int]]:
+    """Return block ranges as inclusive bin indices via penalized DP."""
+    n = last_minute - first_minute + 1
+    if n <= 0:
+        return []
+    span_seconds = n * BIN_SECONDS
+    if span_seconds < min_seconds:
+        return [(first_minute, last_minute)]
+
+    max_bins = max(1, int(max_seconds // BIN_SECONDS))
+    min_bins = max(1, math.ceil(min_seconds / BIN_SECONDS))
+    inf = float("inf")
+    dp = [inf] * (n + 1)
+    previous = [-1] * (n + 1)
+    dp[0] = 0.0
+    for start in range(n):
+        if dp[start] == inf:
+            continue
+        labels: Counter[str] = Counter()
+        states: Counter[str] = Counter()
+        observed = 0.0
+        upper = min(n, start + max_bins)
+        for end in range(start + 1, upper + 1):
+            bin_obj = bins.get(first_minute + end - 1)
+            if bin_obj is not None:
+                labels.update(bin_obj.labels)
+                states.update(bin_obj.states)
+                observed += bin_obj.observed_seconds
+            span = (end - start) * BIN_SECONDS
+            if span < min_seconds or observed <= 0:
+                continue
+            cost = observed * (
+                _entropy(labels) + state_entropy_weight * _entropy(states)
+            ) + penalty_seconds
+            candidate = dp[start] + cost
+            if candidate < dp[end]:
+                dp[end] = candidate
+                previous[end] = start
+
+    if dp[n] == inf:
+        # No valid partition under strict min/max (e.g. a tiny trailing
+        # fragment): fall back to a greedy partition with the same bounds.
+        ranges: list[tuple[int, int]] = []
+        cursor = 0
+        while cursor < n:
+            remaining = n - cursor
+            size = min(max_bins, remaining)
+            if remaining > size and remaining - size < min_bins:
+                size = max(min_bins, remaining - min_bins)
+            ranges.append((first_minute + cursor, first_minute + cursor + size - 1))
+            cursor += size
+        return ranges
+
+    ranges: list[tuple[int, int]] = []
+    end = n
+    while end > 0:
+        start = previous[end]
+        if start < 0:
+            return [(first_minute, last_minute)]
+        ranges.append((first_minute + start, first_minute + end - 1))
+        end = start
+    ranges.reverse()
+    return ranges
+
+
 def _segment_draft(
     day: date,
     group: list[_SubInterval],
     *,
-    evidence_by_id: dict[str, dict[str, Any]],
+    evidence_records: Sequence[dict[str, Any]],
     presence_spans: list[tuple[datetime, datetime, str]],
     camera_records: Sequence[dict[str, Any]],
 ) -> SegmentDraft:
@@ -372,26 +462,28 @@ def _segment_draft(
     evidence_ids: list[str] = []
     evidence_entries: list[dict[str, Any]] = []
     screenshot_paths: list[str] = []
-    for sub in group:
-        for evidence_id in sub.evidence_ids:
-            if evidence_id in evidence_ids:
-                continue
-            evidence_ids.append(evidence_id)
-            record = evidence_by_id.get(evidence_id, {})
-            paths = record.get("screenshot_paths") or []
-            screenshot_paths.extend(str(p) for p in paths)
-            evidence_entries.append(
-                {
-                    "evidence_id": evidence_id,
-                    "captured_at": record.get("captured_at"),
-                    "trigger": record.get("trigger"),
-                    "app_name": record.get("app_name"),
-                    "window_title": record.get("window_title"),
-                    "screenshot_paths": paths,
-                    "ocr_excerpt": str(record.get("ocr_text") or "")[:600],
-                    "image_hash": record.get("image_hash"),
-                }
-            )
+    for record in evidence_records:
+        captured = _parse_dt(record.get("captured_at"))
+        evidence_id = record.get("evidence_id")
+        if captured is None or not (start <= captured < end) or not evidence_id:
+            continue
+        if str(evidence_id) in evidence_ids:
+            continue
+        evidence_ids.append(str(evidence_id))
+        paths = record.get("screenshot_paths") or []
+        screenshot_paths.extend(str(p) for p in paths)
+        evidence_entries.append(
+            {
+                "evidence_id": evidence_id,
+                "captured_at": record.get("captured_at"),
+                "trigger": record.get("trigger"),
+                "app_name": record.get("app_name"),
+                "window_title": record.get("window_title"),
+                "screenshot_paths": paths,
+                "ocr_excerpt": str(record.get("ocr_text") or "")[:600],
+                "image_hash": record.get("image_hash"),
+            }
+        )
 
     unknown_reasons: list[str] = []
     if not evidence_ids:
@@ -408,6 +500,10 @@ def _segment_draft(
     time_stats: dict[str, Any] = {
         "duration_seconds": _round(duration),
         "observed_seconds": _round(observed),
+        "engaged_seconds": _round(
+            state_seconds.get("active_input", 0.0)
+            + state_seconds.get("passive_engaged", 0.0)
+        ),
         "state_seconds": {key: _round(value) for key, value in sorted(state_seconds.items())},
         "state_percent": {
             key: _percent(value, duration) for key, value in sorted(state_seconds.items())
@@ -497,13 +593,14 @@ def build_segments_for_date(
     presence_records: Sequence[dict[str, Any]],
     *,
     max_segment_seconds: float = DEFAULT_MAX_SEGMENT_SECONDS,
-    min_context_run_seconds: float = DEFAULT_MIN_CONTEXT_RUN_SECONDS,
+    min_segment_seconds: float = DEFAULT_MIN_SEGMENT_SECONDS,
+    penalty_seconds: float = DEFAULT_SEGMENT_PENALTY_SECONDS,
+    state_entropy_weight: float = DEFAULT_STATE_ENTROPY_WEIGHT,
+    away_episode_break_seconds: float = DEFAULT_AWAY_EPISODE_BREAK_SECONDS,
 ) -> list[SegmentDraft]:
-    """Build deterministic segment drafts for one JST day from raw observations."""
+    """Build deterministic coarse segment drafts for one JST day."""
     day_start = datetime.combine(day, time.min, tzinfo=JST)
     day_end = day_start + timedelta(days=1)
-    # Only this day's samples (plus the last one before midnight, whose
-    # interval crosses into the day) can contribute intervals here.
     ordered_samples = sorted(samples, key=lambda item: item.sampled_at)
     day_samples: list[pilot_analysis.Sample] = []
     previous_sample: pilot_analysis.Sample | None = None
@@ -528,72 +625,74 @@ def build_segments_for_date(
         return []
 
     samples_by_time = {sample.sampled_at: sample for sample in day_samples}
-    presence_spans = [
-        span
-        for span in presence_intervals(list(presence_records))
-        if span[1] > day_start and span[0] < day_end
-    ]
-    split_times: list[datetime] = []
-    for record in evidence_records:
-        captured = _parse_dt(record.get("captured_at"))
-        if captured is not None and day_start <= captured < day_end:
-            split_times.append(captured)
-    for span_start, _span_end, _presence in presence_spans:
-        if day_start <= span_start < day_end:
-            split_times.append(span_start)
-
-    subs = _split_intervals(clipped, split_times, samples_by_time)
-    evidence_by_id = _attach_evidence(subs, evidence_records)
-    cut_times = _evidence_cut_times(evidence_records)
-
-    run_start_by_index: dict[int, float] = {}
-    for run_start, _run_end, run_duration in _context_runs(subs):
-        run_start_by_index[run_start] = run_duration
-
-    groups: list[list[_SubInterval]] = []
-    current: list[_SubInterval] = []
-    for index, sub in enumerate(subs):
-        cut = False
-        if current:
-            previous = current[-1]
-            gap = (sub.start - previous.end).total_seconds()
-            away_transition = (previous.state == "away") != (sub.state == "away")
-            sustained_context = (
-                index in run_start_by_index
-                and run_start_by_index[index] >= min_context_run_seconds
-                and sub.context_key != previous.context_key
-            )
-            current_duration = sum(item.duration_seconds for item in current)
-            if (
-                # gap_truncated marks the interval *before* an over-long
-                # following gap, so the cut belongs after it, not before it.
-                previous.gap_truncated
-                or gap > DEFAULT_MAX_GAP_SECONDS
-                or away_transition
-                or sub.start in cut_times
-                or sustained_context
-                or current_duration + sub.duration_seconds > max_segment_seconds
-            ):
-                cut = True
-        if cut:
-            groups.append(current)
-            current = [sub]
-        else:
-            current.append(sub)
-    if current:
-        groups.append(current)
-
-    return [
-        _segment_draft(
-            day,
-            group,
-            evidence_by_id=evidence_by_id,
-            presence_spans=presence_spans,
-            camera_records=camera_records,
+    presence_spans = presence_intervals(list(presence_records))
+    drafts: list[SegmentDraft] = []
+    for episode in _episodes(
+        clipped, away_break_seconds=away_episode_break_seconds
+    ):
+        total_engaged = sum(
+            interval.duration_seconds
+            for interval in episode
+            if interval.state in ("active_input", "passive_engaged")
         )
-        for group in groups
-        if group and group[-1].end > group[0].start
-    ]
+        if total_engaged < MIN_ENGAGED_SECONDS_FOR_SEGMENT:
+            continue
+        first_minute, last_minute, bins = _episode_bins(episode, day_start)
+        ranges = _partition_episode(
+            bins=bins,
+            first_minute=first_minute,
+            last_minute=last_minute,
+            min_seconds=min_segment_seconds,
+            max_seconds=max_segment_seconds,
+            penalty_seconds=penalty_seconds,
+            state_entropy_weight=state_entropy_weight,
+        )
+        for range_start, range_end in ranges:
+            group_intervals = [
+                interval
+                for interval in episode
+                if range_start
+                <= max(
+                    0,
+                    min(
+                        1439,
+                        int((interval.start - day_start).total_seconds() // BIN_SECONDS),
+                    ),
+                )
+                <= range_end
+            ]
+            if not group_intervals:
+                continue
+            group_engaged = sum(
+                interval.duration_seconds
+                for interval in group_intervals
+                if interval.state in ("active_input", "passive_engaged")
+            )
+            if group_engaged < MIN_ENGAGED_SECONDS_FOR_SEGMENT:
+                continue
+            group: list[_SubInterval] = []
+            for interval in group_intervals:
+                sample = samples_by_time.get(interval.start)
+                group.append(
+                    _SubInterval(
+                        start=interval.start,
+                        end=interval.end,
+                        state=interval.state,
+                        app_name=interval.app_name,
+                        window_title=interval.window_title,
+                        sample=sample,
+                    )
+                )
+            drafts.append(
+                _segment_draft(
+                    day,
+                    group,
+                    evidence_records=evidence_records,
+                    presence_spans=presence_spans,
+                    camera_records=camera_records,
+                )
+            )
+    return drafts
 
 
 def build_segments_for_range(

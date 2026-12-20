@@ -23,9 +23,9 @@ from obsidian_ai_hub.database import get_db_connection
 logger = logging.getLogger(__name__)
 
 SEGMENT_SCHEMA_VERSION = 1
-SEGMENTER_VERSION = 1
+SEGMENTER_VERSION = 2
 INTERPRETATION_MAX_ATTEMPTS = 3
-PROMPT_VERSION = "segment-interpretation-v1"
+PROMPT_VERSION = "segment-interpretation-v2"
 
 _SEGMENT_COLUMNS = [
     "segment_id",
@@ -404,43 +404,30 @@ def delete_stale_segments(
     *,
     activity_date: str,
     keep_ids: set[str],
-    keep_ranges: list[tuple[Any, Any]],
 ) -> int:
     """Delete superseded timeline rows for a date rebuilt in this run.
 
-    A row is stale when a fresh timeline build for the same date produced a
-    different segment id covering an overlapping range (late evidence or a
-    segmenter change). Rows outside every kept range (e.g. seeded demo
-    segments) are left untouched.
+    Segments are derived artifacts rebuilt from observations for a whole
+    date, so any existing row for that date whose segment id is no longer
+    produced (different boundaries, evidence, or segmenter version) is stale
+    and must not remain alongside the new rows (it would double-count time
+    and reappear as a candidate).
     """
-    if not keep_ranges:
-        return 0
-
-    def _aware(value: Any) -> datetime:
-        parsed = _parse_dt(value)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Tokyo"))
-        return parsed
-
-    kept = [(_aware(start), _aware(end)) for start, end in keep_ranges]
 
     def work(active: sqlite3.Connection) -> int:
         rows = active.execute(
-            "SELECT segment_id, start_at, end_at FROM activity_segments WHERE activity_date = ?",
+            "SELECT segment_id FROM activity_segments WHERE activity_date = ?",
             (activity_date,),
         ).fetchall()
         deleted = 0
         for row in rows:
             if row["segment_id"] in keep_ids:
                 continue
-            seg_start = _aware(row["start_at"])
-            seg_end = _aware(row["end_at"])
-            if any(seg_start < k_end and k_start < seg_end for k_start, k_end in kept):
-                active.execute(
-                    "DELETE FROM activity_segments WHERE segment_id = ?",
-                    (row["segment_id"],),
-                )
-                deleted += 1
+            active.execute(
+                "DELETE FROM activity_segments WHERE segment_id = ?",
+                (row["segment_id"],),
+            )
+            deleted += 1
         return deleted
 
     return _execute(conn, work)
