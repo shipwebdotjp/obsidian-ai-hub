@@ -19,6 +19,7 @@ export interface LiveSessionStatusFields {
 
 export interface TranscriptSegment {
   speaker: "user" | "assistant";
+  source: "voice" | "typed";
   text: string;
   startMs: number;
   endMs: number;
@@ -134,9 +135,12 @@ export function groupTranscriptFragments(
     const endMs = Number.isFinite(fragment.end_ms)
       ? fragment.end_ms
       : startMs;
+    const source: "voice" | "typed" =
+      fragment.source === "typed" ? "typed" : "voice";
     return {
       id: fragment.id,
       speaker: (fragment.speaker === "user" ? "user" : "assistant") as "user" | "assistant",
+      source,
       text: fragment.delta,
       startMs,
       endMs,
@@ -148,6 +152,8 @@ export function groupTranscriptFragments(
     const last = segments[segments.length - 1];
     if (
       last &&
+      last.source === "voice" &&
+      fragment.source === "voice" &&
       canMergeCaption(last.speaker, last.endMs, fragment.speaker, fragment.startMs)
     ) {
       last.text += fragment.text;
@@ -155,6 +161,7 @@ export function groupTranscriptFragments(
     } else {
       segments.push({
         speaker: fragment.speaker,
+        source: fragment.source,
         text: fragment.text,
         startMs: fragment.startMs,
         endMs: fragment.endMs,

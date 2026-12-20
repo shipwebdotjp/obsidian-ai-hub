@@ -2173,6 +2173,7 @@ export interface LiveStatus {
   idle_timeout_s: number;
   max_session_minutes: number;
   max_queued_delegations: number;
+  typed_input_max_chars: number;
   api_key_configured: boolean;
   voices: string[];
   instructions: LiveInstructionSettings;
@@ -2235,10 +2236,26 @@ export interface LiveHistoryListResponse {
 export interface LiveHistoryFragment {
   id: number;
   speaker: string;
+  source?: string;
   delta: string;
   start_ms: number;
   end_ms: number;
   created_at: string | null;
+}
+
+export interface LiveTypedFragment {
+  id: number;
+  speaker: string;
+  source: string;
+  delta: string;
+  start_ms: number;
+  end_ms: number;
+  created_at: string | null;
+}
+
+export interface LiveTypedInputResponse {
+  fragment: LiveTypedFragment;
+  append_status: "sent" | "failed";
 }
 
 export interface LiveHistoryDelegation extends LiveDelegation {
@@ -2309,6 +2326,30 @@ export function createLiveSession(payload: {
 
 export function getLiveSession(liveSessionId: string): Promise<LiveSessionSnapshot> {
   return request<LiveSessionSnapshot>(`/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}`);
+}
+
+export function submitLiveTypedInput(
+  liveSessionId: string,
+  text: string,
+  clientEventId: string,
+): Promise<LiveTypedInputResponse> {
+  return request<LiveTypedInputResponse>(
+    `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/typed-input`,
+    {
+      method: "POST",
+      body: JSON.stringify({ text, client_event_id: clientEventId }),
+    },
+  );
+}
+
+export function retryLiveTypedInputAppend(
+  liveSessionId: string,
+  fragmentId: number,
+): Promise<LiveTypedInputResponse> {
+  return request<LiveTypedInputResponse>(
+    `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/typed-input/${encodeURIComponent(String(fragmentId))}/append`,
+    { method: "POST" },
+  );
 }
 
 export function cancelLiveDelegation(

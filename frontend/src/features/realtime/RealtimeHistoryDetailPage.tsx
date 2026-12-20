@@ -232,6 +232,11 @@ export default function RealtimeHistoryDetailPage() {
                       <div className={`max-w-[85%] ${segment.speaker === "user" ? "text-right" : "text-left"}`}>
                         <p className="mb-1 text-[11px] text-slate-400">
                           {formatDuration(Math.floor(segment.startMs / 1000))}
+                          {segment.source === "typed" && (
+                            <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                              テキスト
+                            </span>
+                          )}
                         </p>
                         <p
                           className={`whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${

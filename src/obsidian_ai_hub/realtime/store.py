@@ -155,7 +155,8 @@ def touch_client_seen(live_session_id: str, conn=None) -> None:
     update_live_session(live_session_id, conn=conn, last_client_seen_at=now_iso())
 
 
-def add_fragment(*, live_session_id, speaker, delta, start_ms, end_ms, event_id, conn=None) -> bool:
+def add_fragment(*, live_session_id, speaker, delta, start_ms, end_ms, event_id,
+                 source="voice", append_state=None, conn=None) -> bool:
     """Insert fragment; return False if duplicate event_id. Increments revision for user."""
     c = _conn(conn); owned = conn is None
     now = now_iso()
@@ -168,8 +169,10 @@ def add_fragment(*, live_session_id, speaker, delta, start_ms, end_ms, event_id,
                 if exists:
                     return False
             c.execute(
-                "INSERT INTO realtime_transcript_fragments (live_session_id,speaker,delta,start_ms,end_ms,event_id,created_at) VALUES (?,?,?,?,?,?,?)",
-                (live_session_id, speaker, delta, start_ms, end_ms, event_id, now))
+                "INSERT INTO realtime_transcript_fragments "
+                "(live_session_id,speaker,delta,start_ms,end_ms,event_id,source,append_state,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (live_session_id, speaker, delta, start_ms, end_ms, event_id, source, append_state, now))
             if speaker == "user":
                 c.execute(
                     "UPDATE realtime_live_sessions SET conversation_revision=conversation_revision+1, last_event_at=?, updated_at=? WHERE live_session_id=?",
@@ -181,6 +184,45 @@ def add_fragment(*, live_session_id, speaker, delta, start_ms, end_ms, event_id,
         if owned:
             with c: return _do()
         return _do()
+    finally:
+        _close(c, owned)
+
+
+def get_fragment(live_session_id: str, fragment_id: int, conn=None) -> dict | None:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute(
+            "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? AND id=?",
+            (live_session_id, fragment_id)).fetchone()
+        return _row(r)
+    finally:
+        _close(c, owned)
+
+
+def get_fragment_by_event(live_session_id: str, event_id: str, conn=None) -> dict | None:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute(
+            "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? AND event_id=?",
+            (live_session_id, event_id)).fetchone()
+        return _row(r)
+    finally:
+        _close(c, owned)
+
+
+def update_fragment_append_state(live_session_id: str, fragment_id: int,
+                                 append_state: str, conn=None) -> None:
+    c = _conn(conn); owned = conn is None
+    try:
+        def _do():
+            c.execute(
+                "UPDATE realtime_transcript_fragments SET append_state=? "
+                "WHERE live_session_id=? AND id=? AND source='typed'",
+                (append_state, live_session_id, fragment_id))
+        if owned:
+            with c: _do()
+        else:
+            _do()
     finally:
         _close(c, owned)
 

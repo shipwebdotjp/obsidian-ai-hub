@@ -18,7 +18,10 @@ from obsidian_ai_hub.realtime.manager import (
     AgentNotFound,
     IdempotencyConflict,
     InvalidRequest,
+    InvalidTypedInput,
     RealtimeUnavailable,
+    SessionNotActive,
+    TYPED_INPUT_MAX_CHARS,
     get_manager,
 )
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
@@ -50,6 +53,31 @@ class CreateLiveSessionRequest(BaseModel):
     speech_eagerness: str | None = None
     idle_timeout_s: int | None = None
     instructions: LiveInstructionOverrides | None = None
+
+
+class TypedInputRequest(BaseModel):
+    text: str
+    client_event_id: str = Field(min_length=1, max_length=128)
+
+
+def _typed_fragment(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "speaker": row["speaker"],
+        "source": row.get("source") or "voice",
+        "delta": row["delta"],
+        "start_ms": row["start_ms"],
+        "end_ms": row["end_ms"],
+        "created_at": row.get("created_at"),
+    }
+
+
+def _typed_input_response(fragment: dict, append_status: str, *, success_status: int):
+    body = {"fragment": _typed_fragment(fragment), "append_status": append_status}
+    if append_status == "failed":
+        return JSONResponse(status_code=502, content={
+            **body, "detail": "append_failed", "error": "append_failed"})
+    return JSONResponse(status_code=success_status, content=body)
 
 
 def _public_snapshot(row: dict) -> dict:
@@ -132,6 +160,7 @@ async def live_status():
         "idle_timeout_s": cfg.idle_timeout_s,
         "max_session_minutes": cfg.max_session_minutes,
         "max_queued_delegations": cfg.max_queued_delegations,
+        "typed_input_max_chars": TYPED_INPUT_MAX_CHARS,
         "api_key_configured": cfg.api_key_configured,
         "voices": list(SUPPORTED_VOICES),
         "instructions": cfg.instructions.to_dict(),
@@ -254,6 +283,7 @@ async def get_live_history_record(live_session_id: str):
             {
                 "id": f["id"],
                 "speaker": f["speaker"],
+                "source": f.get("source") or "voice",
                 "delta": f["delta"],
                 "start_ms": f["start_ms"],
                 "end_ms": f["end_ms"],
@@ -281,6 +311,40 @@ async def get_live_session(live_session_id: str):
     if row is None:
         raise HTTPException(status_code=404, detail="live session not found")
     return _public_snapshot(row)
+
+
+@router.post("/sessions/{live_session_id}/typed-input")
+async def submit_live_typed_input(live_session_id: str, payload: TypedInputRequest):
+    manager = get_manager()
+    try:
+        fragment, append_status = await manager.submit_typed_input(
+            live_session_id, text=payload.text, client_event_id=payload.client_event_id)
+    except AgentNotFound:
+        raise HTTPException(status_code=404, detail="live session not found")
+    except SessionNotActive:
+        return JSONResponse(status_code=409, content={
+            "detail": "session_not_active", "error": "session_not_active"})
+    except InvalidTypedInput as exc:
+        return JSONResponse(status_code=400, content={
+            "detail": exc.code, "error": exc.code})
+    except IdempotencyConflict:
+        return JSONResponse(status_code=409, content={
+            "detail": "client_event_id_conflict", "error": "client_event_id_conflict"})
+    return _typed_input_response(fragment, append_status, success_status=201)
+
+
+@router.post("/sessions/{live_session_id}/typed-input/{fragment_id}/append")
+async def retry_live_typed_input_append(live_session_id: str, fragment_id: int):
+    manager = get_manager()
+    try:
+        fragment, append_status = await manager.retry_typed_append(
+            live_session_id, fragment_id)
+    except AgentNotFound:
+        raise HTTPException(status_code=404, detail="typed input not found")
+    except SessionNotActive:
+        return JSONResponse(status_code=409, content={
+            "detail": "session_not_active", "error": "session_not_active"})
+    return _typed_input_response(fragment, append_status, success_status=200)
 
 
 @router.post("/sessions/{live_session_id}/delegations/{delegation_id}/cancel")

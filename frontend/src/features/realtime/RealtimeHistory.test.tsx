@@ -65,9 +65,22 @@ describe("realtime history format helpers", () => {
       fragment({ id: 4, delta: "別の", start_ms: 4000, end_ms: 4500 }),
     ]);
     expect(segments).toEqual([
-      { speaker: "user", text: "こんにちは", startMs: 0, endMs: 900 },
-      { speaker: "assistant", text: "応答", startMs: 1200, endMs: 1500 },
-      { speaker: "user", text: "別の", startMs: 4000, endMs: 4500 },
+      { speaker: "user", source: "voice", text: "こんにちは", startMs: 0, endMs: 900 },
+      { speaker: "assistant", source: "voice", text: "応答", startMs: 1200, endMs: 1500 },
+      { speaker: "user", source: "voice", text: "別の", startMs: 4000, endMs: 4500 },
+    ]);
+  });
+
+  it("keeps typed input separate from adjacent voice captions", () => {
+    const segments = groupTranscriptFragments([
+      fragment({ id: 1, source: "voice", delta: "発話", start_ms: 0, end_ms: 500 }),
+      fragment({ id: 2, source: "typed", delta: "taro@example.com", start_ms: 600, end_ms: 600 }),
+      fragment({ id: 3, source: "typed", delta: "山田太郎", start_ms: 700, end_ms: 700 }),
+    ]);
+    expect(segments).toEqual([
+      { speaker: "user", source: "voice", text: "発話", startMs: 0, endMs: 500 },
+      { speaker: "user", source: "typed", text: "taro@example.com", startMs: 600, endMs: 600 },
+      { speaker: "user", source: "typed", text: "山田太郎", startMs: 700, endMs: 700 },
     ]);
   });
 

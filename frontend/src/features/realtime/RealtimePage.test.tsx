@@ -1,8 +1,17 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import RealtimePage from "./RealtimePage";
-import { getLiveStatus, listAgents, createLiveSession, getLiveSession, closeLiveSession } from "../../api/client";
+import {
+  ApiError,
+  getLiveStatus,
+  listAgents,
+  createLiveSession,
+  getLiveSession,
+  closeLiveSession,
+  submitLiveTypedInput,
+  retryLiveTypedInputAppend,
+} from "../../api/client";
 
 vi.mock("../../api/client", () => ({
   getLiveStatus: vi.fn(),
@@ -12,6 +21,8 @@ vi.mock("../../api/client", () => ({
   closeLiveSession: vi.fn(),
   closeLiveSessionKeepalive: vi.fn(),
   cancelLiveDelegation: vi.fn(),
+  submitLiveTypedInput: vi.fn(),
+  retryLiveTypedInputAppend: vi.fn(),
   getToken: vi.fn(() => "token"),
   ApiError: class ApiError extends Error {
     status: number;
@@ -34,6 +45,7 @@ const baseStatus = {
   idle_timeout_s: 60,
   max_session_minutes: 60,
   max_queued_delegations: 4,
+  typed_input_max_chars: 400,
   api_key_configured: true,
   voices: ["harema", "shida"],
   instructions: {
@@ -51,9 +63,74 @@ const baseStatus = {
 
 beforeEach(() => {
   vi.mocked(listAgents).mockResolvedValue({ agents: [agent] } as any);
+  vi.mocked(submitLiveTypedInput).mockReset();
+  vi.mocked(retryLiveTypedInputAppend).mockReset();
   localStorage.clear();
   sessionStorage.clear();
 });
+
+const activeSnapshot = {
+  live_session_id: "rts_1",
+  agent_id: "agent_1",
+  agent_session_id: "asess_1",
+  status: "active",
+  inference_state: "active",
+  finalization_state: "pending",
+  usage_seconds: 0,
+  close_reason: null,
+  error: null,
+  conversation_revision: 0,
+  created_at: null,
+  started_at: null,
+  ended_at: null,
+  delegations: [],
+};
+
+function installFakeMedia() {
+  const track = { stop: vi.fn(), enabled: true };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: vi.fn().mockResolvedValue(stream) },
+  });
+  class FakePeerConnection {
+    iceGatheringState = "complete";
+    connectionState = "new";
+    localDescription = { sdp: "v=0 offer" };
+    createDataChannel() {
+      return { close: vi.fn(), onmessage: null, readyState: "open", send: vi.fn() };
+    }
+    addTrack() { /* noop */ }
+    async createOffer() { return { type: "offer", sdp: "v=0 offer" }; }
+    async setLocalDescription() { /* noop */ }
+    async setRemoteDescription() { /* noop */ }
+    addEventListener() { /* noop */ }
+    removeEventListener() { /* noop */ }
+    close() { /* noop */ }
+  }
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+}
+
+async function startActiveSession() {
+  vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+  vi.mocked(createLiveSession).mockResolvedValue({
+    live_session_id: "rts_1",
+    agent_id: "agent_1",
+    agent_session_id: "asess_1",
+    openai_session_id: "live_1",
+    sdp_answer: "v=0 answer",
+    status: "active",
+  } as any);
+  vi.mocked(getLiveSession).mockResolvedValue(activeSnapshot as any);
+  vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+  installFakeMedia();
+  const rendered = render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+  fireEvent.click(screen.getByRole("button", { name: "開始" }));
+  const textarea = screen.getByLabelText("テキスト入力") as HTMLTextAreaElement;
+  await waitFor(() => expect(textarea).not.toBeDisabled());
+  return { ...rendered, textarea };
+}
 
 describe("RealtimePage", () => {
   it("disables start and shows reason when api key is missing", async () => {
@@ -166,6 +243,109 @@ describe("RealtimePage", () => {
       instructions: expect.objectContaining({ assistant_name: "ハル" }),
     });
     expect(container).toBeTruthy();
+    unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the typed composer disabled until the session is active and sends with Enter", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    const idle = render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    const idleTextarea = screen.getByLabelText("テキスト入力") as HTMLTextAreaElement;
+    expect(idleTextarea).toBeDisabled();
+    expect(screen.getByRole("button", { name: "送信" })).toBeDisabled();
+    idle.unmount();
+    vi.unstubAllGlobals();
+
+    vi.mocked(submitLiveTypedInput).mockResolvedValue({
+      fragment: {
+        id: 7, speaker: "user", source: "typed", delta: "taro@example.com",
+        start_ms: 1000, end_ms: 1000, created_at: "2026-01-01T00:00:00+00:00",
+      },
+      append_status: "sent",
+    });
+    const { container, textarea, unmount } = await startActiveSession();
+    fireEvent.change(textarea, { target: { value: "  taro@example.com  " } });
+    expect(container.textContent).toContain("16/400");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(submitLiveTypedInput).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(submitLiveTypedInput).mock.calls[0].slice(0, 2))
+      .toEqual(["rts_1", "taro@example.com"]);
+    await waitFor(() => expect(textarea.value).toBe(""));
+    expect(container.textContent).toContain("taro@example.com");
+    unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the chat send-mode setting for the typed composer shortcut", async () => {
+    localStorage.setItem("obsidian-ai-hub:chat-send-mode", "newline");
+    vi.mocked(submitLiveTypedInput).mockResolvedValue({
+      fragment: {
+        id: 8, speaker: "user", source: "typed", delta: "改行モード",
+        start_ms: 1000, end_ms: 1000, created_at: "2026-01-01T00:00:00+00:00",
+      },
+      append_status: "sent",
+    });
+    const { textarea, unmount } = await startActiveSession();
+    fireEvent.change(textarea, { target: { value: "改行モード" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(submitLiveTypedInput).not.toHaveBeenCalled();
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(submitLiveTypedInput).toHaveBeenCalledTimes(1));
+    unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps saved typed input and offers append retry on failure", async () => {
+    const savedFragment = {
+      id: 9, speaker: "user", source: "typed", delta: "mail@example.com",
+      start_ms: 1000, end_ms: 1000, created_at: "2026-01-01T00:00:00+00:00",
+    };
+    vi.mocked(submitLiveTypedInput).mockRejectedValue(new ApiError(502, "append_failed", {
+      error: "append_failed",
+      append_status: "failed",
+      fragment: savedFragment,
+    }));
+    vi.mocked(retryLiveTypedInputAppend).mockResolvedValue({
+      fragment: savedFragment,
+      append_status: "sent",
+    });
+    const { container, textarea, unmount } = await startActiveSession();
+    fireEvent.change(textarea, { target: { value: "mail@example.com" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "再送" })).toBeInTheDocument());
+    expect(textarea.value).toBe("");
+    expect(container.textContent).toContain("mail@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "再送" }));
+    await waitFor(() => expect(retryLiveTypedInputAppend).toHaveBeenCalledWith("rts_1", 9));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "再送" })).toBeNull());
+    unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the client_event_id for retrying an ambiguous network failure", async () => {
+    vi.mocked(submitLiveTypedInput)
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce({
+        fragment: {
+          id: 10, speaker: "user", source: "typed", delta: "再送テキスト",
+          start_ms: 1000, end_ms: 1000, created_at: "2026-01-01T00:00:00+00:00",
+        },
+        append_status: "sent",
+      });
+    const { container, textarea, unmount } = await startActiveSession();
+    fireEvent.change(textarea, { target: { value: "再送テキスト" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "再送" })).toBeInTheDocument());
+    expect(textarea).toBeDisabled();
+    expect(container.textContent).not.toContain("Failed to fetch");
+    fireEvent.click(screen.getByRole("button", { name: "再送" }));
+    await waitFor(() => expect(submitLiveTypedInput).toHaveBeenCalledTimes(2));
+    const firstId = vi.mocked(submitLiveTypedInput).mock.calls[0][2];
+    const secondId = vi.mocked(submitLiveTypedInput).mock.calls[1][2];
+    expect(secondId).toBe(firstId);
+    await waitFor(() => expect(textarea.value).toBe(""));
+    expect(container.textContent).toContain("再送テキスト");
     unmount();
     vi.unstubAllGlobals();
   });

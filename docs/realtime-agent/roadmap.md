@@ -50,7 +50,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | P0 | V2-1 | 会話履歴の閲覧 UI | 読取 | 不要 | 保存済み DB のみ | 実装済み |
 | P1 | V2-13 | 計測・コスト・スタンバイ調整 | 記録・設定 | 不要 | 既存の usage・時刻・ログ | 未着手 |
-| P1 | V2-6 | テキスト入力（typed input） | 外部送信 | 要 | 入力 API と transcript 正本 | 未着手 |
+| P1 | V2-6 | テキスト入力（typed input） | 外部送信 | 要 | 入力 API と transcript 正本 | 実装済み |
 | P1 | V2-5 | 映像共有（カメラ／画面／canvas） | 外部送信 | 要 | SDP 映像対応、状態通知 API | 未着手 |
 | P1 | V2-4 | 会話の再開（テキスト履歴 seed） | 外部送信・課金 | 要 | 履歴データ、seed の来歴管理 | 未着手 |
 | P1 | V2-8a | 音声での `ask_user` 回答と HITL 通知・結果返送 | 実行継続 | 要 | runtime の `ask_user`、回答の再開経路 | 未着手 |
@@ -138,41 +138,46 @@ v1 は DB 保存のみで参照 UI がない。
 
 ### V2-6. テキスト入力（typed input） — P1
 
-**状態: 未着手。**
+**状態: 実装済み（2026-12-20）。** 以下は設計の記録として残す。
 
 **目的**: 名前・日付・番号・URL など文字起こしで誤りやすい値を正確に伝えられるようにする。
 音声と文字入力の切り替えを同じセッションで許可する（アクセシビリティ向上も兼ねる）。
 
-**現状/制約**
-- v1 の `/realtime` に composer はない。ブラウザが送るのはミュート／解除だけで、
-  `thinking.append` はバックエンドが送る。
-- クライアント委譲では `delegation.created` に発話本文が含まれないため、バックエンドは
-  transcript とアプリ状態から task 文を組み立てる。ASR の誤りはそのまま task 文に入り得る。
-- 長いテキストや正確な値を音声で復唱させるのは誤りが残る。
-
-**設計案**
-- ライブ画面にテキスト入力欄を追加し、開始（active）後のみ送信可能にする。ブラウザは
-  `POST /api/v1/live/sessions/{id}/typed-input {text}` でバックエンドへ送る。
-- サーバーは長さ・空文字・制御文字を検証し、**正確な原文を typed 入力として保存**する
-  （`source='typed'` の断片または専用テーブル。時刻・`conversation_revision` と紐づける）。
-  保存後に固定テンプレート＋区切り付きの `session.thinking.append`
-  （`delegation_id: null`、一意 `event_id`、500 トークン以内）を送り、GPT-Live に音声で応答させる。
-  typed テキストを `instructions.append` には入れない。
-- 委譲時の task 文生成では typed 入力を ASR 断片より優先して対象区間へ含める。同じ内容が
-  発話でも現れた場合の重複は、時刻と区間境界で処理する。デバウンス境界は typed 入力の
-  受信時刻も対象にする。
-- 画面では typed 入力を発話と区別して表示し、append 失敗時はエラーを出す。
-  保存済みの正確な値は委譲に使えるので、append 失敗で全処理を失わないようにする。
+**設計（確定）**
+- **役割**: テキスト送信は音声発話と同じ 1 ユーザーターン。保存後に固定テンプレートの
+  `session.thinking.append`（`delegation_id: null`、一意 `event_id`、500 トークン以内）を送り、
+  応答・委譲判断は GPT-Live に任せる。委譲の起点は `session.delegation.created` のみとし、
+  API から直接 Agent 委譲を起動しない。typed テキストを `instructions.append` には入れない。
+- **API・永続化**: `POST /api/v1/live/sessions/{id}/typed-input {text, client_event_id}`。
+  `client_event_id` で冪等化し、`realtime_transcript_fragments` に `source='typed'` の user 断片として
+  原文を保存する（`event_id` 一意・`append_state` で送信状態を管理）。`status='active'`
+  （`inference_state='standby'` を含む）のみ受け付ける。保存を先行し、append 失敗時は 502
+  `append_failed` と保存済み fragment を返す。`POST .../typed-input/{fragment_id}/append` は
+  重複保存せず決定的な `event_id` で append だけを再送する。
+- **入力検証**: 前後空白を除いた後で空なら拒否、1 回 400 文字上限（超過は切り捨てず拒否）、
+  改行・タブ以外の制御文字は拒否。内部の改行・文字は原文保持し、正規化・分割送信はしない。
+- **task 文**: テキストと音声を出自ラベル付きで両方含め、同一区間の完全一致（空白除去で比較）の
+  重複だけ除く。テキストのみの区間でも委譲を実行できる（`no_transcript` は両方空のときだけ）。
+  `TASK_VOICE_NOTE` は「音声は聞き取り誤り、テキストはタイプミスを含み得る」という中立な注意にし、
+  優先順位を固定しない。デバウンスは typed の受信時刻も対象にする。
+- **GPT-Live**: 固定 instructions に、名前・日付・番号・URL など重要な値が食い違う場合は
+  どちらかを決めつけず短く確認し、ユーザーの明示的な訂正を優先する旨を追加する。append の文面は
+  「画面から入力されたテキスト:」＋原文に留め、「正確な原文」「優先する」とは書かない。
+- **画面**: 会話欄下に常時表示の composer。`active`（standby 含む）のみ送信可能で、複数行入力と
+  送信ボタンを持つ。送信ショートカットは既存の `chatSendMode` 設定（Enter／Ctrl・Cmd+Enter、
+  モバイルは送信ボタンのみ）を共有する。マイクの自動ミュートやテキスト専用モードは作らない。
+  typed は自分のペインに「テキスト」バッジ付きで表示し、append 失敗時はエラーと再送ボタンを出す。
+  終了時に下書きを自動送信しない。
+- **保存・履歴**: v106 で `realtime_transcript_fragments` に `source`（既定 `'voice'`）と
+  `append_state` を追加。typed も `conversation_revision` を加算し、履歴詳細・将来の V2-4 seed・
+  V2-2 エクスポート・保持削除の対象に含める。本文はログに出さない。
 
 **影響範囲**: `realtime/manager.py`（入力 API・append・task 文生成）、`realtime/store.py`、
-DB マイグレーション（typed 入力の列またはテーブル）、`web/routes/realtime.py`、フロントの入力 UI、
-テスト。
+`realtime/instructions.py`、DB マイグレーション v106、`web/routes/realtime.py`、フロントの入力 UI・
+履歴表示、テスト、`user-guide/docs/`。
 
 **リスク/不可逆性**: OpenAI へのテキスト送信と、ユーザー入力の新しい入口。
-**ゲート: 要**（入力検証・保存・append 失敗・重複委譲防止・インジェクション扱いのシナリオ契約）。
-
-**未決**: 入力上限（500 トークンとの関係）、複数行入力の可否、typed 入力を
-`session.thinking.append` で送るときの引用・エスケープ形式。
+**ゲート: 要**。操作シナリオ契約は [specification.md](specification.md) の 14 章に記載。
 
 ---
 

@@ -883,6 +883,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 104:
         run_migration_v105(conn)
 
+    if current_version <= 105:
+        run_migration_v106(conn)
+
     return conn
 
 
@@ -4899,4 +4902,25 @@ def run_migration_v105(conn: sqlite3.Connection) -> None:
             "ON activity_segments(state, activity_date);"
         )
     conn.execute("PRAGMA user_version = 105;")
+    conn.commit()
+
+
+def run_migration_v106(conn: sqlite3.Connection) -> None:
+    """Add transcript fragment source and typed-input append state (v106)."""
+    cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(realtime_transcript_fragments);").fetchall()
+    }
+    for column, ddl in (
+        ("source", "ALTER TABLE realtime_transcript_fragments ADD COLUMN source TEXT NOT NULL DEFAULT 'voice';"),
+        ("append_state", "ALTER TABLE realtime_transcript_fragments ADD COLUMN append_state TEXT;"),
+    ):
+        if cols and column not in cols:
+            try:
+                conn.execute(ddl)
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc):
+                    raise
+                conn.rollback()
+    conn.execute("PRAGMA user_version = 106;")
     conn.commit()

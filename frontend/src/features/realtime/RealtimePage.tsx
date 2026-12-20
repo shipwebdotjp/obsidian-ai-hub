@@ -9,14 +9,22 @@ import {
   getLiveSession,
   getLiveStatus,
   listAgents,
+  retryLiveTypedInputAppend,
+  submitLiveTypedInput,
   type LiveDelegation,
   type LiveInstructionSettings,
   type LiveSessionSnapshot,
   type LiveStatus,
+  type LiveTypedFragment,
 } from "../../api/client";
 import type { Agent } from "../../api/types";
 import { ROUTES } from "../../constants/routes";
 import { getErrorMessage } from "../../utils/error";
+import {
+  getChatInputPlaceholder,
+  shouldSendOnEnter,
+  useChatSendMode,
+} from "../settings/chatSendMode";
 import {
   TERMINAL_LIVE_STATUSES,
   canMergeCaption,
@@ -32,6 +40,8 @@ const SETTINGS_STORAGE_KEY = "obsidian-ai-hub:realtime-settings";
 const FALLBACK_VOICES = ["harema", "shida"];
 const IDLE_TIMEOUT_MIN = 5;
 const IDLE_TIMEOUT_MAX = 60;
+// Fallback when /live/status has not loaded yet; the server value is authoritative.
+const DEFAULT_TYPED_INPUT_MAX_CHARS = 400;
 
 const EAGERNESS_OPTIONS = ["low", "medium", "high"];
 const SPEECH_PACE_OPTIONS = ["slow", "normal", "fast"];
@@ -130,9 +140,42 @@ function persistSettings(settings: SessionSettings): void {
 
 interface CaptionSegment {
   speaker: "user" | "assistant";
+  source: "voice" | "typed";
   text: string;
   startMs: number;
   endMs: number;
+}
+
+function typedInputErrorMessageForCode(
+  code: string | undefined,
+  fallback: string,
+  maxChars: number,
+): string {
+  switch (code) {
+    case "invalid_text_empty":
+      return "テキストを入力してください。";
+    case "invalid_text_too_long":
+      return `テキストは${maxChars}文字以内で入力してください。`;
+    case "invalid_text_control":
+      return "使用できない制御文字が含まれています。";
+    case "session_not_active":
+      return "会話中のみテキストを送信できます。";
+    case "client_event_id_conflict":
+      return "テキストを送信できませんでした。もう一度お試しください。";
+    case "append_failed":
+      return "テキストは保存しましたが、音声アシスタントに送信できませんでした。再送できます。";
+    default:
+      return fallback;
+  }
+}
+
+function typedInputErrorMessage(e: unknown, maxChars: number): string {
+  const fallback = "テキストを送信できませんでした。";
+  if (e instanceof ApiError) {
+    const body = e.body as { error?: string } | null;
+    return typedInputErrorMessageForCode(body?.error, fallback, maxChars);
+  }
+  return fallback;
 }
 
 function statusLabel(snapshot: LiveSessionSnapshot | null, phase: "idle" | "starting" | "active" | "closing"): string {
@@ -205,6 +248,9 @@ function CaptionPane({
                     : "bg-slate-100 text-slate-900"
                 }`}
               >
+                {caption.source === "typed" && (
+                  <span className="mb-1 block text-[11px] opacity-80">テキスト</span>
+                )}
                 {caption.text}
               </p>
             </div>
@@ -276,6 +322,13 @@ export default function RealtimePage() {
   const [muted, setMuted] = useState(false);
   const [conflictSessionId, setConflictSessionId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [typedText, setTypedText] = useState("");
+  const [typedSending, setTypedSending] = useState(false);
+  const [typedError, setTypedError] = useState<string | null>(null);
+  const [typedRetryFragmentId, setTypedRetryFragmentId] = useState<number | null>(null);
+  const [typedRetrying, setTypedRetrying] = useState(false);
+  const [typedUnknownRetry, setTypedUnknownRetry] = useState<{ eventId: string; text: string } | null>(null);
+  const [chatSendMode] = useChatSendMode();
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -291,6 +344,18 @@ export default function RealtimePage() {
   const inCall = phase === "starting" || phase === "active";
   const polling = phase !== "idle";
   const settingsEditable = phase === "idle";
+  const typedEditable = phase === "active" && snapshot?.status === "active";
+  const typedMaxChars = liveStatus?.typed_input_max_chars ?? DEFAULT_TYPED_INPUT_MAX_CHARS;
+  const typedLength = [...typedText.trim()].length;
+
+  const resetTypedState = useCallback(() => {
+    setTypedText("");
+    setTypedSending(false);
+    setTypedError(null);
+    setTypedRetryFragmentId(null);
+    setTypedRetrying(false);
+    setTypedUnknownRetry(null);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -343,13 +408,14 @@ export default function RealtimePage() {
     if (phase !== "closing") return;
     const timer = window.setTimeout(() => {
       cleanupMedia();
+      resetTypedState();
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
       liveIdRef.current = null;
       setPhase("idle");
       setError("終了の確認にタイムアウトしました。サーバー側で自動終了します。");
     }, 20000);
     return () => window.clearTimeout(timer);
-  }, [phase, cleanupMedia]);
+  }, [phase, cleanupMedia, resetTypedState]);
 
   const handleChannelMessage = useCallback((event: MessageEvent) => {
     let msg: Record<string, unknown>;
@@ -375,13 +441,17 @@ export default function RealtimePage() {
       const hasTiming = typeof msg.start_ms === "number" && typeof msg.end_ms === "number";
       setCaptions((prev) => {
         const last = prev[prev.length - 1];
-        // Merge into the last bubble when timing is missing or segments are < 2s apart.
-        if (last && canMergeCaption(last.speaker, last.endMs, speaker, startMs, hasTiming)) {
+        // Merge into the last voice bubble when timing is missing or segments are < 2s apart.
+        if (
+          last &&
+          last.source === "voice" &&
+          canMergeCaption(last.speaker, last.endMs, speaker, startMs, hasTiming)
+        ) {
           const next = [...prev];
           next[next.length - 1] = { ...last, text: last.text + delta, endMs };
           return next;
         }
-        return [...prev, { speaker, text: delta, startMs, endMs }].slice(-200);
+        return [...prev, { speaker, source: "voice" as const, text: delta, startMs, endMs }].slice(-200);
       });
       return;
     }
@@ -430,6 +500,7 @@ export default function RealtimePage() {
     setConflictSessionId(null);
     setSnapshot(null);
     setCaptions([]);
+    resetTypedState();
     setPhase("starting");
     try {
       const previousId = sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -463,9 +534,11 @@ export default function RealtimePage() {
                 if (liveIdRef.current !== id) return;
                 sessionStorage.removeItem(SESSION_STORAGE_KEY);
                 liveIdRef.current = null;
+                resetTypedState();
                 setPhase("idle");
               });
           } else {
+            resetTypedState();
             setPhase("idle");
           }
         }
@@ -549,7 +622,7 @@ export default function RealtimePage() {
         setError(getErrorMessage(e, "エラーが発生しました。"));
       }
     }
-  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, phase, settings]);
+  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, phase, resetTypedState, settings]);
 
   const end = useCallback(async () => {
     const attempt = ++attemptRef.current;
@@ -558,6 +631,7 @@ export default function RealtimePage() {
     // Release the microphone immediately; wait for the server close to finish.
     cleanupMedia();
     setMuted(false);
+    resetTypedState();
     if (id) {
       setPhase("closing");
       try {
@@ -573,7 +647,7 @@ export default function RealtimePage() {
     if (stale()) return;
     liveIdRef.current = null;
     setPhase("idle");
-  }, [cleanupMedia]);
+  }, [cleanupMedia, resetTypedState]);
 
   // Polling heartbeat.
   useEffect(() => {
@@ -599,6 +673,7 @@ export default function RealtimePage() {
         if (TERMINAL_LIVE_STATUSES.has(snap.status)) {
           cleanupMedia();
           setMuted(false);
+          resetTypedState();
           setPhase("idle");
           sessionStorage.removeItem(SESSION_STORAGE_KEY);
           liveIdRef.current = null;
@@ -609,6 +684,7 @@ export default function RealtimePage() {
           if (!stopped) {
             setError("接続状態を確認できませんでした。通話を終了します。");
             cleanupMedia();
+            resetTypedState();
             setPhase("idle");
             sessionStorage.removeItem(SESSION_STORAGE_KEY);
             liveIdRef.current = null;
@@ -623,7 +699,7 @@ export default function RealtimePage() {
     void tick();
     const timer = window.setInterval(() => { void tick(); }, 1000);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [polling, cleanupMedia]);
+  }, [polling, cleanupMedia, resetTypedState]);
 
   useEffect(() => () => {
     attemptRef.current += 1;
@@ -714,6 +790,115 @@ export default function RealtimePage() {
     if (!defaultSettings) return;
     setSettings(defaultSettings);
     try { localStorage.removeItem(SETTINGS_STORAGE_KEY); } catch { /* ignore */ }
+  };
+
+  const appendTypedCaption = useCallback((fragment: LiveTypedFragment) => {
+    setCaptions((prev) => [
+      ...prev,
+      {
+        speaker: "user" as const,
+        source: "typed" as const,
+        text: fragment.delta,
+        startMs: fragment.start_ms,
+        endMs: fragment.end_ms,
+      },
+    ].slice(-200));
+  }, []);
+
+  const submitTyped = useCallback(async () => {
+    const liveId = liveIdRef.current;
+    if (!liveId || !typedEditable || typedSending || typedRetryFragmentId != null) return;
+    const trimmed = typedText.trim();
+    if (!trimmed) {
+      setTypedError(typedInputErrorMessageForCode("invalid_text_empty", "", typedMaxChars));
+      return;
+    }
+    if ([...trimmed].length > typedMaxChars) {
+      setTypedError(typedInputErrorMessageForCode("invalid_text_too_long", "", typedMaxChars));
+      return;
+    }
+    let clientEventId: string;
+    if (typedUnknownRetry != null) {
+      if (trimmed !== typedUnknownRetry.text) return;
+      clientEventId = typedUnknownRetry.eventId;
+    } else {
+      clientEventId = crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+    const requestAttempt = attemptRef.current;
+    const isCurrent = () => liveIdRef.current === liveId && attemptRef.current === requestAttempt;
+    setTypedSending(true);
+    setTypedError(null);
+    try {
+      const res = await submitLiveTypedInput(liveId, trimmed, clientEventId);
+      if (!isCurrent()) return;
+      setTypedUnknownRetry(null);
+      appendTypedCaption(res.fragment);
+      setTypedText("");
+    } catch (e) {
+      if (!isCurrent()) return;
+      const body = e instanceof ApiError
+        ? (e.body as { error?: string; fragment?: LiveTypedFragment } | null)
+        : null;
+      if (body?.error === "append_failed" && body.fragment) {
+        setTypedUnknownRetry(null);
+        appendTypedCaption(body.fragment);
+        setTypedText("");
+        setTypedRetryFragmentId(body.fragment.id);
+        setTypedError(typedInputErrorMessage(e, typedMaxChars));
+      } else if (
+        body?.error?.startsWith("invalid_text")
+        || body?.error === "client_event_id_conflict"
+        || body?.error === "session_not_active"
+      ) {
+        setTypedUnknownRetry(null);
+        setTypedError(typedInputErrorMessage(e, typedMaxChars));
+      } else {
+        // Ambiguous network/server failure: keep the draft and bind its client_event_id
+        // until an explicit retry or discard so a resend cannot duplicate a saved input.
+        setTypedUnknownRetry({ eventId: clientEventId, text: trimmed });
+        setTypedError(typedInputErrorMessage(e, typedMaxChars));
+      }
+    } finally {
+      if (liveIdRef.current === liveId && attemptRef.current === requestAttempt) {
+        setTypedSending(false);
+      }
+    }
+  }, [appendTypedCaption, typedEditable, typedMaxChars, typedRetryFragmentId, typedSending, typedText, typedUnknownRetry]);
+
+  const retryTypedAppend = useCallback(async () => {
+    const liveId = liveIdRef.current;
+    if (!liveId || typedRetryFragmentId == null || typedRetrying) return;
+    const requestAttempt = attemptRef.current;
+    const isCurrent = () => liveIdRef.current === liveId && attemptRef.current === requestAttempt;
+    setTypedRetrying(true);
+    try {
+      await retryLiveTypedInputAppend(liveId, typedRetryFragmentId);
+      if (!isCurrent()) return;
+      setTypedRetryFragmentId(null);
+      setTypedError(null);
+    } catch (e) {
+      if (!isCurrent()) return;
+      setTypedError(typedInputErrorMessage(e, typedMaxChars));
+    } finally {
+      if (liveIdRef.current === liveId && attemptRef.current === requestAttempt) {
+        setTypedRetrying(false);
+      }
+    }
+  }, [typedMaxChars, typedRetryFragmentId, typedRetrying]);
+
+  const discardUnknownTyped = () => {
+    setTypedUnknownRetry(null);
+    setTypedText("");
+    setTypedError(null);
+  };
+
+  const handleTypedKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (shouldSendOnEnter(e, chatSendMode)) {
+      e.preventDefault();
+      void submitTyped();
+    }
   };
 
   const delegations = snapshot?.delegations ?? [];
@@ -1037,19 +1222,85 @@ export default function RealtimePage() {
           )}
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden lg:flex-row">
-          <CaptionPane
-            title="アシスタント"
-            speaker="assistant"
-            captions={assistantCaptions}
-            emptyText="—"
-          />
-          <CaptionPane
-            title="あなた"
-            speaker="user"
-            captions={userCaptions}
-            emptyText="話しかけてください"
-          />
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden lg:flex-row">
+            <CaptionPane
+              title="アシスタント"
+              speaker="assistant"
+              captions={assistantCaptions}
+              emptyText="—"
+            />
+            <CaptionPane
+              title="あなた"
+              speaker="user"
+              captions={userCaptions}
+              emptyText="話しかけてください"
+            />
+          </div>
+
+          <form
+            className="shrink-0 rounded border border-slate-200 bg-white p-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitTyped();
+            }}
+          >
+            <div className="flex items-start gap-2">
+              <textarea
+                aria-label="テキスト入力"
+                rows={2}
+                className="min-h-[2.5rem] flex-1 resize-y rounded border px-2 py-1 text-sm disabled:cursor-not-allowed disabled:bg-slate-100"
+                value={typedText}
+                disabled={!typedEditable || typedSending || typedUnknownRetry != null}
+                placeholder={typedEditable
+                  ? getChatInputPlaceholder(chatSendMode, "テキストを入力")
+                  : "会話開始後にテキストを入力できます…"}
+                onChange={(e) => {
+                  setTypedText(e.target.value);
+                  if (typedRetryFragmentId == null && typedUnknownRetry == null) setTypedError(null);
+                }}
+                onKeyDown={handleTypedKeyDown}
+              />
+              <button
+                type="submit"
+                className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!typedEditable || typedSending || typedRetryFragmentId != null || typedUnknownRetry != null}
+              >
+                送信
+              </button>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+              <span className={typedLength > typedMaxChars ? "text-red-600" : "text-slate-500"}>
+                {typedLength}/{typedMaxChars}
+              </span>
+              {typedError && (
+                <span className="text-red-600" role="alert">{typedError}</span>
+              )}
+              {(typedRetryFragmentId != null || typedUnknownRetry != null) && (
+                <>
+                  <button
+                    type="button"
+                    className="cursor-pointer underline disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={!typedEditable || typedRetrying || typedSending}
+                    onClick={() => (
+                      typedUnknownRetry != null ? void submitTyped() : void retryTypedAppend()
+                    )}
+                  >
+                    再送
+                  </button>
+                  {typedUnknownRetry != null && (
+                    <button
+                      type="button"
+                      className="cursor-pointer underline"
+                      onClick={discardUnknownTyped}
+                    >
+                      破棄
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </form>
         </div>
 
         <aside aria-label="実行中タスク" className="hidden min-h-0 w-80 shrink-0 flex-col rounded border border-slate-200 bg-white lg:flex">

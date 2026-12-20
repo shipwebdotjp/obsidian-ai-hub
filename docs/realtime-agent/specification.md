@@ -25,7 +25,7 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 ### 非目的（v1 で作らないもの）
 
 - カメラ・画面・canvas の映像共有（GPT-Live-1.2 の映像対応は v2 以降）
-- テキスト入力（typed input）・UI コンテキスト共有（`Share UI context`）
+- UI コンテキスト共有（`Share UI context`）（テキスト入力は V2-6 で実装済み）
 - 音声の保存・録音の再生（履歴閲覧 UI は v2 候補の V2-1 で実装済み。音声保存とリプレイはロードマップ）
 - 音声による HITL/`ask_user` の回答収集と、回答後 run の再開結果の読み上げ
 - Responses delegation への切替（方式はセッション作成時に固定。v1 は client delegation のみ）
@@ -47,7 +47,7 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 | R8 | 割り込み・終了 | 発話割り込み・新規委譲で実行中 run を自動キャンセルしない。ただし未実行（`queued`）の古い委譲は新しい委譲が来た時点で `cancelled`（`cancel_reason='superseded'`）にしてよい。手動キャンセルあり。終了時は新規委譲を止め、未完了 run を次のツール境界で協調キャンセル（実行済み副作用は保持・再実行しない） |
 | R9 | 進捗 | GPT-Live の自動相づちは抑止しない。裏の事実・進捗は `session.thinking.append`、確定結果は `session.commentary.append` |
 | R10 | セッション設定 | `model: gpt-live-1.2`、音声 `harema`、`speech_eagerness: medium`、`wake_policy: speech`、`idle_timeout_s: 60`。自動挨拶なし（初回発話を待つ）。config 既定は `realtime.*` / `realtime.instructions.*` で設定し、`voice`・`speech_eagerness`・`idle_timeout_s`・可変 instructions は開始前に画面でも上書き可能。`model` は config のみ |
-| R11 | 永続化 | 専用のリアルタイム会話記録（OpenAI session ID、Agent ID、Agent session ID、文字起こし断片＋時刻、delegation と run 参照、usage、終了理由・確定状態）を保存。音声は保存しない。v1 は DB 保存のみ |
+| R11 | 永続化 | 専用のリアルタイム会話記録（OpenAI session ID、Agent ID、Agent session ID、文字起こし断片＋時刻、delegation と run 参照、usage、終了理由・確定状態）を保存。音声は保存しない。typed 入力は断片の `source='typed'` として保存し、v106 で `source` / `append_state` を追加する |
 | R12 | 画面状態 | `/api/v1/live/sessions/{id}` を1秒間隔でポーリング。キャンセルは `POST .../delegations/{delegation_id}/cancel`、終了は `POST .../close`。画面は常時ステータス行（接続状態・通話時間・`usage_seconds`・非ゼロのタスク区分別件数）を表示し、終了後は通話時間・利用秒数・終了理由を残す |
 | R13 | SDK | `openai` パッケージを Live リソース対応版へ **更新** する（2026-12-19 時点の最新 3.74.1 に `openai.resources.live` / `sideband.py` / `types.live` が存在）。Live API は SDK 経由で実装する |
 | R14 | 障害時（サイドバンド・再起動） | 再接続は **3秒以内（リプレイ窓内）のみ**。超えたら `recovery_required` にして継続しない。`realtime_live_sessions` に `owner_instance_id` と `last_event_at` を持ち、起動時 sweep で前インスタンスの非終端セッションを `recovery_required` にする。未完了 Agent run は再実行しない（既存 run worker の起動時 `interrupted` に整合）。lease/fencing token は持たない |
@@ -57,6 +57,7 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 | R18 | ツール | realtime 経路でも Agent のツールを許可リストに制限しない（利便性優先）。直接副作用ツールも Agent 設定どおり利用可能で、承認は既存の HITL 境界に従う。既存の `ask_user` 無効モード（v1 は音声で追加質問に回答しない）だけ維持する |
 | R19 | 保持・注意書き | transcript の自動削除・削除 UI・Agent セッション削除連動は持たない（保存のみ）。開始前の注意書きも置かない。`store:false` は「OpenAI の録音保存・fork 用保存を有効にしない」意味に限定し、Zero Data Retention を保証しない（OpenAI プロジェクトの Data Controls に従う） |
 | R20 | 会話設定の上書き | 画面の設定は開始前のみ編集可（通話中はロック）で localStorage に記憶し、「設定に戻す」で config 既定へ戻す。ブラウザは構造化された上書き値だけを送り、サーバーが固定テンプレートと選択 Agent 名を合成・検証して OpenAI へ送る。合成後の実効 instructions 全文と構造化上書き JSON を `realtime_live_sessions` に保存する。OpenAI の `voice` / `speech_eagerness` は起動時固定のため途中変更せず、`session.update` は使わない |
+| R21 | テキスト入力（V2-6） | 送信は音声と同じ 1 ユーザーターン。サーバーが検証・保存（断片 `source='typed'`）してから `session.thinking.append`（`delegation_id: null`）で GPT-Live へ渡し、応答・委譲判断は GPT-Live に任せる。task 文はテキストと音声を出自ラベル付きで含め、優先順位を固定しない。append 失敗時は保存を残して再送できる |
 
 ### 決定の根拠（要約）
 
@@ -232,6 +233,7 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
   "idle_timeout_s": 60,
   "max_session_minutes": 60,
   "max_queued_delegations": 4,
+  "typed_input_max_chars": 400,
   "api_key_configured": true,
   "voices": ["harema", "shida", "..."],
   "instructions": {
@@ -249,6 +251,8 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
 ```
 
 - `instructions` は config 既定値（画面の「設定に戻す」の復帰先）。秘密情報は含まない。
+- `typed_input_max_chars` はテキスト入力の 1 回あたり上限（`TYPED_INPUT_MAX_CHARS`）。画面の
+  文字数カウンタと事前検証はこの値を使う。
 - `voices` はドキュメント掲載の音声 API 名（画面の候補 datalist）。カスタム音声も入力可能で、
   サーバーは空でないことだけ検証する。
 - `enabled=false`（設定で無効、または API キー未設定）のときページは開始ボタンを無効化し理由を表示する。
@@ -417,7 +421,7 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
   `delegation_count`）・`total`・`limit`・`offset` を返す。`created_at DESC, live_session_id DESC`。
   `limit` は 1〜100。
 - `GET /api/v1/live/sessions/{live_session_id}/record`: 詳細。概要＋`conversation_revision`、
-  `fragments`（`id` / `speaker` / `delta` / `start_ms` / `end_ms` / `created_at`）、
+  `fragments`（`id` / `speaker` / `source` / `delta` / `start_ms` / `end_ms` / `created_at`）、
   `delegations`（`delegation_id` / `status` / `offset_ms` / `task_text` / `run_id` /
   `agent_session_id` / `hitl_run_id` / `cancel_reason` / `error` / 時刻）、
   `settings`（`model` / `voice` / `speech_eagerness` / `idle_timeout_s` / 実効 `instructions` /
@@ -426,6 +430,61 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
   `idempotency_key` / `owner_instance_id` / `last_client_seen_at` / `source_fragments_json` は
   返さない。画面は `/realtime/history` と `/realtime/history/:liveSessionId`（読み取り専用、
   自動ポーリングなし）。
+
+### 6.7 テキスト入力 API（v2 候補 V2-6、実装済み）
+
+送信は音声発話と同じ 1 ユーザーターンとして扱う。サーバーが検証・保存してから
+`session.thinking.append` で GPT-Live に渡し、応答・委譲判断は GPT-Live に任せる。
+API から直接 Agent 委譲は起動しない。
+
+- `POST /api/v1/live/sessions/{live_session_id}/typed-input`
+
+```json
+{
+  "text": "taro@example.com",
+  "client_event_id": "ブラウザが送信ごとに生成する識別子（1〜128文字）"
+}
+```
+
+  - 入力検証: 前後の空白を除いた後で空なら `400 invalid_text_empty`、400 文字を超える場合は
+    切り捨てず `400 invalid_text_too_long`、改行・タブ以外の制御文字は `400 invalid_text_control`。
+    内部の改行・文字は原文保持し、Unicode 正規化・分割送信はしない。前後空白だけ除去する。
+  - 状態: 未知 ID は 404。`status='active'`（`inference_state='standby'` を含む）以外は
+    `409 session_not_active`（保存・append しない）。
+  - 冪等化: `event_id = typed:{client_event_id}` で fragment を一意にし、同一キーの再送は
+    既存 fragment を返す（重複保存・`conversation_revision` の二重加算をしない）。
+    `append_state` が `sent` なら再 append しない。
+  - 保存: `realtime_transcript_fragments` に `speaker='user'`・`source='typed'`・
+    `start_ms`（`started_at` からのセッション相対 ms、`end_ms` は同値）で原文を保存し、
+    `conversation_revision` を +1 する。typed の受信時刻をデバウンス境界に含める。
+  - append: 保存後に固定テンプレート `画面から入力されたテキスト:\n{text}` を
+    `session.thinking.append`（`delegation_id: null`、`event_id=typed:{live_session_id}:{fragment_id}:thinking`）
+    で送る。500 トークン以内に収まる上限とし、`instructions.append` には入れない。
+  - 応答: 保存・append 成功は `201`:
+
+```json
+{
+  "fragment": {
+    "id": 12,
+    "speaker": "user",
+    "source": "typed",
+    "delta": "taro@example.com",
+    "start_ms": 5000,
+    "end_ms": 5000,
+    "created_at": "..."
+  },
+  "append_status": "sent"
+}
+```
+
+  - append 失敗（サイドバンド未接続・送信エラー）: 保存は確定しているため `502` で
+    `{"error":"append_failed","detail":"append_failed","append_status":"failed","fragment":{...}}` を返す。
+    エラーには本文を含めない。
+- `POST /api/v1/live/sessions/{live_session_id}/typed-input/{fragment_id}/append`
+
+  - 保存済みの typed fragment を検証し（未知 ID・別 source は 404）、`status='active'` でなければ
+    409。`append_state='sent'` なら再送せず成功を返す。失敗・未送信なら同じ決定的 `event_id` で
+    append だけを再試行し、`append_state` を更新する。成功は `200`（本体は上と同じ）、失敗は `502`。
 
 ## 7. サイドバンド制御
 
@@ -503,23 +562,38 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
 
 ### 8.1 文字起こしの集約とタスク文生成
 
-- サイドバンドで受けた全 transcript delta を `speaker`・`start_ms`・`end_ms`・`event_id` 付きで保存する。
+- サイドバンドで受けた全 transcript delta を `speaker`・`start_ms`・`end_ms`・`event_id`・
+  `source='voice'` 付きで保存する。テキスト入力は `source='typed'` の user 断片として別途保存する。
 - 委譲の境界は「前回の委譲の `offset_ms`（初回は 0）」から「今回の委譲の `offset_ms`」までとする。
 - バックエンド task 文（Agent run のユーザーメッセージ）は次から組み立てる:
-  1. **対象区間のユーザー発話**: `speaker='user'` かつ `previous_offset_ms <= start_ms < current_offset_ms`
-     の断片を `start_ms` 順に連結（原文の空白・言い直しを保持）。
+  1. **対象区間のユーザー入力**:
+     - 音声: `speaker='user'`・`source='voice'` かつ `previous_offset_ms <= start_ms < current_offset_ms`
+       の断片を `start_ms` 順に連結（原文の空白・言い直しを保持）。
+     - テキスト: `speaker='user'`・`source='typed'` かつ、前回の委譲行の `created_at` より後、
+       今回の委譲行の `created_at` 以前に受信した断片（受信順で一度だけ割り当てる）。
+       サーバーの受信時計と OpenAI のセッションタイムライン（`offset_ms`）はずれ得るため、
+       typed の区間判定には `start_ms` / `offset_ms` を使わない。時系列順にすべて含める。
+     - 文脈（後述）には今回の対象断片と同じ ID を含めず、直前の区間までの会話だけを添える。
+     - 同一区間でテキストと音声の内容が完全一致（空白を除いて比較）する場合は、音声側の重複だけを
+       除く。部分一致・類似内容は自動で除去しない。どちらか一方だけでも委譲を実行できる
+       （`no_transcript` は音声・テキストとも空のときだけ）。
+     - task 文では「画面からのテキスト入力:」と「音声文字起こし:」を出自ラベル付きで両方示し、
+       優先順位を固定しない。
   2. **直近の文脈**: 境界より前の直近のユーザー/アシスタント発話（件数・文字数に上限、例: 直近6断片・
-     各2,000文字まで）を「参考: 以前の会話（文字起こしは不正確な場合がある）」として添える。
-  3. **音声会話向けの注意書き（テンプレート）**: 文字起こしには誤り・言い直し・途中の発話が含まれうる、
-     最新の文脈と確認済み記録を使う、結果は音声でそのまま伝えられる簡潔な事実・状態・次の一歩にする、
-     シークレットや長大な構造化データを返さない、承認が必要な操作は既存の HITL/承認手順に従う、など。
+     各2,000文字まで）を「参考: 以前の会話（発言には誤りが含まれ得る）」として添える。
+     ユーザーのテキスト入力は出自が分かるラベルを付ける。
+  3. **音声会話向けの注意書き（テンプレート）**: 音声文字起こしには聞き取り誤り、画面からの
+     テキスト入力にはタイプミスが含まれ得る、最新の文脈と確認済み記録を使う、必要な項目が不明な場合や
+     名前・日付・番号・URL など重要な値が食い違う場合は推測せず確認する、結果は音声でそのまま
+     伝えられる簡潔な事実・状態・次の一歩にする、シークレットや長大な構造化データは返さない、
+     承認が必要な操作は既存の HITL/承認手順に従う、など。
 - **スナップショットとデバウンス**: イベント到着順は保証されないため、委譲の実行開始
   （キューから取り出す時点）で最新の transcript を確定する。対象区間の最後の入力 transcript 到着
-  （または `delegation.created` 受信）から **0.5〜1秒間**新しい入力 delta が来ないことを確認してから
-  スナップショットを取る。`delegation.created` 後に入力が一度も無い場合は最大2秒待ち、それでも
-  空なら run を起動せず委譲を `failed`（`error='no_transcript'`）にし、commentary で聞き直す。
+  （またはテキスト入力の受信、`delegation.created` 受信）から **0.5〜1秒間**新しい入力が来ないことを
+  確認してからスナップショットを取る。`delegation.created` 後に入力が一度も無い場合は最大2秒待ち、
+  それでも空なら run を起動せず委譲を `failed`（`error='no_transcript'`）にし、commentary で聞き直す。
 - **来歴の保存**: 生成した task 文と、使用した入力 fragment の `event_id`、時刻範囲
-  （`start_ms`〜`end_ms`）、スナップショット時点の `conversation_revision` を
+  （`start_ms`〜`end_ms`）、`source`、スナップショット時点の `conversation_revision` を
   `realtime_delegations` に保存する（`task_text` / `source_fragments_json` /
   `conversation_revision`）。
 - 検出できる範囲の単純な追従として、新しい委譲が届いた時点でまだ `queued` の古い委譲があれば、
@@ -581,12 +655,12 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
   実行済みの副作用は保持し、再実行しない。`session.close` 後に到着した委譲イベントは無視する。
   `max_session_minutes` 超過やポーリング90秒途絶による強制終了も同じ手順を使う。
 
-## 9. 永続化スキーマ（スキーマ v104）
+## 9. 永続化スキーマ（スキーマ v106）
 
 既存 `database.py` のマイグレーション方式に従い `run_migration_v102`（リアルタイム系テーブルと
-`agent_sessions.source` の `'realtime'` 追加）および `run_migration_v104`（会話設定スナップショット列の追加）を
-持つ。v104 は `realtime_live_sessions` に `instructions` と `instructions_overrides_json` を追加する
-冪等マイグレーション。`agents/store.py` の `AGENT_SESSION_SOURCES` に `realtime` を追加する。
+`agent_sessions.source` の `'realtime'` 追加）、`run_migration_v104`（会話設定スナップショット列の追加）、
+`run_migration_v106`（transcript 断片の `source` / `append_state` 列の追加）を持つ。
+v104 / v106 は冪等マイグレーション。`agents/store.py` の `AGENT_SESSION_SOURCES` に `realtime` を追加する。
 
 ### `realtime_live_sessions`
 
@@ -619,9 +693,11 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
 | `id` | INTEGER PK AUTOINCREMENT | |
 | `live_session_id` | TEXT NOT NULL | FK → `realtime_live_sessions`（ON DELETE CASCADE） |
 | `speaker` | TEXT NOT NULL | `user` / `assistant` |
-| `delta` | TEXT NOT NULL | 受信した断片そのまま |
+| `delta` | TEXT NOT NULL | 受信した断片そのまま、または typed 入力の検証済み原文 |
 | `start_ms` / `end_ms` | INTEGER NOT NULL | セッション先頭からの ms |
 | `event_id` | TEXT | 重複排除用（NULL 可）。`(live_session_id, event_id)` に一意索引 |
+| `source` | TEXT NOT NULL DEFAULT `'voice'` | `voice`（ASR 文字起こし）/ `typed`（テキスト入力）。v106 |
+| `append_state` | TEXT | typed 入力の GPT-Live への append 状態（`pending` / `sent` / `failed`）。voice は NULL。v106 |
 | `created_at` | TEXT NOT NULL | 受信時刻 |
 
 索引: `(live_session_id, start_ms)`。音声・reflected audio は保存しない。
@@ -710,11 +786,16 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
     可変 instructions 9項目を編集でき、「設定に戻す」で config 既定へ復帰する。内容は localStorage に記憶。
   - Agent 選択（既存 `GET /api/v1/agents`、前回選択を localStorage に記憶。通話中は変更不可）。
   - 開始 / 終了ボタン、ミュート / ミュート解除ボタン。
+  - 画面では会話欄下の composer からテキストを送信でき、`active`（standby 含む）のみ有効。
+    送信は `POST .../typed-input`、append 失敗時はエラーと再送（`POST .../typed-input/{fragment_id}/append`）。
+    typed は自分のペイン・履歴詳細で「テキスト」バッジ付きで表示する。送信ショートカットは既存の
+    `chatSendMode` 設定（Enter／Ctrl・Cmd+Enter、モバイルは送信ボタンのみ）を共有する。
   - ライブキャプション: アシスタントと自分を独立した領域で成長させる
     （全二重のため重なって伸びる。`start_ms`/`end_ms` で断片をまとめ、既存断片を後から更新する）。
+    typed 入力は音声キャプションと結合しない。
   - 実行中タスク一覧: 委譲ごとの state、タスク文（折り返し表示）、手動キャンセル、`waiting_user` や
     HITL 提案待ちの既存画面へのリンク（`/hitl` または対象 Agent セッション画面）。
-  - エラー表示（作成失敗、権限拒否、接続切断、セッション終了理由）。
+  - エラー表示（作成失敗、権限拒否、接続切断、セッション終了理由、テキスト入力の検証・append 失敗）。
 
 ### 11.2 WebRTC・データチャネル
 
@@ -756,7 +837,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   `close` を送る。React のアンマウントではストリームを停止し、`session.closed` 待ちはしない。
 - 設定取得: `GET /api/v1/live/status` が `enabled=false` または `api_key_configured=false` なら
   開始不可と理由を表示。
-- STT/TTS の既存音声入力・読み上げとは独立（このページでは composer・TTS 自動読み上げを使わない）。
+- STT/TTS の既存音声入力・読み上げとは独立（このページでは TTS 自動読み上げを使わない）。
+  テキスト入力は音声会話専用の composer から送る（音声発話と同じユーザーターン。マイクは自動ミュートしない）。
 
 ## 12. エラー・再接続の詳細
 
@@ -777,7 +859,11 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 | OpenAI `session.closed` の理由 `expired` | `closed` として保存し、UI に期限切れと再開始導線を表示 |
 | OpenAI `session.closed` の理由 `content`（モデレーション） | `closed`・`close_reason='content'` を保存し、UI にセッション終了を表示（自動再開しない） |
 | コマンド拒否（`error.client_event_id`） | 対象コマンドの失敗として記録・ログ。append 失敗は委譲結果を `error` に残し、UI のタスク一覧に表示（run 自体の結果は Agent メッセージに残る） |
-| 委譲対象の文字起こしが空・不安定 | 0.5〜1秒デバウンス（入力が一度も無い場合は最大2秒待ち）後、`failed`（`no_transcript`）＋ commentary で聞き直し。run は起動しない |
+| 委譲対象の文字起こし・テキスト入力が空 | 0.5〜1秒デバウンス（入力が一度も無い場合は最大2秒待ち）後、`failed`（`no_transcript`）＋ commentary で聞き直し。run は起動しない |
+| テキスト入力の検証違反（空・400文字超・制御文字） | 400（`invalid_text_empty` / `invalid_text_too_long` / `invalid_text_control`）。保存も append もしない |
+| 非 `active` セッションへのテキスト送信・再送 | 409（`session_not_active`）。保存・append しない |
+| テキスト入力の append 失敗 | 原文は `source='typed'` で保存済み。502（`append_failed`＋保存 fragment）を返し、UI にエラーと再送を表示。再送は同じ断片・決定的 `event_id` で append だけ再試行し、保存を重複させない。後から委譲が来た場合は保存済みテキストを task 文に使う |
+| テキスト入力の二重送信（同一 `client_event_id`） | 既存 fragment を返し、保存・revision 加算・append（`sent` 済みなら）を繰り返さない |
 | 新しい委譲で古い委譲が `queued` のまま | 古い委譲を `cancelled`（`cancel_reason='superseded'`）にし、実行しない |
 | Agent run 失敗 / ツールエラー | 委譲を `failed` にし、確認できた失敗状態を commentary で伝える（推測で成功を言わない） |
 | `waiting_user` / HITL 提案待ち | 委譲を `waiting_user` にし、commentary で画面確認を促す。既存画面へのリンクを返す |
@@ -793,9 +879,11 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   保存を有効にしない設定であり、**Zero Data Retention を保証しない**（OpenAI 側のデータ保持は
   プロジェクトの Data Controls に従う）。文字起こしはローカル DB に保存する（既存 Agent 会話と
   同様の個人データとして扱う）。
-- **信頼境界**: 文字起こし・ツール出力・HITL 回答は untrusted として扱い、既存
+- **信頼境界**: 文字起こし・テキスト入力・ツール出力・HITL 回答は untrusted として扱い、既存
   `SYSTEM_SAFETY_PROMPT` と `registry` の許可ツールだけを使う。`instructions.append` に
-  ユーザー発話を流用しない。シークレットや内部思考を `thinking/commentary` に載せない。
+  ユーザー発話・テキスト入力を流用しない。テキスト入力は固定テンプレートの `thinking.append` で
+  ユーザー発言として渡すだけで、指示の正本にはしない。シークレットや内部思考を
+  `thinking/commentary` に載せない。
 - **副作用**: 音声経路から承認境界を迂回しない。ツールの許可リスト制限は行わないため、Agent に
   設定された直接副作用ツールも利用可能である。各ツールの承認・HITL 提案手続きは既存どおりで、
   `waiting_user` の回答・承認は既存 UI で人間が行う。
@@ -816,6 +904,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 | OpenAI セッション作成 | サーバー設定スナップショット、API キー | `openai_session_id` | 成功後に記録へ保存 | 明示失敗は 502・`failed`。結果不明は自動リトライせず `failed`（`create_outcome_unknown`）・ピア接続は確立しない | 外部送信・課金（初期化15秒分） |
 | サイドバンド接続 | `openai_session_id`、API キー | `openai_session_id` | 接続状態は DB/メモリ、`last_event_at` | 3秒以内の短期リトライ後失敗なら `session.close` best-effort、`failed`・502 | OpenAI セッション制御 |
 | 会話中（イベント受信） | サイドバンドイベント | `event_id`、`delegation.id` | transcript 断片・委譲行・`conversation_revision` | 重複は `event_id` / `delegation.id` で排除。3秒超の切断・再起動は `recovery_required` にして継続しない。例外は記録して継続 | 外部送信（音声・文字起こし） |
+| テキスト入力 | 認証済み API の `text`、`client_event_id`。検証後に原文を `realtime_transcript_fragments`（`source='typed'`）へ保存し、委譲 task 文生成が読む | `client_event_id`、fragment `id`、`event_id=typed:{client_event_id}`、append `event_id=typed:{live_session_id}:{fragment_id}:thinking` | 断片原文・`append_state`（`pending`→`sent`/`failed`）・`conversation_revision` | 検証違反 400・非 active 409 は保存も送信もせず停止。append 失敗 502 は保存を残して再送 API で同じ断片・同じ append `event_id` だけ再送（重複保存・二重送信しない）。`sent` 済みは再送しない。未送信でも後続委譲の task 文には保存済み原文を使う | OpenAI へのテキスト送信（`session.thinking.append`） |
 | 委譲実行 | `delegation.id`、確定スナップショット transcript | `delegation.id`、`live:{rts_id}:{delegation_id}`、`run_id` | 委譲行更新・Agent run/メッセージ・fragment 来歴 | デバウンス後に発話が無ければ `no_transcript` で失敗。run は既存 idempotency key で一度だけ作成。run 失敗は `failed` | ツール副作用（既存の承認・HITL 手続き時のみ）・Agent LLM 呼び出し |
 | 結果返送 | Agent の最終結果（確認済み） | `delegation.id`、`event_id` | ack 状態・委譲行 | 500 トークン分割、ack 失敗は記録・エラー表示 | モデル発話（ユーザーが聴く） |
 | 手動キャンセル | 認証済み API、`delegation_id` | `delegation_id`、`run_id` | 委譲行 `cancelling` → run 停止確認後 `cancelled` | 協調キャンセル不能でも実行中副作用は保持・再実行しない | 既存 run の停止 |
@@ -844,8 +933,17 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
     しないこと。
   - サイドバンドのイベント処理: transcript 保存と `conversation_revision`、`delegation.created` の
     一意処理（再接続リプレイで run が二重に作られない）、順序逆転時のデデュープ。
-  - タスク文生成: 境界区間のユーザー発話抽出、文脈添付、デバウンス、使用 fragment の来歴保存、
-    空 transcript 時の `no_transcript` と run 不起動。
+  - タスク文生成: 境界区間のユーザー発話抽出、テキスト入力（`source='typed'`）の出自ラベル付き混在・
+    完全一致重複の除去・テキストのみ区間での委譲実行、文脈添付、デバウンス（typed 受信を含む）、
+    使用 fragment の来歴保存、空入力時の `no_transcript` と run 不起動。
+  - テキスト入力（不可逆変更ゲートの縦断シナリオ）: 送信 → 検証・保存（`source='typed'`・
+    `conversation_revision` +1）→ `thinking.append`（`delegation_id: null`・固定テンプレート・一意
+    `event_id`）→ 委譲 task 文への反映までを1本で検証する。あわせて、空・400文字超・制御文字の 400、
+    非 active の 409、同一 `client_event_id` 再送で保存・revision・append が繰り返されないこと、
+    append 失敗時に保存が残り 502 と fragment を返すこと、再送 API が重複保存せず同じ `event_id` で
+    append だけ再送し `sent` 後は再送しないこと、append 失敗後も後続委譲で保存済み原文が使われること、
+    typed が受信順で一度だけ委譲に割り当てられ次の委譲へ再利用されないこと、
+    `instructions.append` へ流用しないことを検証する。DB には本文がログされないことも確認する。
   - 障害時: 3秒超の切断・attach 失敗で `recovery_required` になり継続しないこと、起動時 sweep が
     他インスタンス所有の非終端セッションを `recovery_required` にし委譲を `cancelled` にすること、
     未完了 run を再実行しないこと。
@@ -860,7 +958,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   - キャンセル（queued 即時 / running 協調）、終了 API（`session.close` → `session.closed` 待ち、
     タイムアウトで `unconfirmed`・`failed`、usage 保存）、最大セッション時間による強制 close、
     ウォッチドッグ。
-  - 設定検証、status の秘密非公開、DB マイグレーション v102・v104 の冪等性。
+  - 設定検証、status の秘密非公開、DB マイグレーション v102・v104・v106 の冪等性。
 - サイドバンドの実接続は「OpenAI への外部送信を伴う不可逆操作」なので、隔離された単体シナリオで
   実 OpenAI（またはローカル偽サーバー）を使って1本の E2E バックエンドシナリオを用意する:
   セッション作成 → 委譲 → 結果返送 → 終了確認（`finalization_state='confirmed'`）、
@@ -872,7 +970,9 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   failed / recovery_required）、開始試行の idempotency key 再利用と 409 / `create_outcome_unknown` 表示、
   キャプションの話者別グループ化と断片更新、ミュートの ack 待ちと失敗復帰、ポーリング停止・
   終了時のトラック解放、Agent 選択記憶、エラー表示、会話設定の localStorage 記憶とリセット、
-  画面の上書きが開始 API に渡ること、タスク数 0 件の非表示を検証する。
+  画面の上書きが開始 API に渡ること、タスク数 0 件の非表示、テキスト入力の有効状態・
+  文字数検証・送信ショートカット設定の共有・typed キャプションの非結合・append 失敗時の再送、
+  履歴詳細での typed バッジ表示を検証する。
 - 実際の UI 表示は手動確認する（ブラウザ E2E は作らない）。
 
 ### 動作確認
@@ -897,7 +997,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
     `start_queued_run` の idempotency key による run 起動・append 送信）
   - `store.py`（専用テーブル操作）、`service.py`（API 向けユースケース）
   - `web/routes/realtime.py`（`/live` 系ルート、`web/api.py` に登録。薄いラッパー）
-  - `database.py` に v102・v104 マイグレーション、`agents/store.py` に `realtime` source 追加、
+  - `database.py` に v102・v104・v106 マイグレーション、`agents/store.py` に `realtime` source 追加、
     `agents/runtime.py` に realtime 実行向け `ask_user` 無効モード（既定挙動は不変）
 - **フロントエンド**: `frontend/src/features/realtime/`（ページ・WebRTC フック・キャプション・
   タスク一覧・ポーリング・ステータス行・会話設定パネル・レスポンシブレイアウト）、
@@ -924,7 +1024,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 - **音声発話の訂正・取消・置換の扱い**: 意味解析による旧委譲の自動無効化・`needs_confirmation` 状態。
   直接副作用ツールを音声で解禁したまま安全性を高める必要が出た場合の候補。
 - **文字起こしの保持・削除**（必要になった場合の保持期間・削除 API）。v1 では不要と決定。
-- **UI コンテキスト共有・テキスト入力**（`Share UI context` / typed input）。
+- **UI コンテキスト共有**（`Share UI context`）（テキスト入力は V2-6 で実装済み）。
 - **ガードレール・先読みツール実行・再生制御**（サイドバンドの上に追加）。
 - **スタンバイ/コスト計測**の実測に基づく `idle_timeout_s` 調整、`acknowledgement_delay_ms` による
   自動相づち抑止の比較検討。

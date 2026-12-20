@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,6 +25,8 @@ DEBOUNCE_S = 0.7
 WATCHDOG_POLL_S = 5.0
 POLLING_TIMEOUT_S = 90.0
 COMMENTARY_CHUNK_CHARS = 600
+TYPED_INPUT_MAX_CHARS = 400
+TYPED_INPUT_APPEND_PREFIX = "画面から入力されたテキスト:\n"
 
 
 class RealtimeUnavailable(Exception):
@@ -46,6 +49,39 @@ class IdempotencyConflict(Exception):
 
 class InvalidRequest(Exception):
     pass
+
+
+class InvalidTypedInput(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class SessionNotActive(Exception):
+    def __init__(self, status: str):
+        super().__init__("session_not_active")
+        self.status = status
+
+
+def normalize_typed_text(raw: str) -> str:
+    """Validate and trim a typed input while preserving its inner text exactly."""
+    text = (raw or "").strip()
+    if not text:
+        raise InvalidTypedInput("invalid_text_empty")
+    if len(text) > TYPED_INPUT_MAX_CHARS:
+        raise InvalidTypedInput("invalid_text_too_long")
+    for ch in text:
+        if unicodedata.category(ch) == "Cc" and ch not in ("\n", "\t"):
+            raise InvalidTypedInput("invalid_text_control")
+    return text
+
+
+def _session_elapsed_ms(live: dict) -> int:
+    started = _parse_iso(live.get("started_at"))
+    if started is None:
+        return 0
+    elapsed = (datetime.now(timezone.utc) - started).total_seconds()
+    return max(0, int(elapsed * 1000))
 
 
 def _parse_iso(v: str | None) -> datetime | None:
@@ -108,6 +144,7 @@ class RealtimeManager:
         self._runtimes: dict[str, _SessionRuntime] = {}
         self._watchdog_task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
+        self._typed_lock = asyncio.Lock()
 
     # -- client -----------------------------------------------------------
     def _client(self, cfg: RealtimeConfig):
@@ -446,11 +483,51 @@ class RealtimeManager:
     async def _snapshot(self, live_session_id: str, delegation_id: str, runtime: _SessionRuntime,
                         offset_ms: int) -> tuple[str, list[dict], list[dict], int]:
         """Debounce then build (task_text, target_fragments, context_fragments, revision)."""
+        delegation_row = await asyncio.to_thread(rt_store.get_delegation, live_session_id, delegation_id)
+        delegation_created = _parse_iso((delegation_row or {}).get("created_at"))
+        delegations = await asyncio.to_thread(rt_store.list_delegations, live_session_id)
+        current_index = next(
+            (i for i, d in enumerate(delegations) if d["delegation_id"] == delegation_id),
+            None,
+        )
+        prev_delegation = (
+            delegations[current_index - 1]
+            if current_index is not None and current_index > 0
+            else None
+        )
+        prev_delegation_created = _parse_iso((prev_delegation or {}).get("created_at"))
+
+        def _source(fragment: dict) -> str:
+            return str(fragment.get("source") or "voice")
+
+        def _typed_in_this_interval(fragment: dict) -> bool:
+            # Typed inputs are assigned once by server receive order: after the previous
+            # delegation row and up to this delegation row. This avoids mixing the OpenAI
+            # session timeline (offset_ms) with our receive wall-clock.
+            created = _parse_iso(fragment.get("created_at"))
+            if created is None:
+                return True
+            if delegation_created is not None and created > delegation_created:
+                return False
+            if prev_delegation_created is not None and created <= prev_delegation_created:
+                return False
+            return True
+
         received_at = time.monotonic()
         deadline = received_at + 2.0
         while True:
             frags = await asyncio.to_thread(rt_store.list_fragments, live_session_id)
-            has_target = any(f["speaker"] == "user" and f["start_ms"] < offset_ms for f in frags)
+            has_target = False
+            for f in frags:
+                if f["speaker"] != "user":
+                    continue
+                if _source(f) == "typed":
+                    if _typed_in_this_interval(f):
+                        has_target = True
+                        break
+                elif f["start_ms"] < offset_ms:
+                    has_target = True
+                    break
             now = time.monotonic()
             last = runtime.last_input_at
             if has_target and last is not None and now - last >= DEBOUNCE_S:
@@ -460,20 +537,60 @@ class RealtimeManager:
             await asyncio.sleep(0.05)
 
         frags = await asyncio.to_thread(rt_store.list_fragments, live_session_id)
-        delegations = await asyncio.to_thread(rt_store.list_delegations, live_session_id)
         offsets = sorted({int(d["offset_ms"]) for d in delegations if int(d["offset_ms"]) < offset_ms})
         prev_offset = offsets[-1] if offsets else 0
-        target = [f for f in frags if f["speaker"] == "user" and prev_offset <= f["start_ms"] < offset_ms]
-        # If the boundary produced nothing but there is recent user speech before the
-        # offset (e.g. out-of-order delivery), fall back to speech since previous delegation.
-        if not target:
-            target = [f for f in frags if f["speaker"] == "user" and f["start_ms"] < offset_ms][-8:]
-            # Only use fallback when it is not already consumed by an earlier delegation.
+
+        speech_all = [
+            f for f in frags if f["speaker"] == "user" and _source(f) != "typed"
+        ]
+        typed_all = [
+            f for f in frags
+            if f["speaker"] == "user" and _source(f) == "typed"
+            and _typed_in_this_interval(f)
+        ]
+        target_speech = [
+            f for f in speech_all if prev_offset <= f["start_ms"] < offset_ms
+        ]
+        target_typed = list(typed_all)
+        if not target_speech and not target_typed:
+            # If the boundary produced nothing but there is recent user speech before the
+            # offset (e.g. out-of-order delivery), fall back to speech since the previous
+            # delegation.
+            recent = [f for f in speech_all if f["start_ms"] < offset_ms][-8:]
             if offsets:
-                consumed = {f["id"] for f in frags if f["speaker"] == "user" and f["start_ms"] < prev_offset}
-                target = [f for f in target if f["id"] not in consumed]
-        context = [f for f in frags if f["start_ms"] < prev_offset][-6:]
-        target_text = "".join(f["delta"] for f in target).strip()
+                consumed = {
+                    f["id"] for f in frags
+                    if f["speaker"] == "user" and f["start_ms"] < prev_offset
+                }
+                recent = [f for f in recent if f["id"] not in consumed]
+            target_speech = recent
+
+        # Remove only exact duplicates (ignoring whitespace) between typed and speech
+        # in the same interval; near matches stay for the Agent model to judge.
+        def _norm(text: str) -> str:
+            return "".join((text or "").split())
+
+        if target_typed and target_speech:
+            typed_joined = _norm("".join(f["delta"] for f in target_typed))
+            speech_joined = _norm("".join(f["delta"] for f in target_speech))
+            if typed_joined and typed_joined == speech_joined:
+                target_speech = []
+            else:
+                typed_norms = {_norm(f["delta"]) for f in target_typed if _norm(f["delta"])}
+                target_speech = [
+                    f for f in target_speech if _norm(f["delta"]) not in typed_norms
+                ]
+
+        target_speech.sort(key=lambda f: (f["start_ms"], f["id"]))
+        target_typed.sort(key=lambda f: (f["start_ms"], f["id"]))
+        target = sorted(target_typed + target_speech, key=lambda f: (f["start_ms"], f["id"]))
+        target_ids = {f["id"] for f in target}
+        context = [
+            f for f in frags
+            if f["start_ms"] < prev_offset and f["id"] not in target_ids
+        ][-6:]
+        speech_text = "".join(f["delta"] for f in target_speech).strip()
+        typed_text = "\n".join(f["delta"] for f in target_typed)
         live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
         revision = int((live or {}).get("conversation_revision") or 0)
 
@@ -481,11 +598,20 @@ class RealtimeManager:
         if context:
             ctx_lines = []
             for f in context:
-                who = "ユーザー" if f["speaker"] == "user" else "アシスタント"
+                if f["speaker"] == "user":
+                    who = "ユーザー（テキスト入力）" if _source(f) == "typed" else "ユーザー"
+                else:
+                    who = "アシスタント"
                 txt = f["delta"][:2000]
                 ctx_lines.append(f"{who}: {txt}")
-            parts.append("参考: 以前の会話（文字起こしは不正確な場合がある）\n" + "\n".join(ctx_lines))
-        parts.append(f"ユーザーの依頼（音声文字起こし）:\n{target_text}" if target_text else "")
+            parts.append(
+                "参考: 以前の会話（音声文字起こしは聞き取り誤り、テキスト入力はタイプミスを含み得る）\n"
+                + "\n".join(ctx_lines)
+            )
+        if typed_text:
+            parts.append(f"画面からのテキスト入力:\n{typed_text}")
+        if speech_text:
+            parts.append(f"音声文字起こし:\n{speech_text}")
         parts.append(TASK_VOICE_NOTE)
         task_text = "\n\n".join(p for p in parts if p)
         return task_text, target, context, revision
@@ -513,7 +639,8 @@ class RealtimeManager:
 
         agent_session_id = await self._resolve_agent_session(live)
         source_json = json.dumps(
-            [{"event_id": f.get("event_id"), "start_ms": f["start_ms"], "end_ms": f["end_ms"]} for f in target],
+            [{"event_id": f.get("event_id"), "start_ms": f["start_ms"], "end_ms": f["end_ms"],
+              "source": str(f.get("source") or "voice")} for f in target],
             ensure_ascii=False)
         await asyncio.to_thread(rt_store.update_delegation, live_session_id, delegation_id,
                                 status="running", started_at=rt_store.now_iso(), task_text=task_text,
@@ -643,17 +770,87 @@ class RealtimeManager:
             for chunk in chunks:
                 await self._append(live_session_id, "commentary", delegation_id, chunk)
 
-    async def _append(self, live_session_id: str, kind: str, delegation_id: str | None, content: str) -> None:
+    async def _append(self, live_session_id: str, kind: str, delegation_id: str | None,
+                      content: str, *, event_id: str | None = None) -> bool:
         runtime = self._runtimes.get(live_session_id)
         if runtime is None or runtime.connection is None:
-            return
-        seq = abs(hash((live_session_id, delegation_id, kind, content))) % 10_000_000
-        event_id = f"delegation:{delegation_id}:{kind}:{seq}:{int(time.time()*1000) % 100000}"
+            return False
+        if event_id is None:
+            seq = abs(hash((live_session_id, delegation_id, kind, content))) % 10_000_000
+            event_id = f"delegation:{delegation_id}:{kind}:{seq}:{int(time.time()*1000) % 100000}"
         try:
             resource = runtime.connection.session.thinking if kind == "thinking" else runtime.connection.session.commentary
             await resource.append(content=content, delegation_id=delegation_id, event_id=event_id)
+            return True
         except Exception as exc:
             logger.warning("realtime %s.append failed for %s: %s", kind, delegation_id, type(exc).__name__)
+            return False
+
+    # -- typed input ----------------------------------------------------------
+    async def _append_typed_fragment(self, live_session_id: str, fragment: dict) -> tuple[dict, str]:
+        if fragment.get("append_state") == "sent":
+            return fragment, "sent"
+        content = TYPED_INPUT_APPEND_PREFIX + str(fragment["delta"])
+        append_event_id = f"typed:{live_session_id}:{fragment['id']}:thinking"
+        ok = await self._append(live_session_id, "thinking", None, content, event_id=append_event_id)
+        state = "sent" if ok else "failed"
+        await asyncio.to_thread(
+            rt_store.update_fragment_append_state, live_session_id, fragment["id"], state)
+        updated = await asyncio.to_thread(rt_store.get_fragment, live_session_id, fragment["id"])
+        return (updated or {**fragment, "append_state": state}), state
+
+    async def submit_typed_input(self, live_session_id: str, *, text: str,
+                                 client_event_id: str) -> tuple[dict, str]:
+        cleaned = normalize_typed_text(text)
+        if not client_event_id or len(client_event_id) > 128:
+            raise InvalidTypedInput("invalid_client_event_id")
+        async with self._typed_lock:
+            live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+            if live is None:
+                raise AgentNotFound(live_session_id)
+            if live["status"] != "active":
+                raise SessionNotActive(live["status"])
+            event_id = f"typed:{client_event_id}"
+            existing = await asyncio.to_thread(
+                rt_store.get_fragment_by_event, live_session_id, event_id)
+            if existing is not None:
+                if (existing.get("source") != "typed"
+                        or existing.get("speaker") != "user"):
+                    raise IdempotencyConflict("client_event_id already used")
+                if existing["delta"] != cleaned:
+                    raise IdempotencyConflict("client_event_id already used with different text")
+                fragment = existing
+            else:
+                start_ms = _session_elapsed_ms(live)
+                await asyncio.to_thread(
+                    rt_store.add_fragment, live_session_id=live_session_id, speaker="user",
+                    delta=cleaned, start_ms=start_ms, end_ms=start_ms, event_id=event_id,
+                    source="typed", append_state="pending")
+                fragment = await asyncio.to_thread(
+                    rt_store.get_fragment_by_event, live_session_id, event_id)
+                if fragment is None:
+                    raise RuntimeError("typed fragment was not persisted")
+                runtime = self._runtimes.get(live_session_id)
+                if runtime is not None:
+                    runtime.last_input_at = time.monotonic()
+            return await self._append_typed_fragment(live_session_id, fragment)
+
+    async def retry_typed_append(self, live_session_id: str,
+                                 fragment_id: int) -> tuple[dict, str]:
+        async with self._typed_lock:
+            live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+            if live is None:
+                raise AgentNotFound(live_session_id)
+            fragment = await asyncio.to_thread(
+                rt_store.get_fragment, live_session_id, fragment_id)
+            if (fragment is None or fragment.get("source") != "typed"
+                    or fragment.get("speaker") != "user"):
+                raise AgentNotFound(str(fragment_id))
+            if live["status"] != "active":
+                raise SessionNotActive(live["status"])
+            if fragment.get("append_state") == "sent":
+                return fragment, "sent"
+            return await self._append_typed_fragment(live_session_id, fragment)
 
     # -- API operations -----------------------------------------------------
     async def cancel_delegation(self, live_session_id: str, delegation_id: str) -> dict:

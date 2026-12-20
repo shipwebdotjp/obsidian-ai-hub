@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,9 @@ class _Append:
         self._kind = kind
 
     async def append(self, *, content, delegation_id, event_id=None):
-        self._conn.appends.append((self._kind, delegation_id, content, event_id))
+        if self._conn.client.fail_append:
+            raise RuntimeError("append failed")
+        self._conn.client.appends.append((self._kind, delegation_id, content, event_id))
 
 
 class _FakeConnection:
@@ -69,8 +72,10 @@ class _FakeCM:
 class FakeLiveClient:
     def __init__(self, fail_unknown=False):
         self.events = []
+        self.appends = []
         self.closed = False
         self.fail_unknown = fail_unknown
+        self.fail_append = False
         self.created_configs = []
 
     async def create_webrtc_session(self, session_config, sdp_offer):
@@ -118,6 +123,7 @@ def test_status_requires_auth_and_hides_secrets(client):
     data = res.json()
     assert data["model"] == "gpt-live-1.2"
     assert data["api_key_configured"] is True
+    assert data["typed_input_max_chars"] == 400
     assert "sk-test" not in str(data)
     assert "harema" in data["voices"] and "shida" in data["voices"]
     assert set(data["instructions"]) >= {
@@ -327,7 +333,7 @@ def test_create_session_rejects_invalid_settings_overrides(client, auth, fake_cl
 def test_migration_v104_adds_instruction_columns_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 105
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 106
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
         }
@@ -335,6 +341,21 @@ def test_migration_v104_adds_instruction_columns_idempotently():
         from obsidian_ai_hub import database
         database.run_migration_v104(conn)
         assert conn.execute("PRAGMA user_version;").fetchone()[0] == 104
+    finally:
+        conn.close()
+
+
+def test_migration_v106_adds_fragment_source_and_append_state_idempotently():
+    conn = get_db_connection()
+    try:
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 106
+        cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(realtime_transcript_fragments);").fetchall()
+        }
+        assert {"source", "append_state"} <= cols
+        from obsidian_ai_hub import database
+        database.run_migration_v106(conn)
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 106
     finally:
         conn.close()
 
@@ -473,6 +494,7 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
         {
             "id": rec["fragments"][0]["id"],
             "speaker": "user",
+            "source": "voice",
             "delta": " 明日の予定は？ ",
             "start_ms": 100,
             "end_ms": 500,
@@ -481,6 +503,7 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
         {
             "id": rec["fragments"][1]["id"],
             "speaker": "assistant",
+            "source": "voice",
             "delta": "確認します。",
             "start_ms": 600,
             "end_ms": 900,
@@ -550,3 +573,318 @@ def test_history_list_empty(client, auth):
     res = client.get("/api/v1/live/sessions", headers=auth)
     assert res.status_code == 200
     assert res.json() == {"sessions": [], "total": 0, "limit": 20, "offset": 0}
+
+
+def _wait_snapshot(client, auth, live_id, predicate, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    snap = None
+    while time.monotonic() < deadline:
+        res = client.get(f"/api/v1/live/sessions/{live_id}", headers=auth)
+        assert res.status_code == 200
+        snap = res.json()
+        if predicate(snap):
+            return snap
+        time.sleep(0.1)
+    raise AssertionError(f"condition not met: {snap}")
+
+
+def _activate_live(client, auth, fake_client, live_id):
+    fake_client.events.append(SimpleNamespace(
+        type="session.started", event_id="ev_start",
+        session=SimpleNamespace(id="live_test123")))
+    return _wait_snapshot(client, auth, live_id, lambda s: s["status"] == "active")
+
+
+def _mock_agent_run(monkeypatch):
+    created_runs = {}
+
+    def fake_start(session_id, content, **kw):
+        created_runs["content"] = content
+        created_runs["idem"] = kw.get("idempotency_key")
+        return ({"message_id": "amsg_u"}, {
+            "run_id": "arun_typed", "status": "succeeded",
+            "assistant_message_id": "amsg_a", "created_hitl_run_ids": []})
+
+    monkeypatch.setattr(agent_store, "start_queued_run", fake_start)
+    monkeypatch.setattr(agent_store, "get_run", lambda rid, conn=None: {
+        "run_id": rid, "status": "succeeded", "assistant_message_id": "amsg_a",
+        "created_hitl_run_ids": [], "error_message": None})
+    monkeypatch.setattr(agent_store, "get_message", lambda mid, conn=None: {
+        "content": "確認しました。"})
+    return created_runs
+
+
+def test_typed_input_save_append_delegation_and_idempotency(client, auth, fake_client, monkeypatch):
+    created_runs = _mock_agent_run(monkeypatch)
+    agent_id = _make_agent(client, auth, name="Typed Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-typed"},
+        headers=auth)
+    assert res.status_code == 201, res.text
+    live_id = res.json()["live_session_id"]
+    _activate_live(client, auth, fake_client, live_id)
+
+    typed = "  taro@example.com\n山田太郎  "
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": typed, "client_event_id": "ce-1"}, headers=auth)
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["append_status"] == "sent"
+    frag = body["fragment"]
+    assert frag["speaker"] == "user" and frag["source"] == "typed"
+    assert frag["delta"] == "taro@example.com\n山田太郎"
+
+    thinking = [a for a in fake_client.appends if a[0] == "thinking"]
+    assert len(thinking) == 1
+    kind, delegation_id, content, event_id = thinking[0]
+    assert delegation_id is None
+    assert content == "画面から入力されたテキスト:\ntaro@example.com\n山田太郎"
+    assert event_id == f"typed:{live_id}:{frag['id']}:thinking"
+    assert not [a for a in fake_client.appends if a[0] == "instructions"]
+
+    stored = rt_store.get_fragment(live_id, frag["id"])
+    assert stored["source"] == "typed"
+    assert stored["append_state"] == "sent"
+    assert rt_store.get_live_session(live_id)["conversation_revision"] == 1
+
+    # Same client_event_id replay returns the same saved fragment without re-appending.
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": typed, "client_event_id": "ce-1"}, headers=auth)
+    assert res.status_code == 201, res.text
+    assert res.json()["fragment"]["id"] == frag["id"]
+    assert res.json()["append_status"] == "sent"
+    assert len(rt_store.list_fragments(live_id)) == 1
+    assert rt_store.get_live_session(live_id)["conversation_revision"] == 1
+    assert len([a for a in fake_client.appends if a[0] == "thinking"]) == 1
+
+    # Reusing the key for different text is rejected without side effects.
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": "other@example.com", "client_event_id": "ce-1"}, headers=auth)
+    assert res.status_code == 409
+    assert res.json()["error"] == "client_event_id_conflict"
+    assert len(rt_store.list_fragments(live_id)) == 1
+    assert len([a for a in fake_client.appends if a[0] == "thinking"]) == 1
+
+    # Typed-only input (no speech) is enough to run a delegation with the saved text.
+    fake_client.events.append(SimpleNamespace(
+        type="session.delegation.created", event_id="ev_del_typed", offset_ms=2000,
+        delegation=SimpleNamespace(id="item_typed1", target="client", type="delegation")))
+    snap = _wait_snapshot(client, auth, live_id, lambda s: (
+        s["delegations"] and s["delegations"][0]["status"] == "succeeded"))
+    assert snap["delegations"][0]["delegation_id"] == "item_typed1"
+    assert "taro@example.com" in created_runs["content"]
+    assert "山田太郎" in created_runs["content"]
+    assert "画面からのテキスト入力:" in created_runs["content"]
+    assert created_runs["idem"] == f"live:{live_id}:item_typed1"
+    delegation = rt_store.get_delegation(live_id, "item_typed1")
+    sources = json.loads(delegation["source_fragments_json"])
+    assert [(s["event_id"], s["source"]) for s in sources] == [("typed:ce-1", "typed")]
+    assert snap["conversation_revision"] == 1
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
+    assert res.status_code == 200
+
+
+def test_typed_input_validation_and_session_state(client, auth, fake_client):
+    agent_id = _make_agent(client, auth, name="Typed Validation Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-typed-val"},
+        headers=auth)
+    assert res.status_code == 201, res.text
+    live_id = res.json()["live_session_id"]
+
+    # Before session.started the live session is still starting.
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": "hello", "client_event_id": "ce-early"}, headers=auth)
+    assert res.status_code == 409
+    assert res.json()["error"] == "session_not_active"
+    assert rt_store.list_fragments(live_id) == []
+    assert fake_client.appends == []
+
+    res = client.post("/api/v1/live/sessions/rts_unknown/typed-input", json={
+        "text": "hello", "client_event_id": "ce-unknown"}, headers=auth)
+    assert res.status_code == 404
+
+    _activate_live(client, auth, fake_client, live_id)
+    for text, code in (
+        ("   \n ", "invalid_text_empty"),
+        ("a" * 401, "invalid_text_too_long"),
+        ("a\x00b", "invalid_text_control"),
+        ("a\rb", "invalid_text_control"),
+    ):
+        res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+            "text": text, "client_event_id": f"ce-{code}"}, headers=auth)
+        assert res.status_code == 400, (text, res.text)
+        assert res.json()["error"] == code
+    assert rt_store.list_fragments(live_id) == []
+    assert fake_client.appends == []
+    assert rt_store.get_live_session(live_id)["conversation_revision"] == 0
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": "a" * 400, "client_event_id": "ce-max"}, headers=auth)
+    assert res.status_code == 201, res.text
+    assert len(rt_store.list_fragments(live_id)) == 1
+    res = client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
+    assert res.status_code == 200
+
+
+def test_typed_input_append_failure_retry_and_fallback_to_delegation(
+        client, auth, fake_client, monkeypatch):
+    created_runs = _mock_agent_run(monkeypatch)
+    agent_id = _make_agent(client, auth, name="Typed Retry Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-typed-retry"},
+        headers=auth)
+    assert res.status_code == 201, res.text
+    live_id = res.json()["live_session_id"]
+    _activate_live(client, auth, fake_client, live_id)
+
+    fake_client.fail_append = True
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": "mail@example.com", "client_event_id": "ce-fail"}, headers=auth)
+    assert res.status_code == 502, res.text
+    body = res.json()
+    assert body["error"] == "append_failed"
+    assert body["append_status"] == "failed"
+    frag = body["fragment"]
+    assert frag["delta"] == "mail@example.com" and frag["source"] == "typed"
+    stored = rt_store.get_fragment(live_id, frag["id"])
+    assert stored["append_state"] == "failed"
+    assert fake_client.appends == []
+    assert rt_store.get_live_session(live_id)["conversation_revision"] == 1
+
+    # Even though append failed, the saved typed input feeds the next delegation.
+    fake_client.events.append(SimpleNamespace(
+        type="session.input_transcript.delta", event_id="ev_voice_fail",
+        delta="メールを送って", start_ms=100, end_ms=500))
+    fake_client.events.append(SimpleNamespace(
+        type="session.delegation.created", event_id="ev_del_fail", offset_ms=2000,
+        delegation=SimpleNamespace(id="item_fail", target="client", type="delegation")))
+    snap = _wait_snapshot(client, auth, live_id, lambda s: (
+        s["delegations"] and s["delegations"][0]["status"] == "succeeded"))
+    assert snap["delegations"][0]["delegation_id"] == "item_fail"
+    assert "mail@example.com" in created_runs["content"]
+    assert "メールを送って" in created_runs["content"]
+
+    fake_client.fail_append = False
+    before = len(fake_client.appends)
+    res = client.post(
+        f"/api/v1/live/sessions/{live_id}/typed-input/{frag['id']}/append", headers=auth)
+    assert res.status_code == 200, res.text
+    assert res.json()["append_status"] == "sent"
+    thinking = [a for a in fake_client.appends if a[0] == "thinking"]
+    assert len(thinking) == 1
+    assert thinking[0][1] is None
+    assert thinking[0][2] == "画面から入力されたテキスト:\nmail@example.com"
+    assert thinking[0][3] == f"typed:{live_id}:{frag['id']}:thinking"
+    assert len(fake_client.appends) == before + 1
+    assert rt_store.get_fragment(live_id, frag["id"])["append_state"] == "sent"
+    assert len(rt_store.list_fragments(live_id)) == 2  # typed + voice
+
+    # Already-sent retry is idempotent and does not append again.
+    res = client.post(
+        f"/api/v1/live/sessions/{live_id}/typed-input/{frag['id']}/append", headers=auth)
+    assert res.status_code == 200, res.text
+    assert res.json()["append_status"] == "sent"
+    assert len(fake_client.appends) == before + 1
+
+    res = client.post(
+        f"/api/v1/live/sessions/{live_id}/typed-input/999999/append", headers=auth)
+    assert res.status_code == 404
+    res = client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
+    assert res.status_code == 200
+    res = client.post(
+        f"/api/v1/live/sessions/{live_id}/typed-input/{frag['id']}/append", headers=auth)
+    assert res.status_code == 409
+    assert res.json()["error"] == "session_not_active"
+
+
+def test_typed_input_is_not_reused_in_next_delegation(client, auth, fake_client, monkeypatch):
+    created_runs = _mock_agent_run(monkeypatch)
+    agent_id = _make_agent(client, auth, name="Typed Reuse Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-typed-reuse"},
+        headers=auth)
+    live_id = res.json()["live_session_id"]
+    _activate_live(client, auth, fake_client, live_id)
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": "一度だけ", "client_event_id": "ce-once"}, headers=auth)
+    assert res.status_code == 201, res.text
+    fake_client.events.append(SimpleNamespace(
+        type="session.delegation.created", event_id="ev_del_t1", offset_ms=1000,
+        delegation=SimpleNamespace(id="item_t1", target="client", type="delegation")))
+    _wait_snapshot(client, auth, live_id, lambda s: (
+        any(d["delegation_id"] == "item_t1" and d["status"] == "succeeded"
+            for d in s["delegations"])))
+    assert "画面からのテキスト入力:\n一度だけ" in created_runs["content"]
+
+    fake_client.events.append(SimpleNamespace(
+        type="session.input_transcript.delta", event_id="ev_next_voice",
+        delta="次の依頼", start_ms=2000, end_ms=2200))
+    fake_client.events.append(SimpleNamespace(
+        type="session.delegation.created", event_id="ev_del_t2", offset_ms=3000,
+        delegation=SimpleNamespace(id="item_t2", target="client", type="delegation")))
+    _wait_snapshot(client, auth, live_id, lambda s: (
+        any(d["delegation_id"] == "item_t2" and d["status"] == "succeeded"
+            for d in s["delegations"])))
+    content2 = created_runs["content"]
+    assert "次の依頼" in content2
+    assert "画面からのテキスト入力:\n" not in content2
+    sources2 = json.loads(rt_store.get_delegation(live_id, "item_t2")["source_fragments_json"])
+    assert [s["event_id"] for s in sources2] == ["ev_next_voice"]
+    assert sources2[0]["source"] == "voice"
+    client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
+
+
+def test_typed_and_voice_different_values_both_labeled(client, auth, fake_client, monkeypatch):
+    created_runs = _mock_agent_run(monkeypatch)
+    agent_id = _make_agent(client, auth, name="Typed Diff Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-typed-diff"},
+        headers=auth)
+    live_id = res.json()["live_session_id"]
+    _activate_live(client, auth, fake_client, live_id)
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": "12月21日", "client_event_id": "ce-diff"}, headers=auth)
+    assert res.status_code == 201, res.text
+    fake_client.events.append(SimpleNamespace(
+        type="session.input_transcript.delta", event_id="ev_diff",
+        delta="12月22日", start_ms=100, end_ms=500))
+    fake_client.events.append(SimpleNamespace(
+        type="session.delegation.created", event_id="ev_del_diff", offset_ms=2000,
+        delegation=SimpleNamespace(id="item_diff", target="client", type="delegation")))
+    _wait_snapshot(client, auth, live_id, lambda s: (
+        s["delegations"] and s["delegations"][0]["status"] == "succeeded"))
+    content = created_runs["content"]
+    assert "画面からのテキスト入力:\n12月21日" in content
+    assert "音声文字起こし:\n12月22日" in content
+    client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
+
+
+def test_typed_and_voice_exact_duplicate_removed(client, auth, fake_client, monkeypatch):
+    created_runs = _mock_agent_run(monkeypatch)
+    agent_id = _make_agent(client, auth, name="Typed Dup Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-typed-dup"},
+        headers=auth)
+    live_id = res.json()["live_session_id"]
+    _activate_live(client, auth, fake_client, live_id)
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/typed-input", json={
+        "text": "明日の予定", "client_event_id": "ce-dup"}, headers=auth)
+    assert res.status_code == 201, res.text
+    fake_client.events.append(SimpleNamespace(
+        type="session.input_transcript.delta", event_id="ev_dup",
+        delta="明日の 予定", start_ms=100, end_ms=500))
+    fake_client.events.append(SimpleNamespace(
+        type="session.delegation.created", event_id="ev_del_dup", offset_ms=2000,
+        delegation=SimpleNamespace(id="item_dup", target="client", type="delegation")))
+    _wait_snapshot(client, auth, live_id, lambda s: (
+        s["delegations"] and s["delegations"][0]["status"] == "succeeded"))
+    content = created_runs["content"]
+    assert "画面からのテキスト入力:\n明日の予定" in content
+    assert "音声文字起こし:\n" not in content
+    assert content.count("明日の予定") == 1
+    client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
