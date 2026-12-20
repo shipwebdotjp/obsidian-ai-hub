@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   ApiError,
   cancelLiveDelegation,
   closeLiveSession,
   closeLiveSessionKeepalive,
   createLiveSession,
+  getLiveResumePreview,
   getLiveSession,
   getLiveStatus,
   listAgents,
@@ -13,12 +14,13 @@ import {
   submitLiveTypedInput,
   type LiveDelegation,
   type LiveInstructionSettings,
+  type LiveResumePreview,
   type LiveSessionSnapshot,
   type LiveStatus,
   type LiveTypedFragment,
 } from "../../api/client";
 import type { Agent } from "../../api/types";
-import { ROUTES } from "../../constants/routes";
+import { ROUTES, realtimeResumePath } from "../../constants/routes";
 import { getErrorMessage } from "../../utils/error";
 import {
   getChatInputPlaceholder,
@@ -31,6 +33,8 @@ import {
   delegationStatusLabel,
   endReasonLabel,
   formatDuration,
+  resumeUnavailableLabel,
+  unfinishedStatusLabel,
 } from "./realtimeFormat";
 
 const AGENT_STORAGE_KEY = "obsidian-ai-hub:realtime-agent-id";
@@ -136,6 +140,21 @@ function persistSettings(settings: SessionSettings): void {
   } catch {
     /* ignore storage failures */
   }
+}
+
+function settingsFromResumePreview(
+  preview: LiveResumePreview,
+  defaults: SessionSettings,
+): SessionSettings {
+  return sanitizeSettings({
+    voice: preview.settings.voice || defaults.voice,
+    speech_eagerness: preview.settings.speech_eagerness || defaults.speech_eagerness,
+    idle_timeout_s: preview.settings.idle_timeout_s ?? defaults.idle_timeout_s,
+    instructions: {
+      ...defaults.instructions,
+      ...(preview.settings.instructions_overrides || {}),
+    },
+  }, defaults);
 }
 
 interface CaptionSegment {
@@ -329,6 +348,12 @@ export default function RealtimePage() {
   const [typedRetrying, setTypedRetrying] = useState(false);
   const [typedUnknownRetry, setTypedUnknownRetry] = useState<{ eventId: string; text: string } | null>(null);
   const [chatSendMode] = useChatSendMode();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const resumeFrom = searchParams.get("resume_from") || "";
+  const [resumePreview, setResumePreview] = useState<LiveResumePreview | null>(null);
+  const [resumeLoading, setResumeLoading] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  const [resumeAppliedId, setResumeAppliedId] = useState<string | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -339,11 +364,18 @@ export default function RealtimePage() {
   const muteTimersRef = useRef<Map<string, number>>(new Map());
   const attemptRef = useRef(0);
   const startedRef = useRef(false);
+  const resumeAppliedRef = useRef<string | null>(null);
 
+  const resumeReady = Boolean(
+    resumeFrom
+    && resumePreview?.eligible
+    && resumePreview.source_live_session_id === resumeFrom
+    && resumeAppliedId === resumeFrom,
+  );
   const enabled = Boolean(liveStatus?.enabled && liveStatus?.api_key_configured);
   const inCall = phase === "starting" || phase === "active";
   const polling = phase !== "idle";
-  const settingsEditable = phase === "idle";
+  const settingsEditable = phase === "idle" && (!resumeFrom || resumeReady);
   const typedEditable = phase === "active" && snapshot?.status === "active";
   const typedMaxChars = liveStatus?.typed_input_max_chars ?? DEFAULT_TYPED_INPUT_MAX_CHARS;
   const typedLength = [...typedText.trim()].length;
@@ -378,6 +410,60 @@ export default function RealtimePage() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (!resumeFrom) {
+      const wasResuming = resumeAppliedRef.current !== null;
+      setResumePreview(null);
+      setResumeLoading(false);
+      setResumeError(null);
+      setResumeAppliedId(null);
+      resumeAppliedRef.current = null;
+      if (wasResuming && phase === "idle" && liveStatus) {
+        const defaults = defaultSettings ?? settingsFromStatus(liveStatus);
+        setSettings(readStoredSettings(defaults));
+        const remembered = localStorage.getItem(AGENT_STORAGE_KEY);
+        const initial = agents.find((a) => a.agent_id === remembered)?.agent_id
+          ?? agents[0]?.agent_id ?? "";
+        setAgentId(initial);
+      }
+      return;
+    }
+    let cancelled = false;
+    setResumePreview(null);
+    setResumeLoading(true);
+    setResumeError(null);
+    setResumeAppliedId(null);
+    resumeAppliedRef.current = null;
+    (async () => {
+      try {
+        const preview = await getLiveResumePreview(resumeFrom);
+        if (!cancelled) setResumePreview(preview);
+      } catch (e: unknown) {
+        if (!cancelled) {
+          setResumeError(
+            e instanceof ApiError && e.status === 404
+              ? resumeUnavailableLabel("resume_source_not_found") || "元の会話が見つかりません。"
+              : getErrorMessage(e, "再開情報の取得に失敗しました。"),
+          );
+        }
+      } finally {
+        if (!cancelled) setResumeLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [resumeFrom, phase, liveStatus, defaultSettings, agents]);
+
+  useEffect(() => {
+    if (!resumeFrom || phase !== "idle" || !resumePreview || !liveStatus || !defaultSettings) return;
+    if (resumePreview.source_live_session_id !== resumeFrom) return;
+    if (!resumePreview.eligible) return;
+    if (resumeAppliedRef.current === resumePreview.source_live_session_id) return;
+    resumeAppliedRef.current = resumePreview.source_live_session_id;
+    setAgentId(resumePreview.agent_id);
+    setSettings(settingsFromResumePreview(resumePreview, defaultSettings));
+    setResumeAppliedId(resumePreview.source_live_session_id);
+  }, [resumeFrom, phase, resumePreview, liveStatus, defaultSettings]);
 
   useEffect(() => {
     if (phase !== "idle") setSettingsOpen(false);
@@ -484,6 +570,7 @@ export default function RealtimePage() {
 
   const start = useCallback(async () => {
     if (!enabled || !agentId || phase === "starting") return;
+    if (resumeFrom && (!resumeReady || resumeLoading)) return;
     const voice = settings.voice.trim();
     const idleTimeout = Number(settings.idle_timeout_s);
     if (!voice) {
@@ -575,6 +662,9 @@ export default function RealtimePage() {
       // key would replay the previous (failed/stale) session server-side.
       const attemptKey = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
       localStorage.setItem(AGENT_STORAGE_KEY, agentId);
+      const resumeSourceId = resumeFrom && resumeReady && resumePreview?.eligible
+        ? resumePreview.source_live_session_id
+        : undefined;
       const created = await createLiveSession({
         agent_id: agentId,
         sdp_offer: localSdp,
@@ -583,6 +673,7 @@ export default function RealtimePage() {
         speech_eagerness: settings.speech_eagerness,
         idle_timeout_s: idleTimeout,
         instructions: settings.instructions,
+        ...(resumeSourceId ? { resume_from_live_session_id: resumeSourceId } : {}),
       });
       if (stale()) {
         void closeLiveSession(created.live_session_id).catch(() => undefined);
@@ -598,6 +689,14 @@ export default function RealtimePage() {
       setSnapshot(null);
       setMuted(false);
       setPhase("active");
+      if (resumeSourceId) {
+        const next = new URLSearchParams(searchParams);
+        next.delete("resume_from");
+        setSearchParams(next, { replace: true });
+        setResumePreview(null);
+        setResumeAppliedId(null);
+        resumeAppliedRef.current = null;
+      }
     } catch (e) {
       if (stale()) return;
       const orphanId = liveIdRef.current;
@@ -610,9 +709,14 @@ export default function RealtimePage() {
       setPhase("idle");
       if (e instanceof ApiError) {
         const body = e.body as { error?: string; detail?: string; live_session_id?: string } | null;
+        let code = "";
+        if (typeof body?.error === "string") code = body.error;
+        else if (typeof body?.detail === "string") code = body.detail;
         if (e.status === 409 && body?.live_session_id) {
           setConflictSessionId(String(body.live_session_id));
           setError("すでに音声会話が開始されています。");
+        } else if (code.startsWith("resume_")) {
+          setError(resumeUnavailableLabel(code) || "この会話は再開できません。");
         } else if (body?.error === "create_outcome_unknown" || body?.detail === "create_outcome_unknown") {
           setError("接続の作成結果が不明です。再度開始してください。");
         } else {
@@ -622,7 +726,9 @@ export default function RealtimePage() {
         setError(getErrorMessage(e, "エラーが発生しました。"));
       }
     }
-  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, phase, resetTypedState, settings]);
+  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, phase,
+      resetTypedState, resumeFrom, resumeLoading, resumePreview, resumeReady,
+      searchParams, setSearchParams, settings]);
 
   const end = useCallback(async () => {
     const attempt = ++attemptRef.current;
@@ -765,6 +871,24 @@ export default function RealtimePage() {
     await closeExisting(conflictSessionId);
     setConflictSessionId(null);
     setError(null);
+  };
+
+  const cancelResume = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete("resume_from");
+    setSearchParams(next, { replace: true });
+    resumeAppliedRef.current = null;
+    setResumePreview(null);
+    setResumeError(null);
+    setResumeAppliedId(null);
+    if (liveStatus) {
+      const defaults = defaultSettings ?? settingsFromStatus(liveStatus);
+      setSettings(readStoredSettings(defaults));
+      const remembered = localStorage.getItem(AGENT_STORAGE_KEY);
+      const initial = agents.find((a) => a.agent_id === remembered)?.agent_id
+        ?? agents[0]?.agent_id ?? "";
+      setAgentId(initial);
+    }
   };
 
   const saveSettings = (next: SessionSettings) => {
@@ -964,10 +1088,10 @@ export default function RealtimePage() {
       <button
         type="button"
         className="cursor-pointer rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={!enabled || !agentId}
+        disabled={!enabled || !agentId || (Boolean(resumeFrom) && !resumeReady)}
         onClick={() => void start()}
       >
-        開始
+        {resumeFrom ? "会話を再開" : "開始"}
       </button>
     );
   }
@@ -994,13 +1118,16 @@ export default function RealtimePage() {
               <select
                 className="ml-2 rounded border px-2 py-1"
                 value={agentId}
-                disabled={!settingsEditable}
+                disabled={!settingsEditable || Boolean(resumeFrom)}
                 onChange={(e) => setAgentId(e.target.value)}
               >
                 {agents.map((a) => (
                   <option key={a.agent_id} value={a.agent_id}>{a.name}</option>
                 ))}
               </select>
+              {resumeFrom && (
+                <span className="ml-2 text-xs text-slate-500">再開元の Agent に固定</span>
+              )}
             </label>
             <button
               type="button"
@@ -1010,6 +1137,16 @@ export default function RealtimePage() {
             >
               会話設定
             </button>
+            {phase === "idle" && snapshot
+              && TERMINAL_LIVE_STATUSES.has(snapshot.status)
+              && snapshot.resume_eligible === true && (
+              <Link
+                to={realtimeResumePath(snapshot.live_session_id)}
+                className="rounded border border-blue-300 px-3 py-1 text-sm text-blue-700 hover:bg-blue-50"
+              >
+                会話を再開
+              </Link>
+            )}
             {phase === "idle" && (
               <Link
                 to={ROUTES.REALTIME_HISTORY}
@@ -1040,6 +1177,107 @@ export default function RealtimePage() {
         )}
         {snapshot?.error && (
           <p className="mt-2 text-sm text-red-600" role="alert">{snapshot.error}</p>
+        )}
+
+        {resumeFrom && (
+          <section
+            aria-label="会話の再開"
+            className="mt-3 rounded border border-slate-200 bg-slate-50 p-3 text-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-medium">会話を再開</h2>
+              <button
+                type="button"
+                className="cursor-pointer text-sm underline"
+                onClick={cancelResume}
+              >
+                通常会話に戻る
+              </button>
+            </div>
+            {resumeLoading && <p className="text-slate-500">再開情報を読み込み中…</p>}
+            {resumeError && <p className="text-red-600" role="alert">{resumeError}</p>}
+            {resumePreview && !resumeLoading && (
+              <>
+                {resumePreview.eligible ? (
+                  <>
+                    <p className="mt-1 break-all text-slate-600">
+                      {resumePreview.source_live_session_id}
+                      {" / "}
+                      {resumePreview.agent_name || resumePreview.agent_id}
+                    </p>
+                    <p className="mt-1">
+                      {resumePreview.message_count} 件のメッセージ
+                      （概算 {resumePreview.estimated_tokens} トークン）を引き継ぎます。
+                      {resumePreview.truncated && " 古い履歴の一部は省略されます。"}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      この履歴は OpenAI に送信され、新しい課金セッションとして開始されます。
+                    </p>
+                    {resumePreview.unfinished.length > 0 && (
+                      <div className="mt-2 rounded border border-amber-200 bg-amber-50 p-2">
+                        <p className="font-medium text-amber-900">
+                          前回の未完了処理（自動で再実行されません）
+                        </p>
+                        <ul className="mt-1 space-y-1 text-xs text-amber-900">
+                          {resumePreview.unfinished.map((item, index) => (
+                            <li
+                              key={`${item.kind}-${item.delegation_id || item.hitl_run_id || index}`}
+                              className="flex flex-wrap items-center gap-2"
+                            >
+                              <span>
+                                {item.label || item.delegation_id || item.hitl_run_id}
+                                {"("}
+                                {unfinishedStatusLabel(item)}
+                                {")"}
+                              </span>
+                              {item.hitl_run_id && (
+                                <Link
+                                  className="underline"
+                                  to={`${ROUTES.HITL}?run_id=${encodeURIComponent(item.hitl_run_id)}`}
+                                >
+                                  HITL 画面へ
+                                </Link>
+                              )}
+                              {item.agent_session_id && (
+                                <Link
+                                  className="underline"
+                                  to={`${ROUTES.AGENTS}?session_id=${encodeURIComponent(item.agent_session_id)}`}
+                                >
+                                  Agent 画面へ
+                                </Link>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <details className="mt-2 rounded border border-slate-200 bg-white p-2">
+                      <summary className="cursor-pointer font-medium">
+                        引き継ぐ内容を表示（{resumePreview.messages.length}）
+                      </summary>
+                      <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+                        {resumePreview.messages.map((message, index) => (
+                          <li
+                            key={`${message.item_id || message.kind}-${index}`}
+                            className="rounded bg-slate-50 p-2 text-xs"
+                          >
+                            <p className="mb-1 text-[11px] text-slate-400">{message.role}</p>
+                            <p className="whitespace-pre-wrap break-words text-slate-700">
+                              {message.text}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </>
+                ) : (
+                  <p className="mt-1 text-red-600" role="alert">
+                    {resumeUnavailableLabel(resumePreview.reason) || "この会話は再開できません。"}
+                  </p>
+                )}
+              </>
+            )}
+          </section>
         )}
 
         {settingsOpen && (

@@ -5,7 +5,7 @@ import {
   type LiveHistoryDelegation,
   type LiveHistoryRecord,
 } from "../../api/client";
-import { ROUTES } from "../../constants/routes";
+import { ROUTES, realtimeHistoryDetailPath, realtimeResumePath } from "../../constants/routes";
 import { getApiErrorMessage } from "../../utils/error";
 import {
   agentDisplayName,
@@ -16,7 +16,9 @@ import {
   formatHistoryDateTime,
   groupTranscriptFragments,
   historyStatusLabel,
+  resumeUnavailableLabel,
   roundedUsageSeconds,
+  unfinishedStatusLabel,
 } from "./realtimeFormat";
 
 function finalizationLabel(value: string | null | undefined): string {
@@ -154,12 +156,26 @@ export default function RealtimeHistoryDetailPage() {
             <h1 className="text-lg font-semibold">音声会話の履歴</h1>
             <p className="break-all text-xs text-slate-500">{record.live_session_id}</p>
           </div>
-          <Link
-            to={ROUTES.REALTIME_HISTORY}
-            className="rounded border px-3 py-1 text-sm text-slate-700 hover:bg-slate-50"
-          >
-            履歴一覧へ
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {record.resume_eligible ? (
+              <Link
+                to={realtimeResumePath(record.live_session_id)}
+                className="rounded bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700"
+              >
+                会話を再開
+              </Link>
+            ) : (
+              <span className="text-xs text-slate-500">
+                {resumeUnavailableLabel(record.resume_unavailable_reason) || "再開できません"}
+              </span>
+            )}
+            <Link
+              to={ROUTES.REALTIME_HISTORY}
+              className="rounded border px-3 py-1 text-sm text-slate-700 hover:bg-slate-50"
+            >
+              履歴一覧へ
+            </Link>
+          </div>
         </div>
       </header>
 
@@ -176,6 +192,17 @@ export default function RealtimeHistoryDetailPage() {
                   <span className="text-sm text-rose-600">{record.error}</span>
                 )}
               </div>
+              {record.resumed_from_live_session_id && (
+                <p className="mt-2 break-all text-sm text-slate-600">
+                  再開元:{" "}
+                  <Link
+                    className="underline"
+                    to={realtimeHistoryDetailPath(record.resumed_from_live_session_id)}
+                  >
+                    {record.resumed_from_live_session_id}
+                  </Link>
+                </p>
+              )}
               <dl className="mt-2 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
                 <div><dt className="inline text-slate-500">Agent: </dt><dd className="inline">{agentDisplayName(record)}</dd></div>
                 <div><dt className="inline text-slate-500">作成: </dt><dd className="inline">{formatHistoryDateTime(record.created_at)}</dd></div>
@@ -187,6 +214,50 @@ export default function RealtimeHistoryDetailPage() {
                 <div><dt className="inline text-slate-500">確定状態: </dt><dd className="inline">{finalizationLabel(record.finalization_state)}</dd></div>
                 <div><dt className="inline text-slate-500">会話 revision: </dt><dd className="inline">{record.conversation_revision ?? "—"}</dd></div>
               </dl>
+
+              {record.seed && (
+                <details className="mt-3 rounded border border-slate-100 p-2">
+                  <summary className="cursor-pointer text-sm font-medium">
+                    引き継いだ履歴（{record.seed.message_count} 件
+                    {record.seed.truncated ? "・一部省略" : ""}）
+                  </summary>
+                  <div className="mt-2 max-h-[45vh] overflow-y-auto pr-1">
+                    <p className="break-all text-xs text-slate-500">
+                      元セッション:{" "}
+                      <Link
+                        className="underline"
+                        to={realtimeHistoryDetailPath(record.seed.source_live_session_id)}
+                      >
+                        {record.seed.source_live_session_id}
+                      </Link>
+                      {" / "}概算 {record.seed.estimated_tokens} トークン
+                    </p>
+                    {record.seed.unfinished.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-xs text-amber-800">
+                        {record.seed.unfinished.map((item, index) => (
+                          <li key={`${item.kind}-${item.delegation_id || item.hitl_run_id || index}`}>
+                            {item.label || item.delegation_id || item.hitl_run_id}
+                            （{unfinishedStatusLabel(item)}）
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <ul className="mt-2 space-y-2">
+                      {record.seed.messages.map((message, index) => (
+                        <li
+                          key={`${message.item_id || message.kind}-${index}`}
+                          className="rounded bg-slate-50 p-2 text-xs"
+                        >
+                          <p className="mb-1 text-[11px] text-slate-400">{message.role}</p>
+                          <p className="whitespace-pre-wrap break-words text-slate-700">
+                            {message.text}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </details>
+              )}
 
               <details className="mt-3 rounded border border-slate-100 p-2">
                 <summary className="cursor-pointer text-sm font-medium">会話設定</summary>

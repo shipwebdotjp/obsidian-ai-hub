@@ -82,7 +82,9 @@ class FakeLiveClient:
         self.created_configs.append((session_config, sdp_offer))
         if self.fail_unknown:
             raise CreateOutcomeUnknown("timeout")
-        return "live_test123", "v=0 answer"
+        count = len(self.created_configs)
+        session_id = "live_test123" if count == 1 else f"live_test123_{count}"
+        return session_id, "v=0 answer"
 
     def connect_sideband(self, session_id):
         return _FakeCM(self)
@@ -333,7 +335,7 @@ def test_create_session_rejects_invalid_settings_overrides(client, auth, fake_cl
 def test_migration_v104_adds_instruction_columns_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 106
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
         }
@@ -348,7 +350,7 @@ def test_migration_v104_adds_instruction_columns_idempotently():
 def test_migration_v106_adds_fragment_source_and_append_state_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 106
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_transcript_fragments);").fetchall()
         }
@@ -451,6 +453,9 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
         "usage_seconds": 12.6,
         "close_reason": "close_requested",
         "error": None,
+        "resumed_from_live_session_id": None,
+        "resume_eligible": True,
+        "resume_unavailable_reason": None,
         "created_at": "2026-01-02T10:00:00+00:00",
         "started_at": "2026-01-01T10:00:01+00:00",
         "ended_at": "2026-01-01T10:01:01+00:00",
@@ -482,6 +487,10 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
     assert rec["agent_name"] == "History Agent"
     assert rec["delegation_count"] == 1
     assert rec["conversation_revision"] == 1
+    assert rec["seed"] is None
+    assert rec["resumed_from_live_session_id"] is None
+    assert rec["resume_eligible"] is True
+    assert rec["resume_unavailable_reason"] is None
     assert rec["settings"] == {
         "model": "gpt-live-1.2",
         "voice": "harema",
@@ -520,6 +529,7 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
         "run_id": "arun_1",
         "agent_session_id": sess_id,
         "hitl_run_id": "hrun_1",
+        "seed_snapshot_id": None,
         "cancel_reason": None,
         "error": None,
         "created_at": rec["delegations"][0]["created_at"],
@@ -888,3 +898,513 @@ def test_typed_and_voice_exact_duplicate_removed(client, auth, fake_client, monk
     assert "音声文字起こし:\n" not in content
     assert content.count("明日の予定") == 1
     client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
+
+
+from obsidian_ai_hub.hitl import store as hitl_store
+from obsidian_ai_hub.realtime import seed as seed_mod
+
+
+def _seed_pending_hitl(conn, run_id="hrun_pending"):
+    hitl_store.upsert_run({
+        "run_id": run_id,
+        "handler": "test_handler",
+        "status": "pending_user",
+        "checkpoint": "{}",
+        "active_question_set_id": "qs",
+        "retry_count": 0,
+        "title": "Proposal",
+        "description": "SECRET_HITL_BODY",
+        "display_type": "other",
+        "completion_mode": "required",
+    }, conn=conn)
+
+
+def _patch_seed_results(monkeypatch, results):
+    def fake_get_run(run_id, conn=None):
+        if run_id in results:
+            return {"run_id": run_id, "status": "succeeded",
+                    "assistant_message_id": f"msg_{run_id}"}
+        return None
+
+    def fake_get_message(message_id, conn=None):
+        for rid, content in results.items():
+            if message_id == f"msg_{rid}":
+                return {"content": content}
+        return None
+
+    monkeypatch.setattr(agent_store, "get_run", fake_get_run)
+    monkeypatch.setattr(agent_store, "get_message", fake_get_message)
+
+
+def test_migration_v107_adds_resume_provenance_and_seed_snapshots_idempotently():
+    conn = get_db_connection()
+    try:
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
+        session_cols = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(realtime_live_sessions);").fetchall()
+        }
+        delegation_cols = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(realtime_delegations);").fetchall()
+        }
+        seed_cols = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(realtime_session_seeds);").fetchall()
+        }
+        assert "resumed_from_live_session_id" in session_cols
+        assert "seed_snapshot_id" in delegation_cols
+        assert {"seed_id", "live_session_id", "source_live_session_id",
+                "messages_json", "message_count", "estimated_tokens",
+                "truncated", "content_hash", "unfinished_json"} <= seed_cols
+        from obsidian_ai_hub import database
+        database.run_migration_v107(conn)
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
+    finally:
+        conn.close()
+
+
+def test_resume_preview_includes_transcript_delegation_and_unfinished(
+        client, auth, monkeypatch):
+    _patch_seed_results(monkeypatch, {"arun_src": "明日は会議が2件あります。"})
+    conn = get_db_connection()
+    try:
+        agent_id, sess_id, _ = _seed_history_session(
+            conn, live_session_id="rts_resume_preview",
+            created_at="2026-01-03T10:00:00+00:00",
+            agent_id="__new__", agent_name="Resume Agent")
+        rt_store.add_fragment(
+            live_session_id="rts_resume_preview", speaker="user",
+            delta="明日の", start_ms=100, end_ms=250,
+            event_id="ev_u", conn=conn)
+        rt_store.add_fragment(
+            live_session_id="rts_resume_preview", speaker="user",
+            delta="予定を教えて", start_ms=250, end_ms=500,
+            event_id="ev_u2", conn=conn)
+        rt_store.add_fragment(
+            live_session_id="rts_resume_preview", speaker="assistant",
+            delta="確認します。", start_ms=600, end_ms=900,
+            event_id="ev_a", conn=conn)
+        rt_store.add_fragment(
+            live_session_id="rts_resume_preview", speaker="user",
+            delta="未完了の依頼", start_ms=2500, end_ms=2800,
+            event_id="ev_pending", conn=conn)
+        rt_store.create_delegation(
+            live_session_id="rts_resume_preview", delegation_id="item_ok",
+            offset_ms=1000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id="rts_resume_preview", delegation_id="item_ok", conn=conn,
+            status="succeeded", task_text="INTERNAL_TASK_TEXT",
+            run_id="arun_src", agent_session_id=sess_id,
+            source_fragments_json=json.dumps([
+                {"event_id": "ev_u", "start_ms": 100, "end_ms": 250,
+                 "source": "voice"},
+                {"event_id": "ev_u2", "start_ms": 250, "end_ms": 500,
+                 "source": "voice"}]))
+        rt_store.create_delegation(
+            live_session_id="rts_resume_preview", delegation_id="item_pending",
+            offset_ms=2000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id="rts_resume_preview", delegation_id="item_pending", conn=conn,
+            status="waiting_user", task_text="SECRET_PENDING_TASK",
+            agent_session_id=sess_id,
+            source_fragments_json=json.dumps([
+                {"event_id": "ev_pending", "start_ms": 2500, "end_ms": 2800,
+                 "source": "voice"}]))
+        _seed_pending_hitl(conn, "hrun_pending")
+        rt_store.create_delegation(
+            live_session_id="rts_resume_preview", delegation_id="item_hitl",
+            offset_ms=3000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id="rts_resume_preview", delegation_id="item_hitl", conn=conn,
+            status="succeeded", run_id="arun_hitl", hitl_run_id="hrun_pending",
+            agent_session_id=sess_id,
+            source_fragments_json=json.dumps([
+                {"event_id": "ev_u", "start_ms": 100, "end_ms": 250,
+                 "source": "voice"},
+                {"event_id": "ev_u2", "start_ms": 250, "end_ms": 500,
+                 "source": "voice"}]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    res = client.get(
+        "/api/v1/live/sessions/rts_resume_preview/resume-preview", headers=auth)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["eligible"] is True
+    assert body["reason"] is None
+    assert body["agent_id"] == agent_id
+    assert body["agent_name"] == "Resume Agent"
+    assert body["settings"]["voice"] == "harema"
+    assert body["settings"]["instructions_overrides"] == {"assistant_name": "ハル"}
+    assert body["message_count"] == len(body["messages"])
+    assert body["estimated_tokens"] <= seed_mod.MAX_SEED_TOKENS
+    assert body["messages"][0]["role"] == "developer"
+    roles = [m["role"] for m in body["messages"]]
+    assert "user" in roles and "assistant" in roles
+    kinds = [m["kind"] for m in body["messages"]]
+    assert "delegation_record" in kinds and "pending_record" in kinds
+    texts = "\n".join(m["text"] for m in body["messages"])
+    assert "明日の予定を教えて" in texts
+    assert "確認します。" in texts
+    assert "明日は会議が2件あります。" in texts
+    assert "INTERNAL_TASK_TEXT" not in texts
+    assert "SECRET_PENDING_TASK" not in texts
+    assert "SECRET_HITL_BODY" not in texts
+    for forbidden in ("sdp_answer", "openai_session_id", "idempotency_key",
+                      "source_fragments_json", "task_text"):
+        assert forbidden not in body
+    unfinished = body["unfinished"]
+    assert {u["kind"] for u in unfinished} == {"delegation", "hitl"}
+    pending_deleg = next(u for u in unfinished if u["kind"] == "delegation")
+    assert pending_deleg["delegation_id"] == "item_pending"
+    assert pending_deleg["status"] == "waiting_user"
+    pending_hitl = next(u for u in unfinished if u["kind"] == "hitl")
+    assert pending_hitl["hitl_run_id"] == "hrun_pending"
+    assert pending_hitl["status"] == "pending_user"
+
+
+def test_resume_e2e_snapshot_openai_input_backend_context_and_idempotency(
+        client, auth, fake_client, monkeypatch):
+    results = {"arun_old": "古い調査結果XYZ"}
+    _patch_seed_results(monkeypatch, results)
+    agent_id = _make_agent(client, auth, name="Resume E2E Agent")
+    source_id = "rts_resume_e2e_src"
+    conn = get_db_connection()
+    try:
+        _seed_history_session(
+            conn, live_session_id=source_id,
+            created_at="2026-01-04T10:00:00+00:00", agent_id=agent_id,
+            status="closed")
+        rt_store.add_fragment(
+            live_session_id=source_id, speaker="user", delta="明日の予定を確認して",
+            start_ms=100, end_ms=500, event_id="ev_old_user", conn=conn)
+        rt_store.add_fragment(
+            live_session_id=source_id, speaker="assistant", delta="確認します。",
+            start_ms=600, end_ms=900, event_id="ev_old_assistant", conn=conn)
+        rt_store.add_fragment(
+            live_session_id=source_id, speaker="user", delta="未完了の依頼",
+            start_ms=2100, end_ms=2300, event_id="ev_old_pending", conn=conn)
+        rt_store.create_delegation(
+            live_session_id=source_id, delegation_id="old_ok", offset_ms=1000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id=source_id, delegation_id="old_ok", conn=conn,
+            status="succeeded", task_text="OLD_INTERNAL_TASK",
+            run_id="arun_old", agent_session_id="asess_old",
+            source_fragments_json=json.dumps([
+                {"event_id": "ev_old_user", "start_ms": 100, "end_ms": 500,
+                 "source": "voice"}]))
+        rt_store.create_delegation(
+            live_session_id=source_id, delegation_id="old_pending",
+            offset_ms=2000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id=source_id, delegation_id="old_pending", conn=conn,
+            status="waiting_user", task_text="OLD_PENDING_TASK",
+            agent_session_id="asess_old",
+            source_fragments_json=json.dumps([
+                {"event_id": "ev_old_pending", "start_ms": 2100, "end_ms": 2300,
+                 "source": "voice"}]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    payload = {
+        "agent_id": agent_id,
+        "sdp_offer": "v=0 offer",
+        "idempotency_key": "k-resume-e2e",
+        "resume_from_live_session_id": source_id,
+    }
+    res = client.post("/api/v1/live/sessions", json=payload, headers=auth)
+    assert res.status_code == 201, res.text
+    body = res.json()
+    new_id = body["live_session_id"]
+    assert new_id != source_id
+    assert body["resumed_from_live_session_id"] == source_id
+    assert len(fake_client.created_configs) == 1
+    config = fake_client.created_configs[0][0]
+    session_input = config["input"]
+    assert 1 < len(session_input) <= seed_mod.MAX_SEED_MESSAGES
+    for msg in session_input:
+        assert msg["role"] in ("developer", "user", "assistant")
+        assert len(msg["content"]) == 1
+        expected_type = "output_text" if msg["role"] == "assistant" else "input_text"
+        assert msg["content"][0]["type"] == expected_type
+    input_texts = "\n".join(m["content"][0]["text"] for m in session_input)
+    assert "明日の予定を確認して" in input_texts
+    assert "古い調査結果XYZ" in input_texts
+    assert "OLD_INTERNAL_TASK" not in input_texts
+    assert "OLD_PENDING_TASK" not in input_texts
+    assert any(m["role"] == "user" for m in session_input)
+    assert any(m["role"] == "assistant" for m in session_input)
+
+    snapshot = rt_store.get_seed_snapshot(new_id)
+    assert snapshot is not None
+    assert snapshot["source_live_session_id"] == source_id
+    stored_messages = json.loads(snapshot["messages_json"])
+    assert len(stored_messages) == snapshot["message_count"] == len(session_input)
+    assert snapshot["estimated_tokens"] <= seed_mod.MAX_SEED_TOKENS
+    assert snapshot["truncated"] == 0
+    assert len(snapshot["content_hash"]) == 64
+    assert json.loads(snapshot["unfinished_json"])[0]["delegation_id"] == "old_pending"
+
+    # Idempotent replay returns the same session without a new snapshot/OpenAI call.
+    replay = client.post("/api/v1/live/sessions", json=payload, headers=auth)
+    assert replay.status_code == 201
+    assert replay.json()["live_session_id"] == new_id
+    assert len(fake_client.created_configs) == 1
+    assert rt_store.get_seed_snapshot(new_id)["seed_id"] == snapshot["seed_id"]
+
+    # New delegation sees seed context but keeps source provenance separate.
+    _activate_live(client, auth, fake_client, new_id)
+    results["arun_new"] = "新しい結果"
+    started = []
+
+    def fake_start(session_id, content, **kw):
+        started.append(content)
+        return ({"message_id": "amsg_new_u"}, {
+            "run_id": "arun_new", "status": "succeeded",
+            "assistant_message_id": "msg_arun_new",
+            "created_hitl_run_ids": []})
+
+    monkeypatch.setattr(agent_store, "start_queued_run", fake_start)
+    fake_client.events.append(SimpleNamespace(
+        type="session.input_transcript.delta", event_id="ev_new_voice",
+        delta="木曜に変更して", start_ms=100, end_ms=500))
+    fake_client.events.append(SimpleNamespace(
+        type="session.delegation.created", event_id="ev_new_del", offset_ms=1000,
+        delegation=SimpleNamespace(id="item_new", target="client", type="delegation")))
+    snap = _wait_snapshot(client, auth, new_id, lambda s: (
+        any(d["delegation_id"] == "item_new" and d["status"] == "succeeded"
+            for d in s["delegations"])))
+    assert snap["delegations"]
+    assert len(started) == 1
+    task_text = started[0]
+    assert "木曜に変更して" in task_text
+    assert "古い調査結果XYZ" in task_text
+    row = rt_store.get_delegation(new_id, "item_new")
+    assert row["seed_snapshot_id"] == snapshot["seed_id"]
+    sources = json.loads(row["source_fragments_json"])
+    assert [s["event_id"] for s in sources] == ["ev_new_voice"]
+    assert "ev_old_user" not in row["source_fragments_json"]
+
+    # Old unfinished work is not re-executed or changed by the resume.
+    assert rt_store.get_delegation(source_id, "old_pending")["status"] == "waiting_user"
+    assert rt_store.get_delegation(source_id, "old_ok")["status"] == "succeeded"
+    assert len(started) == 1
+    client.post(f"/api/v1/live/sessions/{new_id}/close", headers=auth)
+
+
+def test_resume_validation_stops_before_rows_or_openai(client, auth, fake_client):
+    agent_a = _make_agent(client, auth, name="Resume Validation A")
+    agent_b = _make_agent(client, auth, name="Resume Validation B")
+    conn = get_db_connection()
+    try:
+        _seed_history_session(
+            conn, live_session_id="rts_resume_content",
+            created_at="2026-01-04T10:00:00+00:00", agent_id=agent_a,
+            status="closed", close_reason="content")
+        rt_store.add_fragment(
+            live_session_id="rts_resume_content", speaker="user", delta="発話",
+            start_ms=100, end_ms=200, event_id="ev_c", conn=conn)
+        _seed_history_session(
+            conn, live_session_id="rts_resume_empty",
+            created_at="2026-01-04T10:00:00+00:00", agent_id=agent_a,
+            status="closed")
+        _seed_history_session(
+            conn, live_session_id="rts_resume_active",
+            created_at="2026-01-04T10:00:00+00:00", agent_id=agent_a,
+            status="closed")
+        rt_store.add_fragment(
+            live_session_id="rts_resume_active", speaker="user", delta="発話",
+            start_ms=100, end_ms=200, event_id="ev_act", conn=conn)
+        _seed_history_session(
+            conn, live_session_id="rts_resume_ok",
+            created_at="2026-01-04T10:00:00+00:00", agent_id=agent_a,
+            status="closed")
+        rt_store.add_fragment(
+            live_session_id="rts_resume_ok", speaker="user", delta="再開可能",
+            start_ms=100, end_ms=200, event_id="ev_ok", conn=conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+    content_preview = client.get(
+        "/api/v1/live/sessions/rts_resume_content/resume-preview", headers=auth).json()
+    assert content_preview["eligible"] is False
+    assert content_preview["reason"] == "resume_source_content_closed"
+    empty_preview = client.get(
+        "/api/v1/live/sessions/rts_resume_empty/resume-preview", headers=auth).json()
+    assert empty_preview["eligible"] is False
+    assert empty_preview["reason"] == "resume_source_empty"
+    ok_preview = client.get(
+        "/api/v1/live/sessions/rts_resume_ok/resume-preview", headers=auth).json()
+    assert ok_preview["eligible"] is True
+    assert client.get(
+        "/api/v1/live/sessions/rts_missing/resume-preview", headers=auth).status_code == 404
+
+    cases = [
+        ("k-res-content", agent_a, "rts_resume_content", 409, "resume_source_content_closed"),
+        ("k-res-empty", agent_a, "rts_resume_empty", 409, "resume_source_empty"),
+        ("k-res-missing", agent_a, "rts_missing", 404, "resume_source_not_found"),
+        ("k-res-mismatch", agent_b, "rts_resume_ok", 400, "resume_agent_mismatch"),
+    ]
+    for key, agent_id, source_id, status_code, error in cases:
+        res = client.post("/api/v1/live/sessions", json={
+            "agent_id": agent_id, "sdp_offer": "v=0 offer",
+            "idempotency_key": key,
+            "resume_from_live_session_id": source_id,
+        }, headers=auth)
+        assert res.status_code == status_code, (key, res.text)
+        body = res.json()
+        assert body.get("error") == error or body.get("detail") == error
+        assert rt_store.get_by_idempotency(key) is None
+
+    rt_store.update_live_session("rts_resume_active", status="active")
+    active_preview = client.get(
+        "/api/v1/live/sessions/rts_resume_active/resume-preview", headers=auth).json()
+    assert active_preview["eligible"] is False
+    assert active_preview["reason"] == "resume_source_not_terminal"
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_a, "sdp_offer": "v=0 offer",
+        "idempotency_key": "k-res-active",
+        "resume_from_live_session_id": "rts_resume_active",
+    }, headers=auth)
+    assert res.status_code == 409, res.text
+    assert res.json()["error"] == "resume_source_not_terminal"
+    assert rt_store.get_by_idempotency("k-res-active") is None
+    assert fake_client.created_configs == []
+
+
+def test_seed_truncation_limits_and_turn_boundary():
+    items = [
+        {
+            "role": "user" if i % 2 == 0 else "assistant",
+            "kind": "turn",
+            "text": f"message-{i}",
+            "item_id": f"t{i}",
+            "timestamp": None,
+        }
+        for i in range(140)
+    ]
+    result = seed_mod.assemble_seed(items)
+    assert result["message_count"] <= seed_mod.MAX_SEED_MESSAGES
+    assert result["estimated_tokens"] <= seed_mod.MAX_SEED_TOKENS
+    assert result["truncated"] is True
+    texts = [m["text"] for m in result["messages"]]
+    assert "message-139" in texts
+    assert "message-0" not in texts
+    turn_roles = [m["role"] for m in result["messages"][1:] if m["kind"] == "turn"]
+    assert turn_roles and turn_roles[0] == "user"
+
+    long_items = [
+        {
+            "role": "user" if i % 2 == 0 else "assistant",
+            "kind": "turn",
+            "text": f"{i}:" + ("あ" * 1998),
+            "item_id": f"long{i}",
+            "timestamp": None,
+        }
+        for i in range(8)
+    ]
+    long_result = seed_mod.assemble_seed(long_items)
+    assert long_result["truncated"] is True
+    assert long_result["estimated_tokens"] <= seed_mod.MAX_SEED_TOKENS
+    assert long_result["message_count"] <= seed_mod.MAX_SEED_MESSAGES
+    kept = [m for m in long_result["messages"] if m["kind"] == "turn"]
+    assert kept and kept[-1]["text"].startswith("7:")
+    assert len(kept) < len(long_items)
+    assert seed_mod.estimate_tokens("a" * 400) == 100
+    assert seed_mod.estimate_tokens("あ" * 100) == 100
+    assert seed_mod.assemble_seed([], inherited_truncated=True)["truncated"] is True
+
+
+def test_resume_chain_accumulates_context_and_parent_links(
+        client, auth, fake_client, monkeypatch):
+    results = {"arun_a": "Aの確定結果", "arun_b": "Bの確定結果"}
+    _patch_seed_results(monkeypatch, results)
+    agent_id = _make_agent(client, auth, name="Resume Chain Agent")
+    a_id = "rts_chain_a"
+    conn = get_db_connection()
+    try:
+        _seed_history_session(
+            conn, live_session_id=a_id,
+            created_at="2026-01-05T10:00:00+00:00", agent_id=agent_id,
+            status="closed")
+        rt_store.add_fragment(
+            live_session_id=a_id, speaker="user", delta="Aの発話",
+            start_ms=100, end_ms=300, event_id="a_u", conn=conn)
+        rt_store.add_fragment(
+            live_session_id=a_id, speaker="assistant", delta="Aの応答",
+            start_ms=400, end_ms=700, event_id="a_a", conn=conn)
+        rt_store.create_delegation(
+            live_session_id=a_id, delegation_id="item_a", offset_ms=1000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id=a_id, delegation_id="item_a", conn=conn,
+            status="succeeded", run_id="arun_a", agent_session_id="asess_a",
+            source_fragments_json=json.dumps([
+                {"event_id": "a_u", "start_ms": 100, "end_ms": 300,
+                 "source": "voice"}]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    res_b = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer",
+        "idempotency_key": "k-chain-b", "resume_from_live_session_id": a_id,
+    }, headers=auth)
+    assert res_b.status_code == 201, res_b.text
+    b_id = res_b.json()["live_session_id"]
+    _activate_live(client, auth, fake_client, b_id)
+    record_b = client.get(f"/api/v1/live/sessions/{b_id}/record", headers=auth).json()
+    assert record_b["resumed_from_live_session_id"] == a_id
+    assert record_b["seed"]["source_live_session_id"] == a_id
+    b_seed_text = "\n".join(m["text"] for m in record_b["seed"]["messages"])
+    assert "Aの発話" in b_seed_text and "Aの確定結果" in b_seed_text
+
+    conn = get_db_connection()
+    try:
+        rt_store.add_fragment(
+            live_session_id=b_id, speaker="user", delta="Bの発話",
+            start_ms=100, end_ms=300, event_id="b_u", conn=conn)
+        rt_store.add_fragment(
+            live_session_id=b_id, speaker="assistant", delta="Bの応答",
+            start_ms=400, end_ms=700, event_id="b_a", conn=conn)
+        rt_store.create_delegation(
+            live_session_id=b_id, delegation_id="item_b", offset_ms=1000, conn=conn)
+        rt_store.update_delegation(
+            live_session_id=b_id, delegation_id="item_b", conn=conn,
+            status="succeeded", run_id="arun_b", agent_session_id="asess_b",
+            source_fragments_json=json.dumps([
+                {"event_id": "b_u", "start_ms": 100, "end_ms": 300,
+                 "source": "voice"}]))
+        conn.commit()
+    finally:
+        conn.close()
+    close_b = client.post(f"/api/v1/live/sessions/{b_id}/close", headers=auth)
+    assert close_b.status_code == 200
+    assert close_b.json()["status"] == "closed"
+
+    res_c = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer",
+        "idempotency_key": "k-chain-c", "resume_from_live_session_id": b_id,
+    }, headers=auth)
+    assert res_c.status_code == 201, res_c.text
+    c_id = res_c.json()["live_session_id"]
+    c_input = fake_client.created_configs[-1][0]["input"]
+    c_text = "\n".join(m["content"][0]["text"] for m in c_input)
+    for expected in ("Aの発話", "Aの応答", "Aの確定結果",
+                     "Bの発話", "Bの応答", "Bの確定結果"):
+        assert expected in c_text, expected
+    snapshot_c = rt_store.get_seed_snapshot(c_id)
+    assert snapshot_c["source_live_session_id"] == b_id
+    c_messages = json.loads(snapshot_c["messages_json"])
+    c_turns = [m["text"] for m in c_messages if m["kind"] == "turn"]
+    assert c_turns.count("Aの発話") == 1
+    assert c_turns.count("Bの発話") == 1
+    assert c_turns.count("Aの応答") == 1
+    assert c_turns.count("Bの応答") == 1
+    record_c = client.get(f"/api/v1/live/sessions/{c_id}/record", headers=auth).json()
+    assert record_c["resumed_from_live_session_id"] == b_id
+    assert record_c["seed"]["source_live_session_id"] == b_id
+    client.post(f"/api/v1/live/sessions/{c_id}/close", headers=auth)

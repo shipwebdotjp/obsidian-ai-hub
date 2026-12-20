@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import RealtimePage from "./RealtimePage";
 import {
   ApiError,
+  getLiveResumePreview,
   getLiveStatus,
   listAgents,
   createLiveSession,
@@ -15,6 +16,7 @@ import {
 
 vi.mock("../../api/client", () => ({
   getLiveStatus: vi.fn(),
+  getLiveResumePreview: vi.fn(),
   listAgents: vi.fn(),
   createLiveSession: vi.fn(),
   getLiveSession: vi.fn(),
@@ -65,6 +67,10 @@ beforeEach(() => {
   vi.mocked(listAgents).mockResolvedValue({ agents: [agent] } as any);
   vi.mocked(submitLiveTypedInput).mockReset();
   vi.mocked(retryLiveTypedInputAppend).mockReset();
+  vi.mocked(getLiveResumePreview).mockReset();
+  vi.mocked(createLiveSession).mockReset();
+  vi.mocked(getLiveSession).mockReset();
+  vi.mocked(closeLiveSession).mockReset();
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -348,6 +354,112 @@ describe("RealtimePage", () => {
     expect(container.textContent).toContain("再送テキスト");
     unmount();
     vi.unstubAllGlobals();
+  });
+
+  it("loads a resume preview, applies source settings, and sends the resume source", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(getLiveResumePreview).mockResolvedValue({
+      source_live_session_id: "rts_src",
+      source_created_at: "2026-01-01T09:00:00+00:00",
+      source_started_at: "2026-01-01T09:00:01+00:00",
+      source_ended_at: "2026-01-01T09:01:00+00:00",
+      agent_id: "agent_1",
+      agent_name: "Agent One",
+      settings: {
+        voice: "shida",
+        speech_eagerness: "high",
+        idle_timeout_s: 25,
+        instructions_overrides: { assistant_name: "引き継ぎ" },
+      },
+      eligible: true,
+      reason: null,
+      messages: [
+        { role: "developer", kind: "history_instruction", text: "履歴" },
+        { role: "user", kind: "turn", text: "前回の発話", item_id: "t1" },
+      ],
+      message_count: 2,
+      estimated_tokens: 20,
+      truncated: true,
+      content_hash: "hash",
+      unfinished: [{
+        kind: "hitl",
+        delegation_id: "item_1",
+        status: "pending_user",
+        hitl_run_id: "hrun_1",
+        agent_session_id: "asess_1",
+        label: "確認待ちの依頼",
+        created_at: null,
+      }],
+    } as any);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      resumed_from_live_session_id: "rts_src",
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue(activeSnapshot as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    installFakeMedia();
+
+    const { container, unmount } = render(
+      <MemoryRouter initialEntries={["/realtime?resume_from=rts_src"]}>
+        <RealtimePage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getLiveResumePreview).toHaveBeenCalledWith("rts_src"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "会話を再開" })).not.toBeDisabled());
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("agent_1");
+    expect(select).toBeDisabled();
+    const hrefs = Array.from(container.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("/hitl?run_id=hrun_1");
+    expect(hrefs).toContain("/agents?session_id=asess_1");
+    expect(container.textContent).toContain("前回の発話");
+
+    fireEvent.click(screen.getByRole("button", { name: "会話を再開" }));
+    await waitFor(() => expect(createLiveSession).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(createLiveSession).mock.calls[0][0]).toMatchObject({
+      agent_id: "agent_1",
+      resume_from_live_session_id: "rts_src",
+      voice: "shida",
+      speech_eagerness: "high",
+      idle_timeout_s: 25,
+      instructions: expect.objectContaining({ assistant_name: "引き継ぎ" }),
+    });
+    unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("disables resume start when the preview is not eligible", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(getLiveResumePreview).mockResolvedValue({
+      source_live_session_id: "rts_src",
+      source_created_at: null,
+      source_started_at: null,
+      source_ended_at: null,
+      agent_id: "agent_1",
+      agent_name: "Agent One",
+      settings: { voice: "harema", speech_eagerness: "medium", idle_timeout_s: 60, instructions_overrides: null },
+      eligible: false,
+      reason: "resume_source_empty",
+      messages: [],
+      message_count: 0,
+      estimated_tokens: 0,
+      truncated: false,
+      content_hash: "",
+      unfinished: [],
+    } as any);
+    render(
+      <MemoryRouter initialEntries={["/realtime?resume_from=rts_src"]}>
+        <RealtimePage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getLiveResumePreview).toHaveBeenCalledWith("rts_src"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "会話を再開" })).toBeDisabled());
+    expect(createLiveSession).not.toHaveBeenCalled();
   });
 
   it("shows no end reason while a session is active", async () => {

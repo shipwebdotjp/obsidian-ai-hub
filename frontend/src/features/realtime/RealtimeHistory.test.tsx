@@ -187,4 +187,88 @@ describe("RealtimeHistoryDetailPage", () => {
     expect(hrefs).toContain("/hitl?run_id=hrun_1");
     expect(hrefs).toContain("/agents?session_id=asess_1");
   });
+
+  it("links eligible sessions to resume and shows parent and seed provenance", async () => {
+    vi.mocked(getLiveHistoryRecord).mockResolvedValue({
+      ...listSession({
+        live_session_id: "rts_child",
+        resumed_from_live_session_id: "rts_parent",
+        resume_eligible: true,
+        resume_unavailable_reason: null,
+      }),
+      conversation_revision: 1,
+      settings: {
+        model: "gpt-live-1.2",
+        voice: "harema",
+        speech_eagerness: "medium",
+        idle_timeout_s: 60,
+        instructions: "effective instructions",
+        instructions_overrides: null,
+      },
+      fragments: [fragment({ id: 1, delta: "子セッションの発話" })],
+      delegations: [],
+      seed: {
+        seed_id: "rseed_1",
+        source_live_session_id: "rts_parent",
+        messages: [
+          { role: "developer", kind: "history_instruction", text: "history" },
+          { role: "user", kind: "turn", text: "親セッションの発話" },
+        ],
+        message_count: 2,
+        estimated_tokens: 30,
+        truncated: false,
+        content_hash: "hash",
+        unfinished: [],
+        created_at: "2026-01-01T10:00:00+00:00",
+      },
+    } as any);
+
+    const { container } = render(
+      <MemoryRouter initialEntries={["/realtime/history/rts_child"]}>
+        <Routes>
+          <Route path="/realtime/history/:liveSessionId" element={<RealtimeHistoryDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getLiveHistoryRecord).toHaveBeenCalledWith("rts_child"));
+    await waitFor(() => expect(container.textContent).toContain("親セッションの発話"));
+    const hrefs = Array.from(container.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("/realtime?resume_from=rts_child");
+    expect(hrefs).toContain("/realtime/history/rts_parent");
+  });
+
+  it("does not link ineligible sessions to resume", async () => {
+    vi.mocked(getLiveHistoryRecord).mockResolvedValue({
+      ...listSession({
+        live_session_id: "rts_closed",
+        status: "closed",
+        close_reason: "content",
+        resumed_from_live_session_id: null,
+        resume_eligible: false,
+        resume_unavailable_reason: "resume_source_content_closed",
+      }),
+      conversation_revision: 1,
+      settings: {
+        model: "gpt-live-1.2",
+        voice: "harema",
+        speech_eagerness: "medium",
+        idle_timeout_s: 60,
+        instructions: "effective instructions",
+        instructions_overrides: null,
+      },
+      fragments: [fragment({ id: 1, delta: "発話" })],
+      delegations: [],
+      seed: null,
+    } as any);
+    const { container } = render(
+      <MemoryRouter initialEntries={["/realtime/history/rts_closed"]}>
+        <Routes>
+          <Route path="/realtime/history/:liveSessionId" element={<RealtimeHistoryDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getLiveHistoryRecord).toHaveBeenCalledWith("rts_closed"));
+    const hrefs = Array.from(container.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+    expect(hrefs).not.toContain("/realtime?resume_from=rts_closed");
+  });
 });

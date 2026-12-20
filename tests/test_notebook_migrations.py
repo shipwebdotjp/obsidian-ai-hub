@@ -117,7 +117,7 @@ def test_migration_delegates_and_preserves_agent_sessions(
         conn.close()
 
     assert calls == [True]
-    assert version == 106
+    assert version == 107
     assert {
         "notebooks",
         "sources",
@@ -155,7 +155,7 @@ def test_migration_v99_is_idempotent_on_reopen(test_memory_db_path):
         finally:
             conn.close()
 
-        assert version == 106
+        assert version == 107
         assert notebook_tables == 5
 
 
@@ -218,7 +218,7 @@ def test_migration_v100_adds_phase5_schema_and_fts(test_memory_db_path):
             ).fetchall()
         }
 
-        assert version == 106
+        assert version == 107
         assert brief_columns["brief"]["notnull"] == 1
         assert brief_columns["brief"]["dflt_value"] == "''"
         assert {

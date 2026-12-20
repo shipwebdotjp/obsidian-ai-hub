@@ -2186,6 +2186,7 @@ export interface LiveDelegation {
   run_id: string | null;
   agent_session_id: string | null;
   hitl_run_id: string | null;
+  seed_snapshot_id?: string | null;
   cancel_reason: string | null;
   error: string | null;
   created_at: string | null;
@@ -2203,6 +2204,9 @@ export interface LiveSessionSnapshot {
   usage_seconds: number | null;
   close_reason: string | null;
   error: string | null;
+  resumed_from_live_session_id?: string | null;
+  resume_eligible?: boolean;
+  resume_unavailable_reason?: string | null;
   conversation_revision: number | null;
   created_at: string | null;
   started_at: string | null;
@@ -2220,6 +2224,9 @@ export interface LiveHistorySession {
   usage_seconds: number | null;
   close_reason: string | null;
   error: string | null;
+  resumed_from_live_session_id?: string | null;
+  resume_eligible?: boolean;
+  resume_unavailable_reason?: string | null;
   created_at: string | null;
   started_at: string | null;
   ended_at: string | null;
@@ -2271,11 +2278,67 @@ export interface LiveHistorySettings {
   instructions_overrides: Partial<LiveInstructionSettings> | null;
 }
 
+export interface LiveSeedMessage {
+  role: "developer" | "user" | "assistant";
+  kind: string;
+  text: string;
+  item_id?: string | null;
+  timestamp?: string | null;
+}
+
+export interface LiveUnfinishedItem {
+  kind: "delegation" | "hitl";
+  delegation_id: string | null;
+  status: string;
+  hitl_run_id: string | null;
+  agent_session_id?: string | null;
+  label: string;
+  created_at: string | null;
+}
+
+export interface LiveSeedSnapshot {
+  seed_id: string;
+  source_live_session_id: string;
+  messages: LiveSeedMessage[];
+  message_count: number;
+  estimated_tokens: number;
+  truncated: boolean;
+  content_hash: string;
+  unfinished: LiveUnfinishedItem[];
+  created_at: string | null;
+}
+
 export interface LiveHistoryRecord extends LiveHistorySession {
   conversation_revision: number | null;
   fragments: LiveHistoryFragment[];
   delegations: LiveHistoryDelegation[];
   settings: LiveHistorySettings;
+  seed: LiveSeedSnapshot | null;
+}
+
+export interface LiveResumeSettings {
+  voice: string | null;
+  speech_eagerness: string | null;
+  idle_timeout_s: number | null;
+  instructions_overrides: Partial<LiveInstructionSettings> | null;
+}
+
+export interface LiveResumePreview {
+  source_live_session_id: string;
+  source_created_at: string | null;
+  source_started_at: string | null;
+  source_ended_at: string | null;
+  agent_id: string;
+  agent_name: string | null;
+  settings: LiveResumeSettings;
+  eligible: boolean;
+  reason: string | null;
+  messages: LiveSeedMessage[];
+  message_count: number;
+  estimated_tokens: number;
+  truncated: boolean;
+  content_hash: string;
+  unfinished: LiveUnfinishedItem[];
 }
 
 export function getLiveStatus(): Promise<LiveStatus> {
@@ -2302,6 +2365,14 @@ export function getLiveHistoryRecord(
   );
 }
 
+export function getLiveResumePreview(
+  liveSessionId: string,
+): Promise<LiveResumePreview> {
+  return request<LiveResumePreview>(
+    `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/resume-preview`,
+  );
+}
+
 export function createLiveSession(payload: {
   agent_id: string;
   sdp_offer: string;
@@ -2310,6 +2381,7 @@ export function createLiveSession(payload: {
   speech_eagerness?: string;
   idle_timeout_s?: number;
   instructions?: LiveInstructionSettings;
+  resume_from_live_session_id?: string;
 }): Promise<{
   live_session_id: string;
   agent_id: string;
@@ -2317,6 +2389,7 @@ export function createLiveSession(payload: {
   openai_session_id: string | null;
   sdp_answer: string | null;
   status: string;
+  resumed_from_live_session_id?: string | null;
 }> {
   return request("/api/v1/live/sessions", {
     method: "POST",

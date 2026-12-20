@@ -9,6 +9,13 @@ from obsidian_ai_hub.database import get_db_connection
 TERMINAL_LIVE_STATUSES = frozenset({"closed", "failed", "recovery_required"})
 NON_TERMINAL_LIVE_STATUSES = frozenset({"creating", "starting", "active", "standby", "closing"})
 TERMINAL_DELEGATION_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
+_SQL_WHITESPACE = (
+    "char(9)||char(10)||char(11)||char(12)||char(13)||char(28)||char(29)||char(30)||char(31)"
+    "||' '||char(133)||char(160)||char(5760)"
+    "||char(8192)||char(8193)||char(8194)||char(8195)||char(8196)||char(8197)"
+    "||char(8198)||char(8199)||char(8200)||char(8201)||char(8202)"
+    "||char(8232)||char(8233)||char(8239)||char(8287)||char(12288)"
+)
 
 
 def now_iso() -> str:
@@ -81,11 +88,15 @@ def list_live_sessions(*, limit: int = 20, offset: int = 0, conn=None) -> list[d
     c = _conn(conn); owned = conn is None
     try:
         rows = c.execute(
-            """SELECT s.live_session_id, s.agent_id, s.status, s.inference_state,
+            f"""SELECT s.live_session_id, s.agent_id, s.status, s.inference_state,
                       s.finalization_state, s.usage_seconds, s.close_reason, s.last_error,
+                      s.resumed_from_live_session_id,
                       s.created_at, s.started_at, s.ended_at,
                       (SELECT COUNT(*) FROM realtime_delegations d
-                       WHERE d.live_session_id = s.live_session_id) AS delegation_count
+                       WHERE d.live_session_id = s.live_session_id) AS delegation_count,
+                      (SELECT COUNT(*) FROM realtime_transcript_fragments f
+                       WHERE f.live_session_id = s.live_session_id
+                         AND TRIM(f.delta, {_SQL_WHITESPACE}) <> '') AS fragment_count
                FROM realtime_live_sessions s
                ORDER BY s.created_at DESC, s.live_session_id DESC
                LIMIT ? OFFSET ?""",
@@ -107,7 +118,8 @@ def count_live_sessions(conn=None) -> int:
 
 def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, agent_id,
                         agent_session_id, model, voice, speech_eagerness, idle_timeout_s,
-                        instructions=None, instructions_overrides_json=None, conn=None) -> dict:
+                        instructions=None, instructions_overrides_json=None,
+                        resumed_from_live_session_id=None, conn=None) -> dict:
     c = _conn(conn); owned = conn is None
     now = now_iso()
     try:
@@ -116,12 +128,13 @@ def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, 
                 """INSERT INTO realtime_live_sessions
                    (live_session_id,idempotency_key,owner_instance_id,openai_session_id,sdp_answer,agent_id,agent_session_id,
                     model,voice,speech_eagerness,idle_timeout_s,instructions,instructions_overrides_json,
+                    resumed_from_live_session_id,
                     status,inference_state,finalization_state,
                     conversation_revision,usage_seconds,created_at,updated_at)
-                   VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,?,? , 'creating','active','pending',0,0,?,?)""",
+                   VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,? , 'creating','active','pending',0,0,?,?)""",
                 (live_session_id, idempotency_key, owner_instance_id, agent_id, agent_session_id,
                  model, voice, speech_eagerness, idle_timeout_s, instructions,
-                 instructions_overrides_json, now, now),
+                 instructions_overrides_json, resumed_from_live_session_id, now, now),
             )
         if owned:
             with c: _do()
@@ -367,3 +380,47 @@ def snapshot(live_session_id: str, conn=None) -> dict | None:
         return None
     live["delegations"] = list_delegations(live_session_id, conn=conn)
     return live
+
+
+def new_seed_id() -> str:
+    return f"rseed_{uuid.uuid4().hex[:16]}"
+
+
+def create_seed_snapshot(*, seed_id, live_session_id, source_live_session_id,
+                         messages_json, message_count, estimated_tokens,
+                         truncated, content_hash, unfinished_json="[]", conn=None) -> dict:
+    c = _conn(conn); owned = conn is None
+    now = now_iso()
+    try:
+        def _do():
+            c.execute(
+                """INSERT INTO realtime_session_seeds
+                   (seed_id,live_session_id,source_live_session_id,messages_json,
+                    message_count,estimated_tokens,truncated,content_hash,
+                    unfinished_json,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (seed_id, live_session_id, source_live_session_id, messages_json,
+                 message_count, estimated_tokens, 1 if truncated else 0,
+                 content_hash, unfinished_json, now),
+            )
+        if owned:
+            with c: _do()
+        else:
+            _do()
+        row = c.execute(
+            "SELECT * FROM realtime_session_seeds WHERE live_session_id=?",
+            (live_session_id,)).fetchone()
+        return dict(row) if row is not None else {}
+    finally:
+        _close(c, owned)
+
+
+def get_seed_snapshot(live_session_id: str, conn=None) -> dict | None:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute(
+            "SELECT * FROM realtime_session_seeds WHERE live_session_id=?",
+            (live_session_id,)).fetchone()
+        return _row(r)
+    finally:
+        _close(c, owned)

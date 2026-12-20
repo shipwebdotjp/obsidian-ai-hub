@@ -68,6 +68,11 @@ export default function RealtimeHistoryPage() {
                   {reason && (
                     <span className="text-xs text-slate-500">{reason}</span>
                   )}
+                  {session.resumed_from_live_session_id && (
+                    <span className="rounded bg-blue-50 px-2 py-0.5 text-xs text-blue-700">
+                      再開
+                    </span>
+                  )}
                 </div>
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
                   <span>{agentDisplayName(session)}</span>

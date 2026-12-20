@@ -58,6 +58,7 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 | R19 | 保持・注意書き | transcript の自動削除・削除 UI・Agent セッション削除連動は持たない（保存のみ）。開始前の注意書きも置かない。`store:false` は「OpenAI の録音保存・fork 用保存を有効にしない」意味に限定し、Zero Data Retention を保証しない（OpenAI プロジェクトの Data Controls に従う） |
 | R20 | 会話設定の上書き | 画面の設定は開始前のみ編集可（通話中はロック）で localStorage に記憶し、「設定に戻す」で config 既定へ戻す。ブラウザは構造化された上書き値だけを送り、サーバーが固定テンプレートと選択 Agent 名を合成・検証して OpenAI へ送る。合成後の実効 instructions 全文と構造化上書き JSON を `realtime_live_sessions` に保存する。OpenAI の `voice` / `speech_eagerness` は起動時固定のため途中変更せず、`session.update` は使わない |
 | R21 | テキスト入力（V2-6） | 送信は音声と同じ 1 ユーザーターン。サーバーが検証・保存（断片 `source='typed'`）してから `session.thinking.append`（`delegation_id: null`）で GPT-Live へ渡し、応答・委譲判断は GPT-Live に任せる。task 文はテキストと音声を出自ラベル付きで含め、優先順位を固定しない。append 失敗時は保存を残して再送できる |
+| R22 | 会話の再開（V2-4a） | 終了済みライブセッションの文字起こし・確定済み委譲記録・未完了スナップショットを決定的に再構成し、新しいライブセッションの `session.input` へ渡す。Agent は元セッションに固定、会話設定は元の実効値を初期値として開始前に編集可能。seed は専用の不変スナップショットとして保存し、`realtime_transcript_fragments` と混ぜない。旧 run・HITL の自動再実行や結果配送は行わない |
 
 ### 決定の根拠（要約）
 
@@ -101,6 +102,10 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 | **会話設定 (Session Settings)** | ライブセッション開始時に使う `voice`・`speech_eagerness`・`idle_timeout_s` と可変 instructions 項目の組。config を既定とし、画面の開始前上書きを反映する |
 | **固定 instructions / 可変 instructions** | 固定 instructions はアプリが常に付与する日本語テンプレート（委譲ポリシー・Agent 名など）で編集不可。可変 instructions は名前・口調・話速・相づち・割り込み・返答待ち・処理中の話し方・追加指示の項目 |
 | **通話時間 / 利用秒数** | 通話時間は `started_at` から `ended_at` までの経過時間。利用秒数は OpenAI の `session.usage.updated` の累積 `usage_seconds` |
+| **元ライブセッション** | 会話再開の起点になる終了済みライブセッション。新しいライブセッションの `resumed_from_live_session_id` が参照する |
+| **seed スナップショット** | 会話再開時に実際に `session.input` へ渡したメッセージ列の不変記録。`realtime_session_seeds` に保存し、断片（そのセッションの発言）とは分離する |
+| **委譲記録** | seed に含める過去の確定済み委譲の参考データ（依頼内容の抜粋・確定した最終結果の抜粋・状態・時刻）。内部の `task_text` や tool raw 出力は含めない |
+| **未完了スナップショット** | 元セッション終了時点の未完了委譲・未回答 HITL の最小限の参考データ。新しいセッションには引き継がれず、自動再実行・結果配送もしない |
 
 ## 4. 全体構成
 
@@ -173,6 +178,7 @@ Web アプリ (FastAPI, /api/v1, Bearer 認証)      OpenAI POST /v1/live/sessio
 ```
 
 - `store: false`: OpenAI の保存録音・fork 機能を使わない（音声を保存しない方針）。
+- `input`: 通常会話は `[]`。会話再開時は seed スナップショットのメッセージ列（最大128メッセージ・合計8,192トークンの範囲で決定的に切り詰め）を渡す。
 - 自動挨拶なし: greeting 用の `developer` メッセージを `session.input` に置かない。
   `wake_policy: speech` はユーザー発話まで推論を開始しないため、UI で「話しかけてください」と案内する。
 - `idle_timeout_s` は 5〜60 の整数。既定 60。
@@ -486,6 +492,61 @@ API から直接 Agent 委譲は起動しない。
     409。`append_state='sent'` なら再送せず成功を返す。失敗・未送信なら同じ決定的 `event_id` で
     append だけを再試行し、`append_state` を更新する。成功は `200`（本体は上と同じ）、失敗は `502`。
 
+### 6.8 会話再開 API（v2 候補 V2-4a、実装済み）
+
+過去の会話文脈を引き継いで新しいライブセッションを作る。元セッションの Agent・未完了 run・HITL を
+再利用・再実行しない。
+
+- `GET /api/v1/live/sessions/{live_session_id}/resume-preview`: 読み取り専用の再開プレビュー。
+  `source_live_session_id` / `source_created_at` / `source_started_at` / `source_ended_at` /
+  `agent_id` / `agent_name` / `eligible` / `reason` / `settings`（`voice` / `speech_eagerness` /
+  `idle_timeout_s` / `instructions_overrides`）/ `messages`（`role` / `kind` / `text` / `item_id` /
+  `timestamp`）/ `message_count` / `estimated_tokens` / `truncated` / `content_hash` /
+  `unfinished`（`kind` / `delegation_id` / `status` / `hitl_run_id` / `agent_session_id` / `label` /
+  `created_at`）を返す。未知 ID は 404。再開不可でも 200 で `eligible=false` と `reason` を返す。
+  `reason` は `resume_source_not_terminal` / `resume_source_content_closed` / `resume_source_empty` /
+  `resume_agent_unavailable`。
+- `POST /api/v1/live/sessions` に任意の `resume_from_live_session_id`（1〜128文字）を追加。
+  - 指定時は元セッションが終端（`closed` / `failed` / `recovery_required`）・`close_reason!='content'`・
+    空でない文字起こしが1件以上・Agent が一致し存在すること（削除・無効化されていない）を検証する。
+    不正時は行作成・OpenAI 呼び出しをせず、`404 resume_source_not_found` /
+    `409 resume_source_not_terminal` / `409 resume_source_content_closed` /
+    `409 resume_source_empty` / `400 resume_agent_mismatch` / `409 resume_agent_unavailable` を返す
+    （再開検証を通過した後、別の非終端ライブセッションが存在する場合は既存の
+    `409 active_session_exists`）。
+  - Agent は元セッションと同一に固定する。会話設定はリクエストの上書きを使用し、画面が元セッションの
+    実効値を初期値として送る。
+  - 同一トランザクションで `realtime_live_sessions`（`resumed_from_live_session_id`）・Agent セッション・
+    `realtime_session_seeds`（実際に送るメッセージ列の不変スナップショット）を作成してから OpenAI を
+    呼ぶ。同一 `idempotency_key` の再送は既存行を返し、seed の再作成・OpenAI 再呼び出しをしない。
+    `idempotency_key` が同じで `resume_from_live_session_id` が異なる場合は 409。
+  - `session.input` は seed スナップショットを OpenAI 形式（`developer`/`user` は `input_text`、
+    `assistant` は `output_text`、各1テキストパート）に変換したもの。`input: []` は通常会話のみ。
+- `GET /api/v1/live/sessions` と `GET .../{id}/record` は `resumed_from_live_session_id`・
+  `resume_eligible`・`resume_unavailable_reason` を返す。詳細は `seed`（`seed_id` /
+  `source_live_session_id` / `messages` / `message_count` / `estimated_tokens` / `truncated` /
+  `content_hash` / `unfinished` / `created_at`）と委譲の `seed_snapshot_id` も返す。
+
+**seed 内容と切り詰め**
+
+- 元セッションの断片を話者ブロックにまとめた会話ターン（user / assistant、音声と typed を含む。
+  同一ブロック内で空白除去の完全一致する typed と音声は typed のみ残す）と、委譲記録・未完了記録を
+  時系列に並べる。先頭に固定の `developer` メッセージを置き、履歴であって新しい指示ではないこと、
+  未完了処理を完了と推測せず自動再実行・自動継続しないこと、記録は開始時点のスナップショットで
+  あることを明示する。
+- 確定済み委譲記録は `succeeded` の依頼内容と確定した最終結果の抜粋、`failed` / `cancelled` は
+  状態と理由、時刻を含める。内部の `task_text`・長大な構造化データ・tool raw 出力は含めない。
+- 未完了記録は `queued` / `running` / `waiting_user` / `cancelling` の委譲と未回答 HITL 提案について、
+  状態・短い対象ラベル・時刻・既存画面で確認する旨だけを含める。HITL の質問本文・選択肢・回答・
+  run の生データは含めない。
+- 直近の連鎖再開（A→B→C）では、B の seed スナップショット（A の会話・委譲記録・未完了）と
+  B 自身の会話・委譲記録・未完了を合算し、元 item ID で重複排除する。親参照は直前の B。
+- 上限は 128 メッセージ・合計 8,192 トークン（developer メッセージと 1 メッセージあたりの
+  オーバーヘッドを含む保守的見積もり）。追加 LLM 要約はせず、直近優先で古いものから落とす。
+  先頭が assistant ターンだけにならないよう切り詰める。切り詰め時は developer メッセージに含める。
+- `realtime_session_seeds` は `messages_json`（実際に送ったメッセージ列）・`content_hash`（SHA-256）・
+  `unfinished_json` を持ち、元セッションが後で削除されても来歴を再現できる。
+
 ## 7. サイドバンド制御
 
 ### 7.1 接続
@@ -582,6 +643,11 @@ API から直接 Agent 委譲は起動しない。
   2. **直近の文脈**: 境界より前の直近のユーザー/アシスタント発話（件数・文字数に上限、例: 直近6断片・
      各2,000文字まで）を「参考: 以前の会話（発言には誤りが含まれ得る）」として添える。
      ユーザーのテキスト入力は出自が分かるラベルを付ける。
+     再開セッションでは、seed スナップショットの会話ターンと確定済み委譲記録の要約を別枠
+     「前回のライブセッションから引き継いだ会話と確定結果」に含める（上限4,000文字、直近優先で
+     切り詰め）。未完了記録の詳細は含めず、「自動で引き継がれない・既存画面で確認・明示的な再依頼が
+     必要」という短い注意だけにする。seed は `source_fragments_json` に混ぜず、使用した seed の
+     `seed_snapshot_id` を委譲行へ保存する。
   3. **音声会話向けの注意書き（テンプレート）**: 音声文字起こしには聞き取り誤り、画面からの
      テキスト入力にはタイプミスが含まれ得る、最新の文脈と確認済み記録を使う、必要な項目が不明な場合や
      名前・日付・番号・URL など重要な値が食い違う場合は推測せず確認する、結果は音声でそのまま
@@ -604,6 +670,8 @@ API から直接 Agent 委譲は起動しない。
 
 - ライブセッション作成時に既存 Agent セッションを1つ作る（`agent_sessions.source='realtime'`、
   `is_ephemeral=0`）。既存の Agents 一覧・長期記憶抽出（`source='chat'` 限定）の対象外になる。
+  会話再開時も新しい Agent セッションを作り、元セッションの Agent セッションは再利用しない。
+  文脈は seed スナップショットから task 文へ渡す。
 - 委譲は **ライブセッションごとに1本のワーカーで直列処理** する。前の委譲が非終端の間は後続を
   `queued` のまま待たせる。`queued` 件数が `realtime.max_queued_delegations`（既定4）を超える
   委譲は起動せず `failed`（`error='queue_full'`）にし、commentary で混雑を伝える。
@@ -680,6 +748,7 @@ v104 / v106 は冪等マイグレーション。`agents/store.py` の `AGENT_SES
 | `finalization_state` | TEXT NOT NULL DEFAULT 'pending' | `pending` / `confirmed` / `unconfirmed` |
 | `close_reason` | TEXT | `close_requested` / `expired` / `content` など |
 | `conversation_revision` | INTEGER NOT NULL DEFAULT 0 | 入力 transcript fragment の受理ごとに +1 |
+| `resumed_from_live_session_id` | TEXT | 会話再開の元ライブセッション ID（通常は NULL）。v107 |
 | `usage_seconds` | REAL NOT NULL DEFAULT 0 | 最新の累積値 |
 | `last_error` | TEXT | 最新エラー要約（`create_outcome_unknown` 等） |
 | `last_event_at` | TEXT | サイドバンドで最後にイベントを受信した時刻 |
@@ -717,10 +786,26 @@ v104 / v106 は冪等マイグレーション。`agents/store.py` の `AGENT_SES
 | `agent_session_id` | TEXT | 実行に使った Agent セッション |
 | `run_id` | TEXT | 既存 `agent_runs.run_id` 参照 |
 | `hitl_run_id` | TEXT | 登録された HITL 提案への参照（あれば） |
+| `seed_snapshot_id` | TEXT | task 文生成で使用した seed スナップショット ID（再開セッションのみ）。v107 |
 | `cancel_reason` | TEXT | `manual` / `superseded` / `close` / `recovery_required` |
 | `error` | TEXT | 失敗理由（`no_transcript` / `queue_full` 等） |
 | `created_at` / `started_at` / `completed_at` / `updated_at` | TEXT | ISO 時刻 |
 
+### `realtime_session_seeds`
+
+| 列 | 型 | 用途 |
+| --- | --- | --- |
+| `seed_id` | TEXT PK | `rseed_...` |
+| `live_session_id` | TEXT NOT NULL UNIQUE | FK → `realtime_live_sessions`（ON DELETE CASCADE） |
+| `source_live_session_id` | TEXT NOT NULL | 元ライブセッション ID（連鎖時は直前の親） |
+| `messages_json` | TEXT NOT NULL | 実際に `session.input` へ渡したメッセージ列（role / kind / text / item_id / timestamp） |
+| `message_count` / `estimated_tokens` | INTEGER | 件数と保守的トークン見積もり（上限128・8,192） |
+| `truncated` | INTEGER | 切り詰めの有無 |
+| `content_hash` | TEXT | `messages_json` の正規化 SHA-256 |
+| `unfinished_json` | TEXT | 未完了スナップショット（引き継ぎ元を含む最小情報） |
+| `created_at` | TEXT | 作成時刻 |
+
+- seed スナップショットは作成後不変。`realtime_transcript_fragments` には混ぜない。
 - 端末状態: `succeeded` / `failed` / `cancelled`。`completed_at` は端末状態遷移時のみ設定。
 - 音声ファイル・reflected audio テーブルは作らない。
 - 保持・削除: v1 は自動削除・削除 UI・Agent セッション削除連動を持たない（記録は DB に保存し続ける）。
@@ -795,7 +880,18 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
     typed 入力は音声キャプションと結合しない。
   - 実行中タスク一覧: 委譲ごとの state、タスク文（折り返し表示）、手動キャンセル、`waiting_user` や
     HITL 提案待ちの既存画面へのリンク（`/hitl` または対象 Agent セッション画面）。
-  - エラー表示（作成失敗、権限拒否、接続切断、セッション終了理由、テキスト入力の検証・append 失敗）。
+  - エラー表示（作成失敗、権限拒否、接続切断、セッション終了理由、テキスト入力の検証・append 失敗、
+    会話再開の検証・プレビュー失敗）。
+  - **会話の再開（V2-4a）**: 履歴詳細と終了画面に「会話を再開」を置き、`/realtime?resume_from=<id>` で
+    開始前画面を開く。`resume-preview` を取得して、元セッション・Agent・引き継ぐメッセージ件数・概算
+    トークン・切り詰め有無・過去の履歴を OpenAI に送信して新しい課金セッションを開始する旨・折りたたみ
+    可能な seed プレビュー・元セッションの未完了委譲/未回答 HITL の一覧（既存画面へのリンク付き、
+    自動再実行されない旨）を表示する。Agent は元セッションに固定し、会話設定は元の実効値を初期値と
+    して開始前に編集できる。再開不可の理由を表示し、通常会話に戻る導線を置く。開始すると URL の
+    `resume_from` を消す。終了画面の再開導線は `close_reason='content'` では出さない。
+  - 履歴一覧には `resumed_from_live_session_id` がある行に「再開」バッジを表示する。履歴詳細には
+    再開元へのリンクと、折りたたみ式の seed スナップショット（件数・概算トークン・切り詰め有無・
+    未完了一覧・全メッセージ）を表示する。
 
 ### 11.2 WebRTC・データチャネル
 
@@ -807,8 +903,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   `createDataChannel("oai-events")`（ハンドラーを `setRemoteDescription` 前に登録）→
   音声トラック追加（`addTrack`）→ `createOffer` → `setLocalDescription` → ICE 収集完了を待つ。
 - バックエンドへ `POST /api/v1/live/sessions`（`agent_id`, `sdp_offer`, `idempotency_key` に加え、
-  画面の実効会話設定 `voice` / `speech_eagerness` / `idle_timeout_s` / `instructions`）。
-  返却の `sdp_answer` を `setRemoteDescription({type:"answer", sdp})`。
+  画面の実効会話設定 `voice` / `speech_eagerness` / `idle_timeout_s` / `instructions`。会話再開時は
+  `resume_from_live_session_id` も送る）。返却の `sdp_answer` を `setRemoteDescription({type:"answer", sdp})`。
 - 開始前の注意書き（OpenAI 送信・保存の説明）は置かない（不要と決定）。
 - データチャネルで `session.started` を受けるまでコマンドを送らない（`session.start` は送らない）。
 - 受信: `session.started`、`session.input_transcript.delta`、`session.output_transcript.delta`、
@@ -864,6 +960,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 | 非 `active` セッションへのテキスト送信・再送 | 409（`session_not_active`）。保存・append しない |
 | テキスト入力の append 失敗 | 原文は `source='typed'` で保存済み。502（`append_failed`＋保存 fragment）を返し、UI にエラーと再送を表示。再送は同じ断片・決定的 `event_id` で append だけ再試行し、保存を重複させない。後から委譲が来た場合は保存済みテキストを task 文に使う |
 | テキスト入力の二重送信（同一 `client_event_id`） | 既存 fragment を返し、保存・revision 加算・append（`sent` 済みなら）を繰り返さない |
+| 会話再開の元セッションが再開不可 | preview は 200 で `eligible=false` と理由（非終端／`content` 終了／文字起こしなし／Agent 不在）。開始 API は 409（非終端・`content`・空・Agent 不在）または 404（未知 ID）・400（Agent 不一致）で、行作成・OpenAI 呼び出しをしない。別の非終端ライブセッションがあれば既存の `409 active_session_exists` |
+| 会話再開の二重送信 | 同一 `idempotency_key` なら既存セッションを返し、seed 再作成・OpenAI 再呼び出し・旧 run 再実行をしない。同一キーで再開元が異なれば 409 |
 | 新しい委譲で古い委譲が `queued` のまま | 古い委譲を `cancelled`（`cancel_reason='superseded'`）にし、実行しない |
 | Agent run 失敗 / ツールエラー | 委譲を `failed` にし、確認できた失敗状態を commentary で伝える（推測で成功を言わない） |
 | `waiting_user` / HITL 提案待ち | 委譲を `waiting_user` にし、commentary で画面確認を促す。既存画面へのリンクを返す |
@@ -875,6 +973,10 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 - **認証**: すべての `/api/v1/live/*` は既存 Bearer 必須。`live_session_id` は推測不能なランダム ID とし、
   操作対象が存在することを検証する（任意の OpenAI セッション ID をクライアントから受け取らない）。
 - **外部送信**: マイク音声・将来の映像・文字起こし対応の会話は OpenAI の GPT-Live へ送られる。
+  会話再開では、過去セッションの文字起こしターン・確定済み委譲記録（依頼と最終結果の抜粋）・
+  未完了スナップショット（状態と短いラベル）も新しい `session.input` として OpenAI へ送られる。
+  内部の `task_text`・tool raw 出力・HITL の質問本文/選択肢/回答・シークレットは seed に含めない。
+  ブラウザは開始前に件数・切り詰め有無・プレビューを確認でき、明示的な開始操作でのみ送信する。
   アプリは音声を保存しない（reflected audio は破棄）。`store: false` は OpenAI の録音保存・fork 用の
   保存を有効にしない設定であり、**Zero Data Retention を保証しない**（OpenAI 側のデータ保持は
   プロジェクトの Data Controls に従う）。文字起こしはローカル DB に保存する（既存 Agent 会話と
@@ -910,11 +1012,46 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 | 手動キャンセル | 認証済み API、`delegation_id` | `delegation_id`、`run_id` | 委譲行 `cancelling` → run 停止確認後 `cancelled` | 協調キャンセル不能でも実行中副作用は保持・再実行しない | 既存 run の停止 |
 | 終了要求 / 離脱 / 上限 | 認証済み API または keepalive、90秒ウォッチドッグ、`max_session_minutes` | `live_session_id` | 終了理由・usage・確定状態 | `session.closed` 未達は `unconfirmed` を記録 | OpenAI セッション終了、未完了 run の協調キャンセル |
 | セッション終了確認 | `session.closed` / 切断 / 再起動 sweep | `live_session_id`、`owner_instance_id` | `closed`・`finalization_state='confirmed'`、または `recovery_required`・`unconfirmed` | 切断先行・再起動では `unconfirmed` を保存し、推測で確定にしない。未完了 run は再実行しない | なし |
+| 会話再開（V2-4a） | 認証済みリクエストの `resume_from_live_session_id`、元セッションの保存済み断片・委譲行・Agent run 最終結果・HITL run、読み取り専用 preview | `resume_from_live_session_id`、`seed_id=rseed_...`、`content_hash`、新規 `live_session_id` / `agent_session_id`、`seed_snapshot_id` | 元セッションと同じトランザクションで新規ライブセッション（`resumed_from_live_session_id`）・Agent セッション・`realtime_session_seeds`（実際に送るメッセージ列・未完了 JSON）を保存。委譲実行時に `seed_snapshot_id` を記録 | OpenAI セッション作成（`session.input`）、新セッションのバックエンド task 文生成、履歴詳細・エクスポート | preview は未終端/`content` 終了/空/Agent 不一致で `eligible=false`。開始 API は同条件を再検証し、不正なら行作成・OpenAI 呼び出しをしない。同時1セッション違反は 409。同一 idempotency key 再送は既存を返し seed/OpenAI を重複させない。OpenAI 失敗は既存方針どおり `failed`、自動リトライしない。旧 run/HITL の自動再実行・自動キャンセル・結果配送はしない | OpenAI への過去履歴・委譲記録・未完了スナップショットの送信、新規 GPT-Live セッション作成（課金） |
 
 - すべての書込みは SQLite トランザクションで行う。OpenAI 成功後に DB 書込みやサイドバンド接続が
   失敗した場合、作成済みセッションの close を best-effort で試み、孤立セッションを残さないようログする。
 - テストデータは `__opcheck_` 等の識別子で作らず、専用の一時DB・隔離サンドボックス（`docs/testing.md`）で
   検証する。本番 DB を検証に使わない。
+
+### 14.1 V2-4a 会話再開の操作シナリオ契約（実装計画）
+
+**操作シナリオ**: 終了済みセッションを選ぶ → preview で seed・未完了・切り詰めを確認する →
+明示的に開始する → 新ライブセッションと seed スナップショットを同一トランザクションで保存する →
+OpenAI `session.input` に seed を渡す → 新セッションの委譲で同じ seed 文脈を参照し、旧セッションの
+未完了処理は再実行しない → 終了・再開を連鎖できる。
+
+**不可逆操作**: 過去の文字起こし・確定済み委譲結果・未完了スナップショットを OpenAI へ送信し、
+新しい GPT-Live セッション（課金）を作成する。seed スナップショットを DB に保存する。
+
+**正本と識別子**:
+- 元セッション: `realtime_live_sessions.live_session_id`（表示ラベルは使わない）。
+- seed: `realtime_session_seeds.seed_id`、`source_live_session_id`、`content_hash`。新セッションの
+  `resumed_from_live_session_id` は直前の元セッションを指す。委譲の使用来歴は `seed_snapshot_id`。
+- 新セッション: 既存の `idempotency_key` で一度だけ作成。Agent は元セッションの `agent_id` と一致必須。
+- 断片・委譲・HITL の内部 ID は seed の `item_id` にのみ使い、表示用ラベルを識別子にしない。
+
+**入力スキーマ / 検証**: `POST /sessions` の `resume_from_live_session_id` は API schema で
+1〜128 文字に検証し、manager が元セッションの終端状態・`close_reason!='content'`・空でない断片・
+Agent 一致・seed 構築を副作用前に検証する。preview と開始 API は同じ `build_resume_seed` を正本にする。
+設定上書きは既存 `resolve_session_settings` と同じ検証を使う。
+
+**状態・再開・重複停止**: seed 生成は決定的で、LLM 要約を使わない。上限128メッセージ・8,192トークン。
+同一 idempotency key の再送は既存行を返し、seed 再作成・OpenAI 再呼び出しをしない。同一キーで
+再開元が異なる場合は 409。失敗（検証違反・OpenAI 作成失敗・結果不明）は新規開始を止める、
+または既存方針どおり `failed` にして自動リトライしない。旧セッションの未完了 run/HITL は一覧表示
+のみで、自動キャンセル・自動再実行・新セッションへの結果配送をしない。未完了を完了と推測させない
+注意を seed の developer メッセージに含め、バックエンド task 文には短い注意だけを入れる。
+
+**失敗時の期待**: 再開不可・検証違反では `realtime_live_sessions` / `realtime_session_seeds` /
+Agent セッションを作らず OpenAI を呼ばない。OpenAI 呼び出し失敗後は既存の `creating`/`failed`
+記録方針に従い、二重の OpenAI セッションや run を作らない。ログに文字起こし本文・seed 本文・
+シークレットを出さない。テストは隔離 DB と fake OpenAI/Agent 境界で縦断シナリオを検証する。
 
 ## 15. テスト方針
 
@@ -958,7 +1095,15 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   - キャンセル（queued 即時 / running 協調）、終了 API（`session.close` → `session.closed` 待ち、
     タイムアウトで `unconfirmed`・`failed`、usage 保存）、最大セッション時間による強制 close、
     ウォッチドッグ。
-  - 設定検証、status の秘密非公開、DB マイグレーション v102・v104・v106 の冪等性。
+  - 会話再開（不可逆変更ゲートの縦断シナリオ）: プレビュー → 検証 → seed スナップショットと新規
+    ライブセッション作成 → `session.input` 変換 → 新セッションの委譲 task 文への seed 文脈・
+    `seed_snapshot_id` 保存 → `source_fragments_json` への非混入までを1本で検証する。あわせて、
+    非終端・`content` 終了・空・未知 ID・Agent 不一致の停止（行作成・OpenAI 呼び出しなし）、
+    同一 `idempotency_key` 再送で seed・OpenAI が重複しないこと、元セッションの未完了委譲/HITL を
+    再実行・変更しないこと、seed に内部 `task_text`/HITL 本文/生データを含めないこと、
+    連鎖再開 A→B→C の累積と重複排除・親参照、切り詰め上限（128 メッセージ・8,192 トークン）と
+    先頭 assistant ターン除去、DB マイグレーション v107 の冪等性を検証する。
+  - 設定検証、status の秘密非公開、DB マイグレーション v102・v104・v106・v107 の冪等性。
 - サイドバンドの実接続は「OpenAI への外部送信を伴う不可逆操作」なので、隔離された単体シナリオで
   実 OpenAI（またはローカル偽サーバー）を使って1本の E2E バックエンドシナリオを用意する:
   セッション作成 → 委譲 → 結果返送 → 終了確認（`finalization_state='confirmed'`）、
@@ -972,7 +1117,9 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
   終了時のトラック解放、Agent 選択記憶、エラー表示、会話設定の localStorage 記憶とリセット、
   画面の上書きが開始 API に渡ること、タスク数 0 件の非表示、テキスト入力の有効状態・
   文字数検証・送信ショートカット設定の共有・typed キャプションの非結合・append 失敗時の再送、
-  履歴詳細での typed バッジ表示を検証する。
+  履歴詳細での typed バッジ表示、会話再開プレビューの読み込みと設定初期値・Agent 固定・
+  `resume_from_live_session_id` 送信・再開不可時の開始無効、履歴詳細の再開リンク・親/seed 来歴表示を
+  検証する（文言そのものは検証しない）。
 - 実際の UI 表示は手動確認する（ブラウザ E2E は作らない）。
 
 ### 動作確認
@@ -1019,7 +1166,8 @@ transcript スナップショットのデバウンス 0.5〜1 秒。保持期間
 - **音声保存とリプレイ**: 録音保存（`store: true` による OpenAI 録音、またはアプリ側録音）と、
   会話記録画面での再生 UI・保持方針。
 - **履歴閲覧 UI**: `realtime_live_sessions` の一覧・詳細・文字起こしタイムライン表示、再開。
-- **会話の再開**: 保存済みテキスト履歴での新セッション seed、または保存録音の fork。
+- **会話の再開（V2-4a 実装済み）**: 保存済みテキスト履歴での新セッション seed。
+  録音 fork（V2-4b）は V2-3 の方針決定後。
 - **音声での HITL / `ask_user` 回答**: 確認質問の読み上げ、回答の音声解釈、回答後の継続結果返送。
 - **音声発話の訂正・取消・置換の扱い**: 意味解析による旧委譲の自動無効化・`needs_confirmation` 状態。
   直接副作用ツールを音声で解禁したまま安全性を高める必要が出た場合の候補。

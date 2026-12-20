@@ -112,3 +112,8 @@ export function notebookDetailPath(notebookId: string): string {
 export function realtimeHistoryDetailPath(liveSessionId: string): string {
   return `/realtime/history/${encodeURIComponent(liveSessionId)}`;
 }
+
+export function realtimeResumePath(liveSessionId: string): string {
+  const q = new URLSearchParams({ resume_from: liveSessionId });
+  return `${ROUTES.REALTIME}?${q.toString()}`;
+}

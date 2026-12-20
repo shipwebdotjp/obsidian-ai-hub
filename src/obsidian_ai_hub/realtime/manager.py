@@ -10,6 +10,7 @@ from typing import Any
 
 from obsidian_ai_hub.agents import store as agent_store
 from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.realtime import seed as seed_mod
 from obsidian_ai_hub.realtime import store as rt_store
 from obsidian_ai_hub.realtime.client import CreateFailed, CreateOutcomeUnknown, OpenAILiveClient
 from obsidian_ai_hub.realtime.config import RealtimeConfig, get_realtime_config, resolve_session_settings
@@ -49,6 +50,12 @@ class IdempotencyConflict(Exception):
 
 class InvalidRequest(Exception):
     pass
+
+
+class InvalidResumeSource(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 class InvalidTypedInput(Exception):
@@ -152,21 +159,50 @@ class RealtimeManager:
 
     # -- lifecycle --------------------------------------------------------
     async def create_session(self, *, agent_id: str, sdp_offer: str, idempotency_key: str,
-                             overrides: dict | None = None) -> dict:
+                             overrides: dict | None = None,
+                             resume_from_live_session_id: str | None = None) -> dict:
         cfg = get_realtime_config()
         if cfg.validation_error():
             raise InvalidRequest(cfg.validation_error() or "invalid realtime config")
         if not cfg.usable:
             raise RealtimeUnavailable("realtime is not available")
 
+        existing_early = await asyncio.to_thread(rt_store.get_by_idempotency, idempotency_key)
+        if existing_early:
+            if existing_early["agent_id"] != agent_id:
+                raise IdempotencyConflict("idempotency_key already used for another agent")
+            if (existing_early.get("resumed_from_live_session_id") or None) != (
+                    resume_from_live_session_id or None):
+                raise IdempotencyConflict("idempotency_key already used for another resume source")
+            return existing_early
+
         agent = await asyncio.to_thread(agent_store.get_agent, agent_id)
-        if not agent:
-            raise AgentNotFound(agent_id)
 
         try:
             settings = resolve_session_settings(cfg, overrides)
         except ValueError as exc:
             raise InvalidRequest(str(exc)) from exc
+
+        resume_seed = None
+        if resume_from_live_session_id:
+            resume_seed = await asyncio.to_thread(
+                seed_mod.build_resume_seed, resume_from_live_session_id)
+            if resume_seed is None:
+                raise InvalidResumeSource("resume_source_not_found")
+            source_agent_id = str(resume_seed.get("agent_id") or "")
+            if source_agent_id != agent_id:
+                source_agent = await asyncio.to_thread(agent_store.get_agent, source_agent_id)
+                if source_agent is None:
+                    raise InvalidResumeSource(seed_mod.RESUME_REASON_AGENT_NOT_FOUND)
+                raise InvalidResumeSource("resume_agent_mismatch")
+            if agent is None:
+                raise InvalidResumeSource(seed_mod.RESUME_REASON_AGENT_NOT_FOUND)
+            if not resume_seed.get("eligible"):
+                raise InvalidResumeSource(
+                    str(resume_seed.get("reason") or "resume_source_unavailable"))
+        if not agent:
+            raise AgentNotFound(agent_id)
+
         instruction_text = build_live_instructions(
             str(agent.get("name") or ""),
             settings.instructions,
@@ -185,6 +221,9 @@ class RealtimeManager:
             if existing:
                 if existing["agent_id"] != agent_id:
                     raise IdempotencyConflict("idempotency_key already used for another agent")
+                existing_resume = existing.get("resumed_from_live_session_id") or None
+                if existing_resume != (resume_from_live_session_id or None):
+                    raise IdempotencyConflict("idempotency_key already used for another resume source")
                 return existing
 
             active = await asyncio.to_thread(rt_store.get_active_live_session)
@@ -206,7 +245,23 @@ class RealtimeManager:
                             idle_timeout_s=settings.idle_timeout_s,
                             instructions=instruction_text,
                             instructions_overrides_json=instruction_overrides_json,
+                            resumed_from_live_session_id=resume_from_live_session_id or None,
                             conn=conn)
+                        if resume_seed is not None:
+                            rt_store.create_seed_snapshot(
+                                seed_id=rt_store.new_seed_id(),
+                                live_session_id=live_session_id,
+                                source_live_session_id=str(resume_from_live_session_id),
+                                messages_json=json.dumps(
+                                    resume_seed["messages"], ensure_ascii=False),
+                                message_count=int(resume_seed["message_count"]),
+                                estimated_tokens=int(resume_seed["estimated_tokens"]),
+                                truncated=bool(resume_seed["truncated"]),
+                                content_hash=str(resume_seed["content_hash"]),
+                                unfinished_json=json.dumps(
+                                    resume_seed["unfinished"], ensure_ascii=False),
+                                conn=conn,
+                            )
                     return row
 
                 try:
@@ -216,6 +271,10 @@ class RealtimeManager:
                     if raced:
                         if raced["agent_id"] != agent_id:
                             raise IdempotencyConflict("idempotency_key already used for another agent") from exc
+                        if (raced.get("resumed_from_live_session_id") or None) != (
+                                resume_from_live_session_id or None):
+                            raise IdempotencyConflict(
+                                "idempotency_key already used for another resume source") from exc
                         return raced
                     act = await asyncio.to_thread(rt_store.get_active_live_session)
                     if act:
@@ -233,7 +292,10 @@ class RealtimeManager:
             "wake_policy": {"type": "speech"},
             "idle_timeout_s": settings.idle_timeout_s,
             "store": False,
-            "input": [],
+            "input": (
+                seed_mod.seed_to_openai_input(resume_seed["messages"])
+                if resume_seed is not None else []
+            ),
         }
         client = self._client(cfg)
         try:
@@ -481,8 +543,8 @@ class RealtimeManager:
                 runtime.queue.task_done()
 
     async def _snapshot(self, live_session_id: str, delegation_id: str, runtime: _SessionRuntime,
-                        offset_ms: int) -> tuple[str, list[dict], list[dict], int]:
-        """Debounce then build (task_text, target_fragments, context_fragments, revision)."""
+                        offset_ms: int) -> tuple[str, list[dict], list[dict], int, str | None]:
+        """Debounce then build (task_text, target, context, revision, seed_snapshot_id)."""
         delegation_row = await asyncio.to_thread(rt_store.get_delegation, live_session_id, delegation_id)
         delegation_created = _parse_iso((delegation_row or {}).get("created_at"))
         delegations = await asyncio.to_thread(rt_store.list_delegations, live_session_id)
@@ -593,8 +655,23 @@ class RealtimeManager:
         typed_text = "\n".join(f["delta"] for f in target_typed)
         live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
         revision = int((live or {}).get("conversation_revision") or 0)
+        seed_snapshot = await asyncio.to_thread(rt_store.get_seed_snapshot, live_session_id)
+        seed_snapshot_id = (seed_snapshot or {}).get("seed_id")
+        seed_context = (
+            seed_mod.build_backend_seed_context(
+                seed_mod.parse_seed_snapshot(seed_snapshot),
+                has_unfinished=seed_mod.snapshot_has_unfinished(seed_snapshot),
+            )
+            if seed_snapshot else ""
+        )
 
         parts: list[str] = []
+        if seed_context:
+            parts.append(
+                "参考: 前回のライブセッションから引き継いだ会話と確定結果"
+                "（開始時点の記録で、古い状態や誤りを含み得る）\n"
+                + seed_context
+            )
         if context:
             ctx_lines = []
             for f in context:
@@ -614,7 +691,7 @@ class RealtimeManager:
             parts.append(f"音声文字起こし:\n{speech_text}")
         parts.append(TASK_VOICE_NOTE)
         task_text = "\n\n".join(p for p in parts if p)
-        return task_text, target, context, revision
+        return task_text, target, context, revision, seed_snapshot_id
 
     async def _process_delegation(self, live_session_id: str, runtime: _SessionRuntime, delegation_id: str) -> None:
         delegation = await asyncio.to_thread(rt_store.get_delegation, live_session_id, delegation_id)
@@ -624,7 +701,8 @@ class RealtimeManager:
         if not live or live["status"] in TERMINAL_LIVE:
             return
         offset_ms = int(delegation["offset_ms"])
-        task_text, target, _ctx, revision = await self._snapshot(live_session_id, delegation_id, runtime, offset_ms)
+        task_text, target, _ctx, revision, seed_snapshot_id = await self._snapshot(
+            live_session_id, delegation_id, runtime, offset_ms)
         # The user may have cancelled during the debounce window; never resurrect it.
         refreshed = await asyncio.to_thread(rt_store.get_delegation, live_session_id, delegation_id)
         if not refreshed or refreshed["status"] != "queued":
@@ -645,7 +723,8 @@ class RealtimeManager:
         await asyncio.to_thread(rt_store.update_delegation, live_session_id, delegation_id,
                                 status="running", started_at=rt_store.now_iso(), task_text=task_text,
                                 source_fragments_json=source_json, conversation_revision=revision,
-                                agent_session_id=agent_session_id)
+                                agent_session_id=agent_session_id,
+                                seed_snapshot_id=seed_snapshot_id)
         await self._append(live_session_id, "thinking", delegation_id, "依頼を確認しました。処理中です。")
 
         idem = f"live:{live_session_id}:{delegation_id}"

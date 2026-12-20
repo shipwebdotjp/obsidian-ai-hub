@@ -176,3 +176,47 @@ export function agentDisplayName(
 ): string {
   return session.agent_name || `${session.agent_id}（削除済み）`;
 }
+
+export function resumeUnavailableLabel(reason: string | null | undefined): string | null {
+  switch (reason) {
+    case "resume_source_not_terminal":
+      return "会話が終了するまで再開できません。";
+    case "resume_source_content_closed":
+      return "コンテンツ制限で終了した会話は再開できません。";
+    case "resume_source_empty":
+      return "文字起こしがない会話は再開できません。";
+    case "resume_agent_unavailable":
+      return "元の Agent が利用できないため再開できません。";
+    case "resume_source_not_found":
+      return "元の会話が見つかりません。";
+    case "resume_agent_mismatch":
+      return "元の会話と同じ Agent で再開してください。";
+    default:
+      return reason ? "この会話は再開できません。" : null;
+  }
+}
+
+export function unfinishedStatusLabel(item: {
+  kind: string;
+  status: string;
+}): string {
+  if (item.kind === "hitl") {
+    switch (item.status) {
+      case "pending_user":
+        return "回答待ち";
+      case "ready_to_resume":
+        return "再開可能";
+      case "running":
+        return "実行中";
+      case "completed":
+        return "完了";
+      case "failed":
+        return "失敗";
+      case "cancelled":
+        return "キャンセル済み";
+      default:
+        return item.status;
+    }
+  }
+  return delegationStatusLabel(item.status);
+}

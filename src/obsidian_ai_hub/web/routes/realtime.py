@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from obsidian_ai_hub.agents import store as agent_store
+from obsidian_ai_hub.realtime import seed as seed_mod
 from obsidian_ai_hub.realtime import store as rt_store
 from obsidian_ai_hub.realtime.client import CreateFailed, CreateOutcomeUnknown
 from obsidian_ai_hub.realtime.config import get_realtime_config
@@ -18,6 +19,7 @@ from obsidian_ai_hub.realtime.manager import (
     AgentNotFound,
     IdempotencyConflict,
     InvalidRequest,
+    InvalidResumeSource,
     InvalidTypedInput,
     RealtimeUnavailable,
     SessionNotActive,
@@ -53,6 +55,7 @@ class CreateLiveSessionRequest(BaseModel):
     speech_eagerness: str | None = None
     idle_timeout_s: int | None = None
     instructions: LiveInstructionOverrides | None = None
+    resume_from_live_session_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class TypedInputRequest(BaseModel):
@@ -106,6 +109,7 @@ def _public_snapshot(row: dict) -> dict:
         "usage_seconds": row.get("usage_seconds"),
         "close_reason": row.get("close_reason"),
         "error": row.get("last_error"),
+        "resumed_from_live_session_id": row.get("resumed_from_live_session_id"),
         "conversation_revision": row.get("conversation_revision"),
         "created_at": row.get("created_at"),
         "started_at": row.get("started_at"),
@@ -114,7 +118,14 @@ def _public_snapshot(row: dict) -> dict:
     }
 
 
-def _history_summary(row: dict, *, agent_name: str | None, delegation_count: int) -> dict:
+def _history_summary(
+    row: dict,
+    *,
+    agent_name: str | None,
+    delegation_count: int,
+    resume_eligible: bool,
+    resume_unavailable_reason: str | None,
+) -> dict:
     return {
         "live_session_id": row["live_session_id"],
         "agent_id": row["agent_id"],
@@ -125,11 +136,34 @@ def _history_summary(row: dict, *, agent_name: str | None, delegation_count: int
         "usage_seconds": row.get("usage_seconds"),
         "close_reason": row.get("close_reason"),
         "error": row.get("last_error"),
+        "resumed_from_live_session_id": row.get("resumed_from_live_session_id"),
+        "resume_eligible": resume_eligible,
+        "resume_unavailable_reason": resume_unavailable_reason,
         "created_at": row.get("created_at"),
         "started_at": row.get("started_at"),
         "ended_at": row.get("ended_at"),
         "delegation_count": delegation_count,
     }
+
+
+async def _public_snapshot_with_resume(row: dict) -> dict:
+    snap = _public_snapshot(row)
+    if row.get("status") in rt_store.TERMINAL_LIVE_STATUSES:
+        fragments = await asyncio.to_thread(rt_store.list_fragments, row["live_session_id"])
+        agent = await asyncio.to_thread(agent_store.get_agent, row["agent_id"])
+        reason = seed_mod.eligibility_reason(
+            row,
+            fragment_count=len([
+                f for f in fragments if str(f.get("delta") or "").strip()
+            ]),
+            agent_available=agent is not None,
+        )
+        snap["resume_eligible"] = reason is None
+        snap["resume_unavailable_reason"] = reason
+    else:
+        snap["resume_eligible"] = False
+        snap["resume_unavailable_reason"] = None
+    return snap
 
 
 def _history_delegation(row: dict) -> dict:
@@ -141,6 +175,7 @@ def _history_delegation(row: dict) -> dict:
         "run_id": row.get("run_id"),
         "agent_session_id": row.get("agent_session_id"),
         "hitl_run_id": row.get("hitl_run_id"),
+        "seed_snapshot_id": row.get("seed_snapshot_id"),
         "cancel_reason": row.get("cancel_reason"),
         "error": row.get("error"),
         "created_at": row.get("created_at"),
@@ -178,14 +213,20 @@ async def list_live_history(
     if rows:
         agents = await asyncio.to_thread(agent_store.list_agents)
         names = {a["agent_id"]: a.get("name") for a in agents}
-    sessions = [
-        _history_summary(
+    sessions = []
+    for row in rows:
+        reason = seed_mod.eligibility_reason(
+            row,
+            fragment_count=int(row.get("fragment_count") or 0),
+            agent_available=row["agent_id"] in names,
+        )
+        sessions.append(_history_summary(
             row,
             agent_name=names.get(row["agent_id"]),
             delegation_count=int(row.get("delegation_count") or 0),
-        )
-        for row in rows
-    ]
+            resume_eligible=reason is None,
+            resume_unavailable_reason=reason,
+        ))
     return {"sessions": sessions, "total": total, "limit": limit, "offset": offset}
 
 
@@ -200,9 +241,6 @@ async def create_live_session(payload: CreateLiveSessionRequest):
         raise HTTPException(status_code=400, detail="sdp_offer too large")
     if "m=video" in payload.sdp_offer:
         raise HTTPException(status_code=400, detail="video offers are not supported in v1")
-    if await asyncio.to_thread(agent_store.get_agent, payload.agent_id) is None:
-        raise HTTPException(status_code=404, detail="agent not found")
-
     overrides: dict = {}
     if payload.voice is not None:
         overrides["voice"] = payload.voice
@@ -220,7 +258,8 @@ async def create_live_session(payload: CreateLiveSessionRequest):
     try:
         row = await manager.create_session(
             agent_id=payload.agent_id, sdp_offer=payload.sdp_offer,
-            idempotency_key=payload.idempotency_key, overrides=overrides or None)
+            idempotency_key=payload.idempotency_key, overrides=overrides or None,
+            resume_from_live_session_id=payload.resume_from_live_session_id)
     except ActiveSessionExists as exc:
         return JSONResponse(status_code=409, content={
             "detail": "active_session_exists",
@@ -235,6 +274,14 @@ async def create_live_session(payload: CreateLiveSessionRequest):
         raise HTTPException(status_code=503, detail="realtime is not available")
     except InvalidRequest as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except InvalidResumeSource as exc:
+        status_code = (
+            404 if exc.code == "resume_source_not_found"
+            else 400 if exc.code == "resume_agent_mismatch"
+            else 409
+        )
+        return JSONResponse(status_code=status_code, content={
+            "detail": exc.code, "error": exc.code})
     except CreateOutcomeUnknown:
         return JSONResponse(status_code=502, content={"detail": "create_outcome_unknown", "error": "create_outcome_unknown"})
     except CreateFailed as exc:
@@ -259,7 +306,27 @@ async def create_live_session(payload: CreateLiveSessionRequest):
         "openai_session_id": row.get("openai_session_id"),
         "sdp_answer": row.get("sdp_answer"),
         "status": row["status"],
+        "resumed_from_live_session_id": row.get("resumed_from_live_session_id"),
     })
+
+
+@router.get("/sessions/{live_session_id}/resume-preview")
+async def get_live_resume_preview(live_session_id: str):
+    preview = await asyncio.to_thread(seed_mod.build_resume_seed, live_session_id)
+    if preview is None:
+        raise HTTPException(status_code=404, detail="live session not found")
+    agent = await asyncio.to_thread(agent_store.get_agent, preview["agent_id"])
+    preview["agent_name"] = agent.get("name") if agent else None
+    if agent is None:
+        preview["eligible"] = False
+        preview["reason"] = seed_mod.RESUME_REASON_AGENT_NOT_FOUND
+        preview["messages"] = []
+        preview["message_count"] = 0
+        preview["estimated_tokens"] = 0
+        preview["truncated"] = False
+        preview["content_hash"] = ""
+        preview["unfinished"] = []
+    return preview
 
 
 @router.get("/sessions/{live_session_id}/record")
@@ -272,12 +339,38 @@ async def get_live_history_record(live_session_id: str):
     delegations = row.get("delegations") or []
     raw_overrides = row.get("instructions_overrides_json")
     overrides = json.loads(raw_overrides) if raw_overrides else None
+    reason = seed_mod.eligibility_reason(
+        row,
+        fragment_count=len([f for f in fragments if str(f.get("delta") or "").strip()]),
+        agent_available=agent is not None,
+    )
     record = _history_summary(
         row,
         agent_name=agent.get("name") if agent else None,
         delegation_count=len(delegations),
+        resume_eligible=reason is None,
+        resume_unavailable_reason=reason,
     )
+    seed_snapshot = await asyncio.to_thread(rt_store.get_seed_snapshot, live_session_id)
+    seed_payload = None
+    if seed_snapshot:
+        try:
+            unfinished = json.loads(seed_snapshot.get("unfinished_json") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            unfinished = []
+        seed_payload = {
+            "seed_id": seed_snapshot["seed_id"],
+            "source_live_session_id": seed_snapshot["source_live_session_id"],
+            "messages": seed_mod.parse_seed_snapshot(seed_snapshot),
+            "message_count": seed_snapshot["message_count"],
+            "estimated_tokens": seed_snapshot["estimated_tokens"],
+            "truncated": bool(seed_snapshot["truncated"]),
+            "content_hash": seed_snapshot["content_hash"],
+            "unfinished": unfinished if isinstance(unfinished, list) else [],
+            "created_at": seed_snapshot["created_at"],
+        }
     record.update({
+        "seed": seed_payload,
         "conversation_revision": row.get("conversation_revision"),
         "fragments": [
             {
@@ -310,7 +403,7 @@ async def get_live_session(live_session_id: str):
     row = await asyncio.to_thread(rt_store.snapshot, live_session_id)
     if row is None:
         raise HTTPException(status_code=404, detail="live session not found")
-    return _public_snapshot(row)
+    return await _public_snapshot_with_resume(row)
 
 
 @router.post("/sessions/{live_session_id}/typed-input")
@@ -357,7 +450,7 @@ async def cancel_delegation(live_session_id: str, delegation_id: str):
     row = await asyncio.to_thread(rt_store.snapshot, live_session_id)
     if row is None:
         raise HTTPException(status_code=404, detail="live session not found")
-    return _public_snapshot(row)
+    return await _public_snapshot_with_resume(row)
 
 
 @router.post("/sessions/{live_session_id}/close")
@@ -370,6 +463,6 @@ async def close_live_session(live_session_id: str):
     row = await asyncio.to_thread(rt_store.snapshot, live_session_id)
     if row is None:
         raise HTTPException(status_code=404, detail="live session not found")
-    snap = _public_snapshot(row)
+    snap = await _public_snapshot_with_resume(row)
     code = 200 if snap["status"] in rt_store.TERMINAL_LIVE_STATUSES else 202
     return JSONResponse(status_code=code, content=snap)

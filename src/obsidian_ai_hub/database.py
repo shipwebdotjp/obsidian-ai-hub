@@ -886,6 +886,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 105:
         run_migration_v106(conn)
 
+    if current_version <= 106:
+        run_migration_v107(conn)
+
     return conn
 
 
@@ -4923,4 +4926,56 @@ def run_migration_v106(conn: sqlite3.Connection) -> None:
                     raise
                 conn.rollback()
     conn.execute("PRAGMA user_version = 106;")
+    conn.commit()
+
+
+def run_migration_v107(conn: sqlite3.Connection) -> None:
+    """Add resume provenance and immutable history seed snapshots (v107)."""
+    session_cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
+    }
+    if session_cols and "resumed_from_live_session_id" not in session_cols:
+        try:
+            conn.execute(
+                "ALTER TABLE realtime_live_sessions ADD COLUMN resumed_from_live_session_id TEXT;"
+            )
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+            conn.rollback()
+    delegation_cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(realtime_delegations);").fetchall()
+    }
+    if delegation_cols and "seed_snapshot_id" not in delegation_cols:
+        try:
+            conn.execute(
+                "ALTER TABLE realtime_delegations ADD COLUMN seed_snapshot_id TEXT;"
+            )
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+            conn.rollback()
+    if session_cols:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS realtime_session_seeds (
+                seed_id TEXT PRIMARY KEY,
+                live_session_id TEXT NOT NULL UNIQUE
+                    REFERENCES realtime_live_sessions(live_session_id) ON DELETE CASCADE,
+                source_live_session_id TEXT NOT NULL,
+                messages_json TEXT NOT NULL,
+                message_count INTEGER NOT NULL,
+                estimated_tokens INTEGER NOT NULL,
+                truncated INTEGER NOT NULL DEFAULT 0,
+                content_hash TEXT NOT NULL,
+                unfinished_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_seeds_source "
+            "ON realtime_session_seeds(source_live_session_id);"
+        )
+    conn.execute("PRAGMA user_version = 107;")
     conn.commit()
