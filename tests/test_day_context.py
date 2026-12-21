@@ -166,6 +166,40 @@ def test_context_line_excluded_from_planner_and_memory_inputs():
     assert "背景(AI)" not in strip_context_lines(note)
 
 
+def test_morning_focus_block_excluded_from_planner_summary_and_memory_inputs():
+    from obsidian_ai_hub.utils.daily_note_context import (
+        MORNING_FOCUS_END_MARKER,
+        MORNING_FOCUS_START_MARKER,
+    )
+    from obsidian_ai_hub.daily_interview.context import extract_daily_note_excerpt
+
+    note = (
+        "# 2026-12-21\n"
+        "## 🚩今日の目標\n"
+        f"{MORNING_FOCUS_START_MARKER}\n"
+        "- おすすめ焦点: 午前中は設計の曖昧点を1つに絞る\n"
+        "  - 理由: 昨夜の回答から\n"
+        "  - 問い: 今日決めなくてもいい部分はどこ？\n"
+        f"{MORNING_FOCUS_END_MARKER}\n"
+        "## ✅今日のタスク\n"
+        "- [ ] 設計メモを書く\n"
+        "## 📝メモ\n"
+        "- 落ち着いて書いたメモ\n"
+    )
+
+    assert planner_notes.extract_citable_lines_with_sections(note) == [
+        ("設計メモを書く", planner_notes.SECTION_TASK),
+        ("落ち着いて書いたメモ", planner_notes.SECTION_MEMO),
+    ]
+    extracted = _extract_memory_source_content(note)
+    assert "落ち着いて書いたメモ" in extracted
+    assert "おすすめ焦点" not in extracted
+    assert "午前中は設計の曖昧点" not in strip_context_lines(note)
+    excerpt = extract_daily_note_excerpt(note)
+    assert "落ち着いて書いたメモ" in excerpt
+    assert "おすすめ焦点" not in excerpt
+
+
 def test_agent_sessions_in_window_and_limit(test_memory_db_path):
     from obsidian_ai_hub.agents import store as agent_store
 

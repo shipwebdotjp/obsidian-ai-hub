@@ -58,7 +58,7 @@ llm:
 
 | キー | 用途 |
 | --- | --- |
-| `make_today_target` | 今日の目標と、日次・週次・月次の要約 |
+| `make_today_target` | 朝の焦点（今日の目標）と、日次・週次・月次の要約 |
 | `review_draft` | 週次レビューの下書き |
 | `coach_checkin` | 週次のチェックイン質問 |
 | `agent` | Agent の既定プロバイダ・モデル。`AGENT_PROVIDER` / `AGENT_MODEL` で上書きできる |

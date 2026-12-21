@@ -4,7 +4,11 @@ import logging
 from datetime import datetime, timedelta
 
 from obsidian_ai_hub.summary import store
-from obsidian_ai_hub.utils import extracter, reader
+from obsidian_ai_hub.utils import reader
+from obsidian_ai_hub.utils.daily_note_context import (
+    extract_section_body,
+    strip_html_comment_lines,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,16 +133,19 @@ def build_daily_message_text(today: datetime) -> str:
             parts.append(summary_part)
 
     today_note = reader.get_daily_note_content(today)
-    today_weather = extracter.get_subheader_view(today_note, "## ☀️ 今日の天気")
+    today_weather = extract_section_body(today_note, "## ☀️ 今日の天気")
     if today_weather:
         parts.append(f"☀️今日の天気: {today_weather}")
-    today_target = extracter.get_subheader_view(today_note, "## 🚩今日の目標")
+    today_target = extract_section_body(today_note, "## 🚩今日の目標")
+    today_target = strip_html_comment_lines(today_target).strip()
     if today_target:
         parts.append(f"🚩今日の目標: {today_target}")
-    today_schedule = extracter.get_subheader_view(today_note, "## 📅 今日の予定")
+    today_schedule = extract_section_body(today_note, "## 📅 今日の予定")
     if today_schedule:
         parts.append(f"📅今日の予定: {today_schedule}")
-    today_task = extracter.get_subheader_view(today_note, "## ✅ 今日のタスク")
+    today_task = extract_section_body(today_note, "## ✅今日のタスク")
+    if not today_task:
+        today_task = extract_section_body(today_note, "## ✅ 今日のタスク")
     if today_task:
         parts.append(f"✅今日のタスク: {today_task}")
 

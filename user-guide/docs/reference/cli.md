@@ -44,7 +44,7 @@ uv run -m obsidian_ai_hub memory search --query "リモートワーク" --limit 
 | コマンド | 説明 |
 | --- | --- |
 | `inbox merge` | Inbox をデイリーノートへ取り込む。 |
-| `daily target` | 今日の目標を生成して書き込む。 |
+| `daily target` | 朝の焦点（おすすめ焦点・理由・問い・必要なら軽い代替）を生成して今日の目標へ書き込む。 |
 | `daily schedule-write` | カレンダー / リマインダーの予定を今日のノートへ書き出す。 |
 | `daily schedule-notify` | 今日の予定を LINE へ通知する。 |
 

@@ -259,6 +259,13 @@ def _collect_recent_interactions(
     return recent_questions, recent_answers
 
 
+def collect_recent_interactions(
+    target_date: date, conn: Any
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Public wrapper returning recent daily-interview questions and answers."""
+    return _collect_recent_interactions(target_date, conn)
+
+
 def build_context_pack(
     target_date: object = None,
     *,

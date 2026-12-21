@@ -29,6 +29,12 @@ from stat import S_IMODE
 from zoneinfo import ZoneInfo
 
 from obsidian_ai_hub.utils import config, extracter, reader
+from obsidian_ai_hub.utils.daily_note_context import (
+    extract_section_body,
+    has_section_heading,
+    insert_lines_in_section,
+    section_has_user_content,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -209,3 +215,43 @@ def append_block_once(
 def append_memo_to_daily_note(daily_file: Path, new_lines: list[str]) -> None:
     """Append lines to the daily note's memo section under lock."""
     append_to_subheader_locked(daily_file, MEMO_HEADER, new_lines)
+
+
+def write_ai_block_if_section_empty(
+    daily_file: Path,
+    *,
+    header: str,
+    marker_start: str,
+    marker_end: str,
+    lines: list[str],
+) -> bool:
+    """Insert a marked AI-generated block under *header* at most once.
+
+    Waits up to 10 seconds for the per-note lock, then reads, checks that
+    neither marker is already present and that the section has no user-written
+    content, and atomically replaces the note only then. A missing daily note
+    is created from the configured template first.
+
+    Returns True when the block was written, False when the section already
+    has a generated block or user content. Re-running never overwrites or
+    duplicates an existing block.
+    """
+    daily_file.parent.mkdir(parents=True, exist_ok=True)
+    with _daily_note_lock(daily_file, timeout_seconds=10.0):
+        _ensure_daily_note_locked(daily_file, ensure_from_template=True)
+        content = daily_file.read_text(encoding="utf-8")
+        if marker_start in content or marker_end in content:
+            return False
+        if not has_section_heading(content, header):
+            return False
+        section_body = extract_section_body(content, header)
+        if section_has_user_content(section_body):
+            return False
+        if any(marker_start in line or marker_end in line for line in lines):
+            return False
+        block = [marker_start, *lines, marker_end]
+        updated = insert_lines_in_section(content, header, block)
+        if updated is None:
+            return False
+        _atomic_write(daily_file, updated)
+        return True

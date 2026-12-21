@@ -5,7 +5,7 @@ import pytest
 from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.line.identity import add_identity
 from obsidian_ai_hub.line.ingest import sync_from_bridge
-from obsidian_ai_hub.line.tools import message_context, search_messages
+from obsidian_ai_hub.line.tools import message_context, recent_messages, search_messages
 from tests.line_fixtures import seed_person, write_source_db
 
 ROOM_A = {"id": 1, "stable_key": "room_a", "display_name": "山田太郎", "kind": "friend"}
@@ -165,3 +165,43 @@ def test_message_context_excludes_deleted_messages(db, ingested):
 def test_invalid_limit_is_rejected(db, ingested):
     with pytest.raises(ValueError):
         search_messages(query="シフト", limit=100, conn=db)
+
+
+def test_recent_messages_filters_by_date_and_orders_oldest_first(db, ingested):
+    result = recent_messages(
+        since="2026-11-01", until="2026-11-01", limit=40, conn=db
+    )
+    assert result["count"] == 3
+    assert [m["text"] for m in result["messages"]] == [
+        "シフトの件で相談があります",
+        "はい、どうぞ",
+        "来週のシフトを代わってもらえますか",
+    ]
+
+    all_recent = recent_messages(since="2026-11-01", until="2026-11-05", conn=db)
+    assert all_recent["count"] == 4
+    assert all_recent["messages"][-1]["room"] == "地域イベント"
+
+    with pytest.raises(ValueError):
+        recent_messages(since="2026-11-01", limit=0, conn=db)
+    with pytest.raises(ValueError):
+        recent_messages(since="bad-date", conn=db)
+    with pytest.raises(ValueError):
+        recent_messages(since="2026/11/01", conn=db)
+    with pytest.raises(ValueError):
+        recent_messages(since="2026-11-01", until="2026/11/05", conn=db)
+
+
+def test_recent_messages_excludes_deleted(db, ingested):
+    key = db.execute(
+        "SELECT message_key FROM line_messages WHERE body LIKE '%相談%'"
+    ).fetchone()["message_key"]
+    db.execute(
+        "UPDATE line_messages SET deleted_at = '2026-12-01T00:00:00+09:00' WHERE message_key = ?",
+        (key,),
+    )
+    db.commit()
+
+    result = recent_messages(since="2026-11-01", until="2026-11-01", conn=db)
+    assert result["count"] == 2
+    assert all("相談" not in m["text"] for m in result["messages"])

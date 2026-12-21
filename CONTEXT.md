@@ -46,6 +46,12 @@ Task の仕様は [docs/task-agent/specification.md](docs/task-agent/specificati
 | **Focus Decision** | Weekly Reflection の後にユーザーが選ぶ、Focus の継続・縮小・変更・休止の判断。変更は別 Focus を現在の Focus にし、休止は新たな促しの対象外にする。 |
 | **Coach Thread** | Goal に結び付いた Focus の選択、Focus Decision、Weekly Reflection を時系列でたどる履歴。現在の Goal や Focus の編集によって過去の経緯を失わない。 |
 
+## ユビキタス言語（朝の焦点）
+
+| 用語 | 定義 |
+| --- | --- |
+| **朝の焦点（今日の焦点）** | 朝にAIが準備する、その日の注意の置き場所についての提案。一つのおすすめと理由、短い問い、必要なら軽い代替や休む選択肢を含み、最終的な決定は本人が行う。CoachのFocus（数週間単位でGoalに属する重点）とは別概念。 |
+
 ## ユビキタス言語
 
 | 用語 | 定義 |

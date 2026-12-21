@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import date
 from typing import Any, Optional
 
 from obsidian_ai_hub.database import get_db_connection
@@ -198,6 +199,60 @@ def message_context(
             "messages": [_row_to_message(r) for r in ordered],
             "anchor": message_ref,
         }
+    finally:
+        if close_conn:
+            conn.close()
+
+
+def recent_messages(
+    *,
+    since: str,
+    until: Optional[str] = None,
+    limit: int = 40,
+    conn: Optional[sqlite3.Connection] = None,
+) -> dict[str, Any]:
+    """Return recent non-deleted messages across rooms (oldest first).
+
+    ``since`` and ``until`` are inclusive ``YYYY-MM-DD`` bounds on the message
+    sent date. The result is capped at ``limit`` messages (1..100).
+    """
+    if not isinstance(since, str):
+        raise ValueError("since は YYYY-MM-DD で指定してください")
+    try:
+        since_date = date.fromisoformat(since.strip())
+    except ValueError:
+        raise ValueError("since は YYYY-MM-DD で指定してください") from None
+    until_date = None
+    if until is not None:
+        if not isinstance(until, str):
+            raise ValueError("until は YYYY-MM-DD で指定してください")
+        try:
+            until_date = date.fromisoformat(until.strip())
+        except ValueError:
+            raise ValueError("until は YYYY-MM-DD で指定してください") from None
+    if not 1 <= int(limit) <= 100:
+        raise ValueError("limit は 1〜100 で指定してください")
+
+    conn, close_conn = _connection(conn)
+    try:
+        sql = """
+            SELECT m.message_key, m.room_key, m.side, m.sender_name, m.body,
+                   m.message_kind, m.sent_at, m.deleted_at,
+                   r.display_name AS room_display_name
+            FROM line_messages m
+            JOIN line_rooms r ON r.room_key = m.room_key
+            WHERE m.deleted_at IS NULL
+              AND substr(m.sent_at, 1, 10) >= ?
+        """
+        params: list[Any] = [since_date.isoformat()]
+        if until_date is not None:
+            sql += " AND substr(m.sent_at, 1, 10) <= ?"
+            params.append(until_date.isoformat())
+        sql += " ORDER BY m.sent_at DESC, m.order_key DESC LIMIT ?"
+        params.append(int(limit))
+        rows = conn.execute(sql, params).fetchall()
+        messages = [_row_to_message(r) for r in reversed(rows)]
+        return {"messages": messages, "count": len(messages)}
     finally:
         if close_conn:
             conn.close()

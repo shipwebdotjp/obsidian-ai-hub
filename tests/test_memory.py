@@ -1,7 +1,7 @@
 # ruff: noqa: E402
 # ruff: noqa: E402
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import MagicMock
 
 # Mock macOS-specific modules before importing obsidian_ai_hub to prevent ModuleNotFoundError on Linux/CI
@@ -755,7 +755,7 @@ def test_compile_context_text_returns_empty_on_failure(monkeypatch):
     assert memory_context.compile_context_text("make-target") == ""
 
 
-def test_make_today_target_integration(clean_memory_env):
+def test_make_today_target_integration(clean_memory_env, monkeypatch):
     # Setup substantial guidelines and mock memory compilation
     vault_path = clean_memory_env
     copilot_dir = vault_path / "copilot"
@@ -777,31 +777,38 @@ updated_at: 2026-07-13
     }
     memory.save_all_memories([m1])
 
-    # Mock daily notes and schedule views
-    with (
-        patch("obsidian_ai_hub.make_today_target.reader") as mock_reader,
-        patch("obsidian_ai_hub.make_today_target.extracter") as mock_extracter,
-        patch("obsidian_ai_hub.make_today_target.llm_client") as mock_llm,
-    ):
-        mock_reader.get_daily_note_content.return_value = "今日の目標\nExisting content"
-        mock_reader.get_daily_note_path.return_value = vault_path / "daily_note.md"
-        mock_extracter.get_subheader_view.return_value = "Mock Schedule"
-        mock_extracter.get_frontmatter_value.return_value = "5"
+    from obsidian_ai_hub.utils import reader
 
-        mock_llm.generate_llm_response.return_value = "Generated target"
+    day = date(2026, 12, 21)
+    daily_path = reader.get_daily_note_path(day)
+    daily_path.parent.mkdir(parents=True, exist_ok=True)
+    daily_path.write_text(
+        "## 🚩今日の目標\n## ✅今日のタスク\n- [ ] 設計メモを書く\n",
+        encoding="utf-8",
+    )
 
-        # Mock prompt file
-        prompt_file = vault_path / "make_today_target.md"
-        prompt_file.write_text("【今日の予定】\n${todays_schedule}\n")
-        with patch.object(config, "MAKE_TODAY_TARGET_PROMPT_PATH", prompt_file):
-            make_today_target.main()
+    called: list[dict] = []
 
-            # Verify compile context was called and long term memory was injected
-            mock_llm.generate_llm_response.assert_called_once()
-            called_kwargs = mock_llm.generate_llm_response.call_args[1]
-            assert "system_prompt" in called_kwargs
-            assert "実質的な指示内容" in called_kwargs["system_prompt"]
-            assert "具体的な記憶" in called_kwargs["prompt"]
+    def fake_llm(**kwargs):
+        called.append(kwargs)
+        return (
+            '{"focus": "午前中は設計メモを書く", "reason": "今日のタスクにあるため", '
+            '"question": "どの設計判断を先に決める？", "alternative": ""}'
+        )
+
+    monkeypatch.setattr(
+        "obsidian_ai_hub.morning_focus.generator.llm_client.generate_llm_response",
+        fake_llm,
+    )
+    result = make_today_target.main(day.isoformat())
+
+    assert result["status"] == "written"
+    assert len(called) == 1
+    called_kwargs = called[0]
+    assert "実質的な指示内容" in called_kwargs["system_prompt"]
+    assert "具体的な記憶" in called_kwargs["prompt"]
+    written = daily_path.read_text(encoding="utf-8")
+    assert "午前中は設計メモを書く" in written
 
 
 def test_cli_args_parsing_validation(monkeypatch):

@@ -31,6 +31,16 @@
     second: 0
   command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub inbox merge'
 
+# Prepare the morning focus after the 08:00 schedule/summary jobs and before
+# the 08:30 LINE notification. The daily note itself is the only storage.
+- id: make-today-target
+  enabled: true
+  schedule:
+    type: daily
+    hour: 8
+    minute: 10
+  command: 'uv --directory /path/to/obsidian-ai-hub run -m obsidian_ai_hub daily target'
+
 - id: sample_hourly_basic
   enabled: true
   schedule:

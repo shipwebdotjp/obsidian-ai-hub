@@ -141,7 +141,7 @@ Step 0 は理解を保存する層ではない。既存の原記録を読む一�
 | `memory/extraction.py` | デイリーノートのメモ・振り返りを読む前に `strip_context_lines` を通す |
 | `summerize_day.py` | 日次構造化レコードと人物候補抽出へ渡す前に `strip_context_lines` を通す |
 
-`make_today_target.py` はメモ節を読まないため変更しない。`research_context_snapshot` などエージェントがノートを読む経路では、文脈行が見えてもかまわない。
+`make_today_target.py` は朝の焦点生成でメモ節も参照するため、メモを読む前に `strip_context_lines` を通して `aihub-context` 行を除外する。`research_context_snapshot` などエージェントがノートを読む経路では、文脈行が見えてもかまわない。
 
 ## メモ取り込みの変更
 
