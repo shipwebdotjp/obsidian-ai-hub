@@ -1,6 +1,7 @@
 import type {
   LiveHistoryFragment,
   LiveHistorySession,
+  LiveHistoryVideoEvent,
   LiveSessionSnapshot,
 } from "../../api/client";
 import { formatDateTime } from "../../utils/date";
@@ -169,6 +170,51 @@ export function groupTranscriptFragments(
     }
   }
   return segments;
+}
+
+export interface VideoTimelineMarker {
+  id: number;
+  kind: "start" | "stop";
+  source: "camera" | "screen" | null;
+  startMs: number;
+}
+
+export function buildVideoTimelineMarkers(
+  events: readonly LiveHistoryVideoEvent[],
+): VideoTimelineMarker[] {
+  const normalized: { id: number; state: "off" | "camera" | "screen"; startMs: number }[] =
+    events.map((event) => ({
+      id: event.id,
+      state: event.state === "camera" || event.state === "screen" ? event.state : "off",
+      startMs: Number.isFinite(event.start_ms) ? event.start_ms : 0,
+    }));
+  normalized.sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+  let previous: "off" | "camera" | "screen" = "off";
+  return normalized.map((event) => {
+    const state = event.state;
+    let kind: "start" | "stop" = "stop";
+    let source: "camera" | "screen" | null = previous === "off" ? null : previous;
+    if (state !== "off") {
+      kind = "start";
+      source = state;
+    }
+    previous = state;
+    return {
+      id: event.id,
+      kind,
+      source,
+      startMs: event.startMs,
+    };
+  });
+}
+
+export function videoMarkerLabel(marker: VideoTimelineMarker): string {
+  if (marker.kind === "start") {
+    return marker.source === "camera" ? "カメラ共有開始" : "画面共有開始";
+  }
+  if (marker.source === "camera") return "カメラ共有停止";
+  if (marker.source === "screen") return "画面共有停止";
+  return "映像共有停止";
 }
 
 export function agentDisplayName(

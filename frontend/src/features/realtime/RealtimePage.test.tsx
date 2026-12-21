@@ -10,6 +10,7 @@ import {
   createLiveSession,
   getLiveSession,
   closeLiveSession,
+  reportLiveVideoState,
   submitLiveTypedInput,
   retryLiveTypedInputAppend,
 } from "../../api/client";
@@ -22,6 +23,7 @@ vi.mock("../../api/client", () => ({
   getLiveSession: vi.fn(),
   closeLiveSession: vi.fn(),
   closeLiveSessionKeepalive: vi.fn(),
+  reportLiveVideoState: vi.fn(),
   cancelLiveDelegation: vi.fn(),
   submitLiveTypedInput: vi.fn(),
   retryLiveTypedInputAppend: vi.fn(),
@@ -48,6 +50,7 @@ const baseStatus = {
   max_session_minutes: 60,
   max_queued_delegations: 4,
   typed_input_max_chars: 400,
+  video_enabled: true,
   api_key_configured: true,
   voices: ["harema", "shida"],
   instructions: {
@@ -67,6 +70,7 @@ beforeEach(() => {
   vi.mocked(listAgents).mockResolvedValue({ agents: [agent] } as any);
   vi.mocked(submitLiveTypedInput).mockReset();
   vi.mocked(retryLiveTypedInputAppend).mockReset();
+  vi.mocked(reportLiveVideoState).mockReset();
   vi.mocked(getLiveResumePreview).mockReset();
   vi.mocked(createLiveSession).mockReset();
   vi.mocked(getLiveSession).mockReset();
@@ -115,6 +119,98 @@ function installFakeMedia() {
     close() { /* noop */ }
   }
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+}
+
+function installFakeVideoMedia() {
+  const makeTrack = (kind: "audio" | "video") => {
+    const listeners = new Map<string, Set<() => void>>();
+    return {
+      kind,
+      enabled: true,
+      stop: vi.fn(),
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        const set = listeners.get(type) ?? new Set<() => void>();
+        set.add(fn);
+        listeners.set(type, set);
+      }),
+      removeEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      }),
+      emitEnded: () => {
+        for (const fn of [...(listeners.get("ended") ?? [])]) fn();
+      },
+    };
+  };
+  const audioTrack = makeTrack("audio");
+  const cameraTrack = makeTrack("video");
+  const screenTrack = makeTrack("video");
+  const streamFor = (tracks: ReturnType<typeof makeTrack>[]) => ({
+    getTracks: () => tracks,
+    getAudioTracks: () => tracks.filter((t) => t.kind === "audio"),
+    getVideoTracks: () => tracks.filter((t) => t.kind === "video"),
+  });
+  const handles: {
+    denyCamera?: boolean;
+    sender?: { replaceTrack: ReturnType<typeof vi.fn> };
+    transceiver?: { direction: string; sender: { replaceTrack: ReturnType<typeof vi.fn> } };
+    audioTrack: ReturnType<typeof makeTrack>;
+    cameraTrack: ReturnType<typeof makeTrack>;
+    screenTrack: ReturnType<typeof makeTrack>;
+    getUserMedia: ReturnType<typeof vi.fn>;
+    getDisplayMedia: ReturnType<typeof vi.fn>;
+  } = {
+    audioTrack,
+    cameraTrack,
+    screenTrack,
+    getUserMedia: vi.fn(),
+    getDisplayMedia: vi.fn(),
+  };
+  handles.getUserMedia = vi.fn(async (constraints?: { audio?: boolean; video?: boolean }) => {
+    if (constraints?.video) {
+      if (handles.denyCamera) throw new Error("NotAllowedError");
+      return streamFor([cameraTrack]);
+    }
+    return streamFor([audioTrack]);
+  });
+  handles.getDisplayMedia = vi.fn(async () => streamFor([screenTrack]));
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: handles.getUserMedia,
+      getDisplayMedia: handles.getDisplayMedia,
+    },
+  });
+  class FakePeerConnection {
+    iceGatheringState = "complete";
+    connectionState = "new";
+    localDescription = { sdp: "v=0 offer" };
+    transceivers: unknown[] = [];
+    createDataChannel() {
+      return { close: vi.fn(), onmessage: null, readyState: "open", send: vi.fn() };
+    }
+    addTrack() { /* noop */ }
+    addTransceiver(kind: string, init?: { direction?: string }) {
+      const sender = { replaceTrack: vi.fn().mockResolvedValue(undefined) };
+      const transceiver = {
+        kind,
+        direction: init?.direction ?? "sendrecv",
+        currentDirection: init?.direction ?? "sendrecv",
+        sender,
+      };
+      handles.sender = sender;
+      handles.transceiver = transceiver;
+      this.transceivers.push(transceiver);
+      return transceiver;
+    }
+    async createOffer() { return { type: "offer", sdp: "v=0 offer" }; }
+    async setLocalDescription() { /* noop */ }
+    async setRemoteDescription() { /* noop */ }
+    addEventListener() { /* noop */ }
+    removeEventListener() { /* noop */ }
+    close() { /* noop */ }
+  }
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  return handles;
 }
 
 async function startActiveSession() {
@@ -460,6 +556,263 @@ describe("RealtimePage", () => {
     await waitFor(() => expect(getLiveResumePreview).toHaveBeenCalledWith("rts_src"));
     await waitFor(() => expect(screen.getByRole("button", { name: "会話を再開" })).toBeDisabled());
     expect(createLiveSession).not.toHaveBeenCalled();
+  });
+
+  it("negotiates video and sends camera/screen state with replaceTrack", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: true,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: true } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    vi.mocked(reportLiveVideoState).mockResolvedValue({
+      video_event: { id: 1, state: "screen", start_ms: 0, append_state: "sent", created_at: null },
+      append_status: "sent",
+    });
+    const media = installFakeVideoMedia();
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "画面共有" })).toBeInTheDocument());
+    expect(media.transceiver?.direction).toBe("sendonly");
+
+    fireEvent.click(screen.getByRole("button", { name: "画面共有" }));
+    await waitFor(() => expect(media.getDisplayMedia).toHaveBeenCalledWith({ video: true, audio: false }));
+    await waitFor(() => expect(media.sender?.replaceTrack).toHaveBeenCalledWith(media.screenTrack));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledWith(
+      "rts_1", "screen", expect.any(String)));
+    await waitFor(() => expect(screen.getByRole("button", { name: "映像を停止" })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "映像を停止" }));
+    await waitFor(() => expect(media.sender?.replaceTrack).toHaveBeenCalledWith(null));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledWith(
+      "rts_1", "off", expect.any(String)));
+    expect(media.screenTrack.stop).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "映像を停止" })).toBeNull());
+  });
+
+  it("records a stop before starting a different video source", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: true,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: true } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    vi.mocked(reportLiveVideoState).mockResolvedValue({
+      video_event: { id: 1, state: "screen", start_ms: 0, append_state: "sent", created_at: null },
+      append_status: "sent",
+    });
+    const media = installFakeVideoMedia();
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "カメラ共有" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "カメラ共有" }));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "画面共有" }));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(reportLiveVideoState).mock.calls.map((call) => call[1])).toEqual([
+      "camera", "off", "screen",
+    ]);
+    expect(media.cameraTrack.stop).toHaveBeenCalled();
+    expect(media.screenTrack.stop).not.toHaveBeenCalled();
+  });
+
+  it("keeps audio running when camera permission is denied", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: true,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: true } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    const media = installFakeVideoMedia();
+    media.denyCamera = true;
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "カメラ共有" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "カメラ共有" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    expect(reportLiveVideoState).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "映像を停止" })).toBeNull();
+    expect(screen.getByLabelText("テキスト入力")).not.toBeDisabled();
+  });
+
+  it("falls back to audio-only UI when the answer rejects video", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: false,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: false } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    installFakeVideoMedia();
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByLabelText("テキスト入力")).not.toBeDisabled());
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "カメラ共有" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "画面共有" })).toBeNull();
+  });
+
+  it("stops sharing when the browser ends the track and retries failed state reports", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: true,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: true } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    vi.mocked(reportLiveVideoState)
+      .mockRejectedValueOnce(new ApiError(502, "append_failed", { error: "append_failed" }))
+      .mockResolvedValue({
+        video_event: { id: 1, state: "off", start_ms: 0, append_state: "sent", created_at: null },
+        append_status: "sent",
+      });
+    const media = installFakeVideoMedia();
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "カメラ共有" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "カメラ共有" }));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "映像状態を再送" })).toBeInTheDocument());
+    const firstEventId = vi.mocked(reportLiveVideoState).mock.calls[0][2];
+    fireEvent.click(screen.getByRole("button", { name: "映像状態を再送" }));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(reportLiveVideoState).mock.calls[1][2]).toBe(firstEventId);
+    expect(vi.mocked(reportLiveVideoState).mock.calls[1][1]).toBe("camera");
+
+    media.cameraTrack.emitEnded();
+    await waitFor(() => expect(media.sender?.replaceTrack).toHaveBeenCalledWith(null));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledWith(
+      "rts_1", "off", expect.any(String)));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "映像を停止" })).toBeNull());
+  });
+
+  it("supersedes a failed state report with a newer transition instead of blocking it", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: true,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: true } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    vi.mocked(reportLiveVideoState)
+      .mockRejectedValueOnce(new ApiError(502, "append_failed", { error: "append_failed" }))
+      .mockResolvedValue({
+        video_event: { id: 2, state: "off", start_ms: 0, append_state: "sent", created_at: null },
+        append_status: "sent",
+      });
+    const media = installFakeVideoMedia();
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "カメラ共有" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "カメラ共有" }));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "映像を停止" }));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(reportLiveVideoState).mock.calls[1][1]).toBe("off");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "映像状態を再送" })).toBeNull());
+    expect(media.cameraTrack.stop).toHaveBeenCalled();
+  });
+
+  it("stops local video when the server rejects video state for the session", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: true,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: true } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    vi.mocked(reportLiveVideoState).mockRejectedValue(
+      new ApiError(409, "video_not_enabled", { error: "video_not_enabled" }),
+    );
+    const media = installFakeVideoMedia();
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "画面共有" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "画面共有" }));
+    await waitFor(() => expect(media.sender?.replaceTrack).toHaveBeenCalledWith(null));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "映像を停止" })).toBeNull());
+    expect(media.screenTrack.stop).toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("shows standby state on the video indicator while sharing continues", async () => {
+    vi.mocked(getLiveStatus).mockResolvedValue(baseStatus);
+    vi.mocked(createLiveSession).mockResolvedValue({
+      live_session_id: "rts_1",
+      agent_id: "agent_1",
+      agent_session_id: "asess_1",
+      openai_session_id: "live_1",
+      sdp_answer: "v=0 answer",
+      status: "active",
+      video_enabled: true,
+    } as any);
+    vi.mocked(getLiveSession).mockResolvedValue({ ...activeSnapshot, video_enabled: true } as any);
+    vi.mocked(closeLiveSession).mockResolvedValue({ status: "closed" } as any);
+    vi.mocked(reportLiveVideoState).mockResolvedValue({
+      video_event: { id: 1, state: "screen", start_ms: 0, append_state: "sent", created_at: null },
+      append_status: "sent",
+    });
+    const media = installFakeVideoMedia();
+    render(<MemoryRouter><RealtimePage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "開始" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "開始" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "画面共有" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "画面共有" }));
+    await waitFor(() => expect(reportLiveVideoState).toHaveBeenCalledTimes(1));
+    vi.mocked(getLiveSession).mockResolvedValue({
+      ...activeSnapshot, video_enabled: true, inference_state: "standby",
+    } as any);
+    await waitFor(
+      () => expect(screen.getByText(/待機中・映像共有中/)).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
+    expect(media.screenTrack.stop).not.toHaveBeenCalled();
+    expect(media.sender?.replaceTrack).not.toHaveBeenCalledWith(null);
   });
 
   it("shows no end reason while a session is active", async () => {

@@ -9,6 +9,7 @@ import { ROUTES, realtimeHistoryDetailPath, realtimeResumePath } from "../../con
 import { getApiErrorMessage } from "../../utils/error";
 import {
   agentDisplayName,
+  buildVideoTimelineMarkers,
   delegationStatusLabel,
   endReasonLabel,
   formatCallDuration,
@@ -19,6 +20,9 @@ import {
   resumeUnavailableLabel,
   roundedUsageSeconds,
   unfinishedStatusLabel,
+  videoMarkerLabel,
+  type TranscriptSegment,
+  type VideoTimelineMarker,
 } from "./realtimeFormat";
 
 function finalizationLabel(value: string | null | undefined): string {
@@ -81,6 +85,10 @@ function DelegationList({ delegations }: { delegations: LiveHistoryDelegation[] 
   );
 }
 
+type TimelineItem =
+  | { kind: "segment"; key: string; startMs: number; order: number; segment: TranscriptSegment }
+  | { kind: "video"; key: string; startMs: number; order: number; marker: VideoTimelineMarker };
+
 export default function RealtimeHistoryDetailPage() {
   const { liveSessionId } = useParams();
   const [record, setRecord] = useState<LiveHistoryRecord | null>(null);
@@ -121,6 +129,33 @@ export default function RealtimeHistoryDetailPage() {
     () => (record ? groupTranscriptFragments(record.fragments) : []),
     [record],
   );
+  const timeline = useMemo<TimelineItem[]>(() => {
+    if (!record) return [];
+    const markers = buildVideoTimelineMarkers(record.video_events ?? []);
+    const items: TimelineItem[] = [
+      ...segments.map((segment, index) => ({
+        kind: "segment" as const,
+        key: `segment-${segment.startMs}-${index}`,
+        startMs: segment.startMs,
+        order: index,
+        segment,
+      })),
+      ...markers.map((marker, index) => ({
+        kind: "video" as const,
+        key: `video-${marker.id}`,
+        startMs: marker.startMs,
+        order: index,
+        marker,
+      })),
+    ];
+    const rank = { video: 0, segment: 1 } as const;
+    items.sort((a, b) => (
+      a.startMs - b.startMs
+      || rank[a.kind] - rank[b.kind]
+      || a.order - b.order
+    ));
+    return items;
+  }, [record, segments]);
 
   if (loading) {
     return (
@@ -292,35 +327,56 @@ export default function RealtimeHistoryDetailPage() {
                 会話
               </h2>
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-                {segments.length === 0 ? (
+                {timeline.length === 0 ? (
                   <p className="text-sm text-slate-400">文字起こしはありません。</p>
                 ) : (
-                  segments.map((segment, index) => (
-                    <div
-                      key={`${segment.startMs}-${index}`}
-                      className={`flex ${segment.speaker === "user" ? "justify-end" : "justify-start"}`}
-                    >
-                      <div className={`max-w-[85%] ${segment.speaker === "user" ? "text-right" : "text-left"}`}>
-                        <p className="mb-1 text-[11px] text-slate-400">
-                          {formatDuration(Math.floor(segment.startMs / 1000))}
-                          {segment.source === "typed" && (
-                            <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
-                              テキスト
-                            </span>
-                          )}
-                        </p>
-                        <p
-                          className={`whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${
-                            segment.speaker === "user"
-                              ? "bg-blue-600 text-left text-white"
-                              : "bg-slate-100 text-slate-900"
-                          }`}
+                  timeline.map((item) => {
+                    if (item.kind === "video") {
+                      const { marker } = item;
+                      return (
+                        <div
+                          key={item.key}
+                          data-video-marker
+                          data-video-kind={marker.kind}
+                          data-video-source={marker.source ?? "off"}
+                          className="flex justify-center"
                         >
-                          {segment.text}
-                        </p>
+                          <p className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
+                            {formatDuration(Math.floor(marker.startMs / 1000))}
+                            {" "}
+                            {videoMarkerLabel(marker)}
+                          </p>
+                        </div>
+                      );
+                    }
+                    const { segment } = item;
+                    return (
+                      <div
+                        key={item.key}
+                        className={`flex ${segment.speaker === "user" ? "justify-end" : "justify-start"}`}
+                      >
+                        <div className={`max-w-[85%] ${segment.speaker === "user" ? "text-right" : "text-left"}`}>
+                          <p className="mb-1 text-[11px] text-slate-400">
+                            {formatDuration(Math.floor(segment.startMs / 1000))}
+                            {segment.source === "typed" && (
+                              <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                                テキスト
+                              </span>
+                            )}
+                          </p>
+                          <p
+                            className={`whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${
+                              segment.speaker === "user"
+                                ? "bg-blue-600 text-left text-white"
+                                : "bg-slate-100 text-slate-900"
+                            }`}
+                          >
+                            {segment.text}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </section>

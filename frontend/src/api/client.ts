@@ -2174,9 +2174,23 @@ export interface LiveStatus {
   max_session_minutes: number;
   max_queued_delegations: number;
   typed_input_max_chars: number;
+  video_enabled?: boolean;
   api_key_configured: boolean;
   voices: string[];
   instructions: LiveInstructionSettings;
+}
+
+export interface LiveVideoEvent {
+  id: number;
+  state: string;
+  start_ms: number;
+  append_state?: string | null;
+  created_at: string | null;
+}
+
+export interface LiveVideoStateResponse {
+  video_event: LiveVideoEvent | null;
+  append_status: "sent" | "failed" | "deferred" | "unchanged";
 }
 
 export interface LiveDelegation {
@@ -2200,6 +2214,7 @@ export interface LiveSessionSnapshot {
   agent_session_id: string;
   status: string;
   inference_state: string | null;
+  video_enabled?: boolean;
   finalization_state: string | null;
   usage_seconds: number | null;
   close_reason: string | null;
@@ -2220,6 +2235,7 @@ export interface LiveHistorySession {
   agent_name: string | null;
   status: string;
   inference_state: string | null;
+  video_enabled?: boolean;
   finalization_state: string | null;
   usage_seconds: number | null;
   close_reason: string | null;
@@ -2308,9 +2324,17 @@ export interface LiveSeedSnapshot {
   created_at: string | null;
 }
 
+export interface LiveHistoryVideoEvent {
+  id: number;
+  state: string;
+  start_ms: number;
+  created_at: string | null;
+}
+
 export interface LiveHistoryRecord extends LiveHistorySession {
   conversation_revision: number | null;
   fragments: LiveHistoryFragment[];
+  video_events?: LiveHistoryVideoEvent[];
   delegations: LiveHistoryDelegation[];
   settings: LiveHistorySettings;
   seed: LiveSeedSnapshot | null;
@@ -2389,6 +2413,7 @@ export function createLiveSession(payload: {
   openai_session_id: string | null;
   sdp_answer: string | null;
   status: string;
+  video_enabled?: boolean;
   resumed_from_live_session_id?: string | null;
 }> {
   return request("/api/v1/live/sessions", {
@@ -2422,6 +2447,20 @@ export function retryLiveTypedInputAppend(
   return request<LiveTypedInputResponse>(
     `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/typed-input/${encodeURIComponent(String(fragmentId))}/append`,
     { method: "POST" },
+  );
+}
+
+export function reportLiveVideoState(
+  liveSessionId: string,
+  state: "off" | "camera" | "screen",
+  clientEventId: string,
+): Promise<LiveVideoStateResponse> {
+  return request<LiveVideoStateResponse>(
+    `/api/v1/live/sessions/${encodeURIComponent(liveSessionId)}/video-state`,
+    {
+      method: "POST",
+      body: JSON.stringify({ state, client_event_id: clientEventId }),
+    },
   );
 }
 

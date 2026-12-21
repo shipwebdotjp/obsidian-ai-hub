@@ -77,11 +77,16 @@ class RealtimeConfig:
     max_session_minutes: int
     max_queued_delegations: int
     api_key: str
+    video_enabled: bool = True
     instructions: InstructionSettings = InstructionSettings()
 
     @property
     def api_key_configured(self) -> bool:
         return bool(self.api_key)
+
+    @property
+    def video_available(self) -> bool:
+        return self.video_enabled and self.model == "gpt-live-1.2"
 
     @property
     def usable(self) -> bool:
@@ -153,6 +158,7 @@ def get_realtime_config() -> RealtimeConfig:
         max_session_minutes=int(getattr(app_config, "REALTIME_MAX_SESSION_MINUTES", 60) or 60),
         max_queued_delegations=int(getattr(app_config, "REALTIME_MAX_QUEUED_DELEGATIONS", 4)),
         api_key=str(getattr(app_config, "OPENAI_API_KEY", "") or "").strip(),
+        video_enabled=bool(getattr(app_config, "REALTIME_VIDEO_ENABLED", True)),
         instructions=instructions,
     )
 

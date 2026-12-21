@@ -89,6 +89,7 @@ def list_live_sessions(*, limit: int = 20, offset: int = 0, conn=None) -> list[d
     try:
         rows = c.execute(
             f"""SELECT s.live_session_id, s.agent_id, s.status, s.inference_state,
+                      s.video_enabled,
                       s.finalization_state, s.usage_seconds, s.close_reason, s.last_error,
                       s.resumed_from_live_session_id,
                       s.created_at, s.started_at, s.ended_at,
@@ -119,7 +120,7 @@ def count_live_sessions(conn=None) -> int:
 def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, agent_id,
                         agent_session_id, model, voice, speech_eagerness, idle_timeout_s,
                         instructions=None, instructions_overrides_json=None,
-                        resumed_from_live_session_id=None, conn=None) -> dict:
+                        resumed_from_live_session_id=None, video_enabled=False, conn=None) -> dict:
     c = _conn(conn); owned = conn is None
     now = now_iso()
     try:
@@ -128,13 +129,14 @@ def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, 
                 """INSERT INTO realtime_live_sessions
                    (live_session_id,idempotency_key,owner_instance_id,openai_session_id,sdp_answer,agent_id,agent_session_id,
                     model,voice,speech_eagerness,idle_timeout_s,instructions,instructions_overrides_json,
-                    resumed_from_live_session_id,
+                    resumed_from_live_session_id,video_enabled,
                     status,inference_state,finalization_state,
                     conversation_revision,usage_seconds,created_at,updated_at)
-                   VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,? , 'creating','active','pending',0,0,?,?)""",
+                   VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,?,? , 'creating','active','pending',0,0,?,?)""",
                 (live_session_id, idempotency_key, owner_instance_id, agent_id, agent_session_id,
                  model, voice, speech_eagerness, idle_timeout_s, instructions,
-                 instructions_overrides_json, resumed_from_live_session_id, now, now),
+                 instructions_overrides_json, resumed_from_live_session_id,
+                 1 if video_enabled else 0, now, now),
             )
         if owned:
             with c: _do()
@@ -247,6 +249,113 @@ def list_fragments(live_session_id: str, conn=None) -> list[dict]:
             "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? ORDER BY start_ms ASC, id ASC",
             (live_session_id,)).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        _close(c, owned)
+
+
+def create_video_event(*, live_session_id: str, client_event_id: str, state: str,
+                       start_ms: int, append_state: str = "pending", conn=None) -> dict:
+    c = _conn(conn); owned = conn is None
+    now = now_iso()
+    try:
+        def _do() -> dict:
+            c.execute(
+                "INSERT INTO realtime_video_events "
+                "(live_session_id,client_event_id,state,start_ms,append_state,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (live_session_id, client_event_id, state, start_ms, append_state, now, now),
+            )
+            row = c.execute(
+                "SELECT * FROM realtime_video_events WHERE live_session_id=? AND client_event_id=?",
+                (live_session_id, client_event_id),
+            ).fetchone()
+            return dict(row)
+        if owned:
+            with c: return _do()
+        return _do()
+    finally:
+        _close(c, owned)
+
+
+def get_video_event(live_session_id: str, event_id: int, conn=None) -> dict | None:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute(
+            "SELECT * FROM realtime_video_events WHERE live_session_id=? AND id=?",
+            (live_session_id, event_id),
+        ).fetchone()
+        return _row(r)
+    finally:
+        _close(c, owned)
+
+
+def get_video_event_by_client_event(live_session_id: str, client_event_id: str,
+                                    conn=None) -> dict | None:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute(
+            "SELECT * FROM realtime_video_events WHERE live_session_id=? AND client_event_id=?",
+            (live_session_id, client_event_id),
+        ).fetchone()
+        return _row(r)
+    finally:
+        _close(c, owned)
+
+
+def update_video_event_append_state(live_session_id: str, event_id: int, append_state: str,
+                                    conn=None) -> None:
+    c = _conn(conn); owned = conn is None
+    now = now_iso()
+    try:
+        def _do():
+            c.execute(
+                "UPDATE realtime_video_events SET append_state=?, updated_at=? "
+                "WHERE live_session_id=? AND id=?",
+                (append_state, now, live_session_id, event_id),
+            )
+        if owned:
+            with c: _do()
+        else:
+            _do()
+    finally:
+        _close(c, owned)
+
+
+def list_video_events(live_session_id: str, conn=None) -> list[dict]:
+    c = _conn(conn); owned = conn is None
+    try:
+        rows = c.execute(
+            "SELECT * FROM realtime_video_events WHERE live_session_id=? "
+            "ORDER BY start_ms ASC, id ASC",
+            (live_session_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        _close(c, owned)
+
+
+def get_latest_video_event(live_session_id: str, conn=None) -> dict | None:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute(
+            "SELECT * FROM realtime_video_events WHERE live_session_id=? "
+            "ORDER BY id DESC LIMIT 1",
+            (live_session_id,),
+        ).fetchone()
+        return _row(r)
+    finally:
+        _close(c, owned)
+
+
+def get_last_sent_video_event(live_session_id: str, conn=None) -> dict | None:
+    c = _conn(conn); owned = conn is None
+    try:
+        r = c.execute(
+            "SELECT * FROM realtime_video_events WHERE live_session_id=? AND append_state='sent' "
+            "ORDER BY id DESC LIMIT 1",
+            (live_session_id,),
+        ).fetchone()
+        return _row(r)
     finally:
         _close(c, owned)
 

@@ -6,6 +6,7 @@ import RealtimeHistoryDetailPage from "./RealtimeHistoryDetailPage";
 import { getLiveHistoryRecord, listLiveHistory } from "../../api/client";
 import {
   agentDisplayName,
+  buildVideoTimelineMarkers,
   formatCallDuration,
   groupTranscriptFragments,
 } from "./realtimeFormat";
@@ -97,6 +98,22 @@ describe("realtime history format helpers", () => {
     expect(agentDisplayName({ agent_id: "agent_x", agent_name: "Name" }))
       .toBe("Name");
   });
+
+  it("builds video start/stop markers from state transitions sorted by time", () => {
+    expect(buildVideoTimelineMarkers([
+      { id: 4, state: "camera", start_ms: 400, created_at: null },
+      { id: 3, state: "off", start_ms: 300, created_at: null },
+      { id: 1, state: "camera", start_ms: 100, created_at: null },
+      { id: 5, state: "off", start_ms: 500, created_at: null },
+      { id: 2, state: "screen", start_ms: 200, created_at: null },
+    ])).toEqual([
+      { id: 1, kind: "start", source: "camera", startMs: 100 },
+      { id: 2, kind: "start", source: "screen", startMs: 200 },
+      { id: 3, kind: "stop", source: "screen", startMs: 300 },
+      { id: 4, kind: "start", source: "camera", startMs: 400 },
+      { id: 5, kind: "stop", source: "camera", startMs: 500 },
+    ]);
+  });
 });
 
 describe("RealtimeHistoryPage", () => {
@@ -186,6 +203,53 @@ describe("RealtimeHistoryDetailPage", () => {
     const hrefs = Array.from(container.querySelectorAll("a")).map((a) => a.getAttribute("href"));
     expect(hrefs).toContain("/hitl?run_id=hrun_1");
     expect(hrefs).toContain("/agents?session_id=asess_1");
+  });
+
+  it("renders video sharing markers interleaved with transcript segments", async () => {
+    vi.mocked(getLiveHistoryRecord).mockResolvedValue({
+      ...listSession({
+        live_session_id: "rts_video",
+        video_enabled: true,
+        delegation_count: 0,
+      }),
+      conversation_revision: 1,
+      settings: {
+        model: "gpt-live-1.2",
+        voice: "harema",
+        speech_eagerness: "medium",
+        idle_timeout_s: 60,
+        instructions: "effective instructions",
+        instructions_overrides: null,
+      },
+      fragments: [
+        fragment({ id: 1, delta: "映像を見て", start_ms: 1000, end_ms: 1500 }),
+        fragment({ id: 2, speaker: "assistant", delta: "確認します", start_ms: 2500, end_ms: 3000 }),
+      ],
+      video_events: [
+        { id: 1, state: "screen", start_ms: 500, created_at: "2026-01-01T10:00:00+00:00" },
+        { id: 2, state: "off", start_ms: 2000, created_at: "2026-01-01T10:00:02+00:00" },
+      ],
+      delegations: [],
+      seed: null,
+    } as any);
+    const { container } = render(
+      <MemoryRouter initialEntries={["/realtime/history/rts_video"]}>
+        <Routes>
+          <Route path="/realtime/history/:liveSessionId" element={<RealtimeHistoryDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getLiveHistoryRecord).toHaveBeenCalledWith("rts_video"));
+    await waitFor(() => expect(container.querySelectorAll("[data-video-marker]")).toHaveLength(2));
+    const markers = Array.from(container.querySelectorAll("[data-video-marker]"));
+    expect(markers[0].getAttribute("data-video-kind")).toBe("start");
+    expect(markers[0].getAttribute("data-video-source")).toBe("screen");
+    expect(markers[1].getAttribute("data-video-kind")).toBe("stop");
+    expect(markers[1].getAttribute("data-video-source")).toBe("screen");
+    const text = container.textContent || "";
+    expect(text.indexOf("映像を見て")).toBeGreaterThan(text.indexOf("画面共有開始"));
+    expect(text.indexOf("確認します")).toBeGreaterThan(text.indexOf("画面共有停止"));
+    expect(container.textContent).not.toContain("録画");
   });
 
   it("links eligible sessions to resume and shows parent and seed provenance", async () => {

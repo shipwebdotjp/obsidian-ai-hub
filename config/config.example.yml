@@ -316,6 +316,8 @@ realtime:
   idle_timeout_s: 60            # 5..60
   max_session_minutes: 60
   max_queued_delegations: 4
+  video:
+    enabled: true                # GPT-Live-1.2 video sharing (camera/screen, not recorded)
   # Editable parts of session.instructions. Delegation policy, Agent name,
   # transcript caveats and HITL/secret rules are fixed by the app.
   instructions:

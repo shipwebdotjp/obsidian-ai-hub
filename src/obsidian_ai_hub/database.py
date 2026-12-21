@@ -889,6 +889,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 106:
         run_migration_v107(conn)
 
+    if current_version <= 107:
+        run_migration_v108(conn)
+
     return conn
 
 
@@ -4978,4 +4981,43 @@ def run_migration_v107(conn: sqlite3.Connection) -> None:
             "ON realtime_session_seeds(source_live_session_id);"
         )
     conn.execute("PRAGMA user_version = 107;")
+    conn.commit()
+
+
+def run_migration_v108(conn: sqlite3.Connection) -> None:
+    """Add negotiated video flag and video-state transition records (v108)."""
+    session_cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
+    }
+    if session_cols and "video_enabled" not in session_cols:
+        try:
+            conn.execute(
+                "ALTER TABLE realtime_live_sessions ADD COLUMN video_enabled INTEGER NOT NULL DEFAULT 0;"
+            )
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+            conn.rollback()
+    if session_cols:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS realtime_video_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                live_session_id TEXT NOT NULL
+                    REFERENCES realtime_live_sessions(live_session_id) ON DELETE CASCADE,
+                client_event_id TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('off', 'camera', 'screen')),
+                start_ms INTEGER NOT NULL,
+                append_state TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (append_state IN ('pending', 'sent', 'failed', 'deferred')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(live_session_id, client_event_id)
+            );
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_video_events_live "
+            "ON realtime_video_events(live_session_id, start_ms, id);"
+        )
+    conn.execute("PRAGMA user_version = 108;")
     conn.commit()

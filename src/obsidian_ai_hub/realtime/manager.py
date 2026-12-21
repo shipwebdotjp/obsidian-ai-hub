@@ -14,7 +14,12 @@ from obsidian_ai_hub.realtime import seed as seed_mod
 from obsidian_ai_hub.realtime import store as rt_store
 from obsidian_ai_hub.realtime.client import CreateFailed, CreateOutcomeUnknown, OpenAILiveClient
 from obsidian_ai_hub.realtime.config import RealtimeConfig, get_realtime_config, resolve_session_settings
-from obsidian_ai_hub.realtime.instructions import TASK_VOICE_NOTE, build_live_instructions
+from obsidian_ai_hub.realtime.instructions import (
+    TASK_VOICE_NOTE,
+    build_live_instructions,
+    video_state_instruction,
+)
+from obsidian_ai_hub.realtime.sdp import answer_accepts_video, parse_video_offer
 from obsidian_ai_hub.runs.instance import get_instance_id
 
 logger = logging.getLogger(__name__)
@@ -28,6 +33,7 @@ POLLING_TIMEOUT_S = 90.0
 COMMENTARY_CHUNK_CHARS = 600
 TYPED_INPUT_MAX_CHARS = 400
 TYPED_INPUT_APPEND_PREFIX = "画面から入力されたテキスト:\n"
+VIDEO_STATES = ("off", "camera", "screen")
 
 
 class RealtimeUnavailable(Exception):
@@ -68,6 +74,20 @@ class SessionNotActive(Exception):
     def __init__(self, status: str):
         super().__init__("session_not_active")
         self.status = status
+
+
+class VideoNotEnabled(Exception):
+    pass
+
+
+class VideoStateConflict(Exception):
+    pass
+
+
+class InvalidVideoState(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 def normalize_typed_text(raw: str) -> str:
@@ -152,6 +172,7 @@ class RealtimeManager:
         self._watchdog_task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
         self._typed_lock = asyncio.Lock()
+        self._video_lock = asyncio.Lock()
 
     # -- client -----------------------------------------------------------
     def _client(self, cfg: RealtimeConfig):
@@ -175,6 +196,14 @@ class RealtimeManager:
                     resume_from_live_session_id or None):
                 raise IdempotencyConflict("idempotency_key already used for another resume source")
             return existing_early
+
+        video_offer = parse_video_offer(sdp_offer)
+        if video_offer.has_video:
+            if not cfg.video_available:
+                raise InvalidRequest("video offers are not supported")
+            if not video_offer.valid:
+                raise InvalidRequest("invalid_video_offer")
+        requested_video = video_offer.has_video and video_offer.valid
 
         agent = await asyncio.to_thread(agent_store.get_agent, agent_id)
 
@@ -206,6 +235,7 @@ class RealtimeManager:
         instruction_text = build_live_instructions(
             str(agent.get("name") or ""),
             settings.instructions,
+            video_enabled=cfg.video_available,
         )
         raw_instruction_overrides = (overrides or {}).get("instructions")
         instruction_overrides_json = (
@@ -246,6 +276,7 @@ class RealtimeManager:
                             instructions=instruction_text,
                             instructions_overrides_json=instruction_overrides_json,
                             resumed_from_live_session_id=resume_from_live_session_id or None,
+                            video_enabled=False,
                             conn=conn)
                         if resume_seed is not None:
                             rt_store.create_seed_snapshot(
@@ -309,9 +340,11 @@ class RealtimeManager:
                                     status="failed", last_error="create_failed")
             raise CreateFailed(str(exc)) from exc
 
+        negotiated_video = requested_video and answer_accepts_video(sdp_answer)
         await asyncio.to_thread(rt_store.update_live_session, live_session_id,
                                 status="starting", openai_session_id=openai_session_id,
-                                sdp_answer=sdp_answer)
+                                sdp_answer=sdp_answer,
+                                video_enabled=1 if negotiated_video else 0)
 
         runtime = _SessionRuntime(live_session_id)
         async with self._lock:
@@ -470,6 +503,7 @@ class RealtimeManager:
                 await asyncio.to_thread(rt_store.update_live_session, live_session_id, inference_state="standby", last_event_at=rt_store.now_iso())
             elif etype == "session.resumed":
                 await asyncio.to_thread(rt_store.update_live_session, live_session_id, inference_state="active", last_event_at=rt_store.now_iso())
+                await self._reassert_video_state(live_session_id)
             elif etype == "session.usage.updated":
                 usage = getattr(event, "usage", None)
                 seconds = float(getattr(usage, "seconds", 0) or 0) if usage else 0.0
@@ -864,6 +898,90 @@ class RealtimeManager:
         except Exception as exc:
             logger.warning("realtime %s.append failed for %s: %s", kind, delegation_id, type(exc).__name__)
             return False
+
+    # -- video state ---------------------------------------------------------
+    async def _append_instructions(self, live_session_id: str, content: str, *,
+                                   event_id: str) -> bool:
+        runtime = self._runtimes.get(live_session_id)
+        if runtime is None or runtime.connection is None:
+            return False
+        try:
+            await runtime.connection.session.instructions.append(
+                content=content, delegation_id=None, event_id=event_id)
+            return True
+        except Exception as exc:
+            logger.warning("realtime instructions.append failed for %s: %s",
+                           live_session_id, type(exc).__name__)
+            return False
+
+    async def notify_video_state(self, live_session_id: str, *, state: str,
+                                 client_event_id: str) -> tuple[dict | None, str]:
+        if state not in VIDEO_STATES:
+            raise InvalidVideoState("invalid_video_state")
+        if not client_event_id or len(client_event_id) > 128:
+            raise InvalidVideoState("invalid_client_event_id")
+        async with self._video_lock:
+            live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+            if live is None:
+                raise AgentNotFound(live_session_id)
+            if live["status"] != "active":
+                raise SessionNotActive(live["status"])
+            if not bool(live.get("video_enabled")):
+                raise VideoNotEnabled()
+            existing = await asyncio.to_thread(
+                rt_store.get_video_event_by_client_event, live_session_id, client_event_id)
+            if existing is not None:
+                if existing["state"] != state:
+                    raise VideoStateConflict()
+                event = existing
+            else:
+                latest = await asyncio.to_thread(rt_store.get_latest_video_event, live_session_id)
+                previous_state = latest["state"] if latest is not None else "off"
+                if previous_state == state:
+                    return None, "unchanged"
+                start_ms = _session_elapsed_ms(live)
+                event = await asyncio.to_thread(
+                    rt_store.create_video_event, live_session_id=live_session_id,
+                    client_event_id=client_event_id, state=state, start_ms=start_ms)
+            if event["append_state"] in ("sent", "deferred"):
+                return event, event["append_state"]
+            if live.get("inference_state") == "standby":
+                await asyncio.to_thread(rt_store.update_video_event_append_state,
+                                        live_session_id, event["id"], "deferred")
+                updated = await asyncio.to_thread(
+                    rt_store.get_video_event, live_session_id, event["id"])
+                return updated or event, "deferred"
+            ok = await self._append_instructions(
+                live_session_id, video_state_instruction(state),
+                event_id=f"video:{live_session_id}:{event['id']}")
+            append_state = "sent" if ok else "failed"
+            await asyncio.to_thread(rt_store.update_video_event_append_state,
+                                    live_session_id, event["id"], append_state)
+            updated = await asyncio.to_thread(
+                rt_store.get_video_event, live_session_id, event["id"])
+            return updated or event, append_state
+
+    async def _reassert_video_state(self, live_session_id: str) -> None:
+        async with self._video_lock:
+            live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+            if (not live or live["status"] != "active"
+                    or live.get("inference_state") != "active"
+                    or not bool(live.get("video_enabled"))):
+                return
+            latest = await asyncio.to_thread(rt_store.get_latest_video_event, live_session_id)
+            if latest is None:
+                return
+            last_sent = await asyncio.to_thread(
+                rt_store.get_last_sent_video_event, live_session_id)
+            last_sent_state = last_sent["state"] if last_sent else "off"
+            if latest["state"] == last_sent_state:
+                return
+            ok = await self._append_instructions(
+                live_session_id, video_state_instruction(latest["state"]),
+                event_id=f"video:{live_session_id}:{latest['id']}")
+            await asyncio.to_thread(
+                rt_store.update_video_event_append_state, live_session_id,
+                latest["id"], "sent" if ok else "failed")
 
     # -- typed input ----------------------------------------------------------
     async def _append_typed_fragment(self, live_session_id: str, fragment: dict) -> tuple[dict, str]:

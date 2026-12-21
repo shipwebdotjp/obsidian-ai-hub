@@ -77,6 +77,7 @@ class FakeLiveClient:
         self.fail_unknown = fail_unknown
         self.fail_append = False
         self.created_configs = []
+        self.answer_sdp = "v=0 answer"
 
     async def create_webrtc_session(self, session_config, sdp_offer):
         self.created_configs.append((session_config, sdp_offer))
@@ -84,7 +85,7 @@ class FakeLiveClient:
             raise CreateOutcomeUnknown("timeout")
         count = len(self.created_configs)
         session_id = "live_test123" if count == 1 else f"live_test123_{count}"
-        return session_id, "v=0 answer"
+        return session_id, self.answer_sdp
 
     def connect_sideband(self, session_id):
         return _FakeCM(self)
@@ -126,6 +127,7 @@ def test_status_requires_auth_and_hides_secrets(client):
     assert data["model"] == "gpt-live-1.2"
     assert data["api_key_configured"] is True
     assert data["typed_input_max_chars"] == 400
+    assert data["video_enabled"] is True
     assert "sk-test" not in str(data)
     assert "harema" in data["voices"] and "shida" in data["voices"]
     assert set(data["instructions"]) >= {
@@ -163,10 +165,54 @@ def test_create_session_happy_and_idempotent_replay(client, auth, fake_client):
     assert res4.json()["finalization_state"] == "confirmed"
 
 
-def test_create_session_validation(client, auth):
+def _video_offer_sdp(*, direction: str = "a=sendonly", codec: str = "H264/90000") -> str:
+    return (
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=sendrecv\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+        f"a=rtpmap:96 {codec}\r\n"
+        f"{direction}\r\n"
+    )
+
+
+def _video_answer_sdp(*, port: str = "9", direction: str = "a=recvonly") -> str:
+    return (
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=sendrecv\r\n"
+        f"m=video {port} UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=rtpmap:96 H264/90000\r\n"
+        f"{direction}\r\n"
+    )
+
+
+def test_create_session_validation(client, auth, monkeypatch):
     agent_id = _make_agent(client, auth)
     res = client.post("/api/v1/live/sessions", json={
-        "agent_id": agent_id, "sdp_offer": "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n...", "idempotency_key": "kv"}, headers=auth)
+        "agent_id": agent_id,
+        "sdp_offer": _video_offer_sdp(direction="a=recvonly"),
+        "idempotency_key": "kv-no-sendonly"}, headers=auth)
+    assert res.status_code == 400
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id,
+        "sdp_offer": _video_offer_sdp(codec="VP8/90000"),
+        "idempotency_key": "kv-no-h264"}, headers=auth)
+    assert res.status_code == 400
+    mixed_offer = (
+        "v=0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 95\r\n"
+        "a=rtpmap:95 VP8/90000\r\n"
+        "a=sendonly\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=rtpmap:96 H264/90000\r\n"
+        "a=sendrecv\r\n"
+    )
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": mixed_offer,
+        "idempotency_key": "kv-mixed-video"}, headers=auth)
     assert res.status_code == 400
     res = client.post("/api/v1/live/sessions", json={
         "agent_id": "agent_missing", "sdp_offer": "v=0", "idempotency_key": "k404"}, headers=auth)
@@ -174,6 +220,13 @@ def test_create_session_validation(client, auth):
     res = client.post("/api/v1/live/sessions", json={
         "agent_id": agent_id, "sdp_offer": "v=0"}, headers=auth)
     assert res.status_code == 422
+
+    monkeypatch.setattr(app_config, "REALTIME_VIDEO_ENABLED", False)
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": _video_offer_sdp(), "idempotency_key": "kv-disabled"},
+        headers=auth)
+    assert res.status_code == 400
+    assert rt_store.get_by_idempotency("kv-disabled") is None
 
 
 def test_create_outcome_unknown_is_recorded_without_retry(client, auth, fake_client):
@@ -335,7 +388,7 @@ def test_create_session_rejects_invalid_settings_overrides(client, auth, fake_cl
 def test_migration_v104_adds_instruction_columns_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
         }
@@ -350,7 +403,7 @@ def test_migration_v104_adds_instruction_columns_idempotently():
 def test_migration_v106_adds_fragment_source_and_append_state_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_transcript_fragments);").fetchall()
         }
@@ -449,6 +502,7 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
         "agent_name": "History Agent",
         "status": "closed",
         "inference_state": "active",
+        "video_enabled": False,
         "finalization_state": "confirmed",
         "usage_seconds": 12.6,
         "close_reason": "close_requested",
@@ -488,6 +542,8 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
     assert rec["delegation_count"] == 1
     assert rec["conversation_revision"] == 1
     assert rec["seed"] is None
+    assert rec["video_enabled"] is False
+    assert rec["video_events"] == []
     assert rec["resumed_from_live_session_id"] is None
     assert rec["resume_eligible"] is True
     assert rec["resume_unavailable_reason"] is None
@@ -939,7 +995,7 @@ def _patch_seed_results(monkeypatch, results):
 def test_migration_v107_adds_resume_provenance_and_seed_snapshots_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
         session_cols = {
             row["name"] for row in conn.execute(
                 "PRAGMA table_info(realtime_live_sessions);").fetchall()
@@ -962,6 +1018,218 @@ def test_migration_v107_adds_resume_provenance_and_seed_snapshots_idempotently()
         assert conn.execute("PRAGMA user_version;").fetchone()[0] == 107
     finally:
         conn.close()
+
+
+def test_migration_v108_adds_video_enabled_and_video_events_idempotently():
+    conn = get_db_connection()
+    try:
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
+        session_cols = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(realtime_live_sessions);").fetchall()
+        }
+        event_cols = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(realtime_video_events);").fetchall()
+        }
+        assert "video_enabled" in session_cols
+        assert {"id", "live_session_id", "client_event_id", "state", "start_ms",
+                "append_state", "created_at", "updated_at"} <= event_cols
+        from obsidian_ai_hub import database
+        database.run_migration_v108(conn)
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
+    finally:
+        conn.close()
+
+
+def test_video_offer_negotiation_answer_fallback_and_model_capability(
+        client, auth, fake_client, monkeypatch):
+    agent_id = _make_agent(client, auth, name="Video Agent")
+    fake_client.answer_sdp = _video_answer_sdp()
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": _video_offer_sdp(),
+        "idempotency_key": "k-video-ok"}, headers=auth)
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["video_enabled"] is True
+    live_id = body["live_session_id"]
+    snap = client.get(f"/api/v1/live/sessions/{live_id}", headers=auth).json()
+    assert snap["video_enabled"] is True
+    history = client.get("/api/v1/live/sessions", headers=auth).json()
+    row = next(s for s in history["sessions"] if s["live_session_id"] == live_id)
+    assert row["video_enabled"] is True
+    assert client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth).status_code == 200
+
+    fake_client.answer_sdp = _video_answer_sdp(port="0")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": _video_offer_sdp(),
+        "idempotency_key": "k-video-rejected"}, headers=auth)
+    assert res.status_code == 201, res.text
+    assert res.json()["video_enabled"] is False
+    live_id = res.json()["live_session_id"]
+    assert rt_store.get_live_session(live_id)["video_enabled"] == 0
+    assert client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth).status_code == 200
+
+    fake_client.answer_sdp = "v=0 answer"
+    all_rejected_offer = (
+        "v=0\r\n"
+        "m=video 0 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=rtpmap:96 H264/90000\r\n"
+        "a=sendonly\r\n"
+    )
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": all_rejected_offer,
+        "idempotency_key": "k-video-port0"}, headers=auth)
+    assert res.status_code == 201, res.text
+    assert res.json()["video_enabled"] is False
+    live_id = res.json()["live_session_id"]
+    assert client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth).status_code == 200
+
+    monkeypatch.setattr(app_config, "REALTIME_MODEL", "gpt-live-1.0")
+    status = client.get("/api/v1/live/status", headers=auth).json()
+    assert status["video_enabled"] is False
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": _video_offer_sdp(),
+        "idempotency_key": "k-video-model"}, headers=auth)
+    assert res.status_code == 400
+    assert rt_store.get_by_idempotency("k-video-model") is None
+
+
+def test_video_sharing_state_instructions_standby_retry_and_record(
+        client, auth, fake_client):
+    fake_client.answer_sdp = _video_answer_sdp()
+    agent_id = _make_agent(client, auth, name="Video State Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": _video_offer_sdp(),
+        "idempotency_key": "k-video-state"}, headers=auth)
+    assert res.status_code == 201, res.text
+    live_id = res.json()["live_session_id"]
+    _activate_live(client, auth, fake_client, live_id)
+
+    def instructions():
+        return [a for a in fake_client.appends if a[0] == "instructions"]
+
+    # Initial state is off: an off notification is a no-op with no marker/append.
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "off", "client_event_id": "vce-0"}, headers=auth)
+    assert res.status_code == 200, res.text
+    assert res.json()["append_status"] == "unchanged"
+    assert res.json()["video_event"] is None
+    assert rt_store.list_video_events(live_id) == []
+    assert instructions() == []
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "camera", "client_event_id": "vce-1"}, headers=auth)
+    assert res.status_code == 200, res.text
+    first_event = res.json()["video_event"]
+    assert res.json()["append_status"] == "sent"
+    assert first_event["state"] == "camera"
+    assert len(instructions()) == 1
+    kind, delegation_id, content, event_id = instructions()[0]
+    assert kind == "instructions"
+    assert delegation_id is None
+    assert content
+    assert event_id == f"video:{live_id}:{first_event['id']}"
+
+    # Same client_event_id replay does not record or append twice.
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "camera", "client_event_id": "vce-1"}, headers=auth)
+    assert res.status_code == 200
+    assert res.json()["video_event"]["id"] == first_event["id"]
+    assert len(instructions()) == 1
+    assert len(rt_store.list_video_events(live_id)) == 1
+
+    # Same key with another state is rejected.
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "screen", "client_event_id": "vce-1"}, headers=auth)
+    assert res.status_code == 409
+    assert res.json()["error"] == "video_state_conflict"
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "bogus", "client_event_id": "vce-bad"}, headers=auth)
+    assert res.status_code == 400
+    assert res.json()["error"] == "invalid_video_state"
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "screen", "client_event_id": "vce-2"}, headers=auth)
+    assert res.status_code == 200, res.text
+    assert res.json()["append_status"] == "sent"
+    assert len(instructions()) == 2
+
+    # State changes during standby are recorded and deferred until resume.
+    fake_client.events.append(SimpleNamespace(type="session.paused", event_id="ev-video-paused"))
+    _wait_snapshot(client, auth, live_id, lambda s: s["inference_state"] == "standby")
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "off", "client_event_id": "vce-3"}, headers=auth)
+    assert res.status_code == 200, res.text
+    assert res.json()["append_status"] == "deferred"
+    off_event = res.json()["video_event"]
+    assert len(instructions()) == 2
+    assert rt_store.get_video_event(live_id, off_event["id"])["append_state"] == "deferred"
+
+    fake_client.events.append(SimpleNamespace(type="session.resumed", event_id="ev-video-resumed"))
+    _wait_snapshot(client, auth, live_id, lambda s: s["inference_state"] == "active")
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and len(instructions()) < 3:
+        time.sleep(0.05)
+    assert len(instructions()) == 3
+    assert instructions()[-1][3] == f"video:{live_id}:{off_event['id']}"
+    assert rt_store.get_video_event(live_id, off_event["id"])["append_state"] == "sent"
+
+    # Append failure keeps the saved event; retrying the same key appends once.
+    fake_client.fail_append = True
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "camera", "client_event_id": "vce-4"}, headers=auth)
+    assert res.status_code == 502
+    assert res.json()["error"] == "append_failed"
+    retry_event = res.json()["video_event"]
+    assert retry_event["append_state"] == "failed"
+    assert len(instructions()) == 3
+    fake_client.fail_append = False
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "camera", "client_event_id": "vce-4"}, headers=auth)
+    assert res.status_code == 200
+    assert res.json()["append_status"] == "sent"
+    assert res.json()["video_event"]["id"] == retry_event["id"]
+    assert len(instructions()) == 4
+    assert instructions()[-1][3] == f"video:{live_id}:{retry_event['id']}"
+    assert [e["state"] for e in rt_store.list_video_events(live_id)] == [
+        "camera", "screen", "off", "camera"]
+
+    record = client.get(f"/api/v1/live/sessions/{live_id}/record", headers=auth).json()
+    assert record["video_enabled"] is True
+    assert [e["state"] for e in record["video_events"]] == ["camera", "screen", "off", "camera"]
+    assert all("append_state" not in e for e in record["video_events"])
+    assert client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth).status_code == 200
+
+
+def test_video_state_requires_active_video_session(client, auth, fake_client):
+    agent_id = _make_agent(client, auth, name="Audio Only Agent")
+    res = client.post("/api/v1/live/sessions", json={
+        "agent_id": agent_id, "sdp_offer": "v=0 offer", "idempotency_key": "k-video-audio"},
+        headers=auth)
+    assert res.status_code == 201, res.text
+    live_id = res.json()["live_session_id"]
+    assert res.json()["video_enabled"] is False
+
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "camera", "client_event_id": "vce-audio"}, headers=auth)
+    assert res.status_code == 409
+    assert res.json()["error"] == "session_not_active"
+
+    _activate_live(client, auth, fake_client, live_id)
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "camera", "client_event_id": "vce-audio"}, headers=auth)
+    assert res.status_code == 409
+    assert res.json()["error"] == "video_not_enabled"
+    assert client.post("/api/v1/live/sessions/rts_missing/video-state", json={
+        "state": "camera", "client_event_id": "vce-missing"}, headers=auth).status_code == 404
+
+    assert client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth).status_code == 200
+    res = client.post(f"/api/v1/live/sessions/{live_id}/video-state", json={
+        "state": "camera", "client_event_id": "vce-closed"}, headers=auth)
+    assert res.status_code == 409
+    assert res.json()["error"] == "session_not_active"
 
 
 def test_resume_preview_includes_transcript_delegation_and_unfinished(

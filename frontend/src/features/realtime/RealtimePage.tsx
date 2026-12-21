@@ -10,6 +10,7 @@ import {
   getLiveSession,
   getLiveStatus,
   listAgents,
+  reportLiveVideoState,
   retryLiveTypedInputAppend,
   submitLiveTypedInput,
   type LiveDelegation,
@@ -197,6 +198,23 @@ function typedInputErrorMessage(e: unknown, maxChars: number): string {
   return fallback;
 }
 
+type VideoSource = "off" | "camera" | "screen";
+
+interface VideoReportPayload {
+  state: VideoSource;
+  clientEventId: string;
+}
+
+function videoErrorMessage(e: unknown, fallback: string): string {
+  if (e instanceof ApiError) {
+    const body = e.body as { error?: string } | null;
+    if (body?.error === "append_failed") {
+      return "映像の状態を音声アシスタントに通知できませんでした。再送できます。";
+    }
+  }
+  return fallback;
+}
+
 function statusLabel(snapshot: LiveSessionSnapshot | null, phase: "idle" | "starting" | "active" | "closing"): string {
   if (phase === "starting") return "接続中";
   if (phase === "closing") return "終了中";
@@ -354,12 +372,26 @@ export default function RealtimePage() {
   const [resumeLoading, setResumeLoading] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [resumeAppliedId, setResumeAppliedId] = useState<string | null>(null);
+  const [videoSource, setVideoSource] = useState<VideoSource>("off");
+  const [videoNegotiated, setVideoNegotiated] = useState(false);
+  const [videoNotice, setVideoNotice] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoBusy, setVideoBusy] = useState(false);
+  const [videoRetryPayload, setVideoRetryPayload] = useState<VideoReportPayload | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const channelRef = useRef<RTCDataChannel | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const liveIdRef = useRef<string | null>(null);
+  const videoTransceiverRef = useRef<RTCRtpTransceiver | null>(null);
+  const videoStreamRef = useRef<MediaStream | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const videoEndedHandlerRef = useRef<(() => void) | null>(null);
+  const videoReportQueueRef = useRef<VideoReportPayload[]>([]);
+  const videoFailedPayloadRef = useRef<VideoReportPayload | null>(null);
+  const videoReportRunningRef = useRef(false);
+  const videoSessionEpochRef = useRef(0);
   const mutePendingRef = useRef<Map<string, boolean>>(new Map());
   const muteTimersRef = useRef<Map<string, number>>(new Map());
   const attemptRef = useRef(0);
@@ -379,6 +411,15 @@ export default function RealtimePage() {
   const typedEditable = phase === "active" && snapshot?.status === "active";
   const typedMaxChars = liveStatus?.typed_input_max_chars ?? DEFAULT_TYPED_INPUT_MAX_CHARS;
   const typedLength = [...typedText.trim()].length;
+  const videoShareAvailable =
+    phase === "active" && videoNegotiated && snapshot?.status === "active";
+  const canShareCamera = videoShareAvailable
+    && typeof navigator !== "undefined"
+    && Boolean(navigator.mediaDevices?.getUserMedia);
+  const canShareScreen = videoShareAvailable
+    && typeof navigator !== "undefined"
+    && Boolean(navigator.mediaDevices?.getDisplayMedia);
+  const videoLabel = videoSource === "camera" ? "カメラ" : "画面";
 
   const resetTypedState = useCallback(() => {
     setTypedText("");
@@ -388,6 +429,122 @@ export default function RealtimePage() {
     setTypedRetrying(false);
     setTypedUnknownRetry(null);
   }, []);
+
+  const resetVideoReporting = useCallback(() => {
+    videoSessionEpochRef.current += 1;
+    videoReportQueueRef.current = [];
+    videoFailedPayloadRef.current = null;
+    videoReportRunningRef.current = false;
+    setVideoRetryPayload(null);
+    setVideoError(null);
+    setVideoBusy(false);
+  }, []);
+
+  const stopLocalVideo = useCallback(() => {
+    const track = videoTrackRef.current;
+    const handler = videoEndedHandlerRef.current;
+    if (track && handler) {
+      track.removeEventListener?.("ended", handler);
+    }
+    videoStreamRef.current?.getTracks().forEach((t) => {
+      try { t.stop(); } catch { /* ignore */ }
+    });
+    videoStreamRef.current = null;
+    videoTrackRef.current = null;
+    videoEndedHandlerRef.current = null;
+  }, []);
+
+  const detachVideoTrack = useCallback(async () => {
+    const sender = videoTransceiverRef.current?.sender;
+    if (!sender) return;
+    try {
+      await sender.replaceTrack(null);
+    } catch { /* ignore */ }
+  }, []);
+
+  const processVideoReportQueue = useCallback(async () => {
+    if (videoReportRunningRef.current) return;
+    const epoch = videoSessionEpochRef.current;
+    videoReportRunningRef.current = true;
+    try {
+      while (videoReportQueueRef.current.length > 0) {
+        const payload = videoReportQueueRef.current[0];
+        const liveId = liveIdRef.current;
+        if (!liveId) {
+          videoReportQueueRef.current = [];
+          break;
+        }
+        try {
+          await reportLiveVideoState(liveId, payload.state, payload.clientEventId);
+          if (videoSessionEpochRef.current !== epoch) return;
+          videoReportQueueRef.current.shift();
+          if (videoFailedPayloadRef.current?.clientEventId === payload.clientEventId) {
+            videoFailedPayloadRef.current = null;
+          }
+          setVideoRetryPayload(null);
+          setVideoError(null);
+        } catch (e) {
+          if (videoSessionEpochRef.current !== epoch) return;
+          if (liveIdRef.current !== liveId) break;
+          const failedPayload = videoReportQueueRef.current.shift();
+          const code = e instanceof ApiError
+            ? String((e.body as { error?: string } | null)?.error || "")
+            : "";
+          if (code === "session_not_active" || code === "video_not_enabled") {
+            videoReportQueueRef.current = [];
+            videoFailedPayloadRef.current = null;
+            setVideoRetryPayload(null);
+            void detachVideoTrack();
+            stopLocalVideo();
+            setVideoSource("off");
+            setVideoNegotiated(false);
+            setVideoError(videoErrorMessage(e, "映像の状態を通知できませんでした。"));
+            break;
+          }
+          if (videoReportQueueRef.current.length > 0) {
+            // A newer transition is already queued and supersedes this failed
+            // notification; keep draining rather than blocking the latest state.
+            continue;
+          }
+          if (failedPayload) {
+            videoFailedPayloadRef.current = failedPayload;
+            setVideoRetryPayload(failedPayload);
+          }
+          setVideoError(videoErrorMessage(e, "映像の状態を音声アシスタントに通知できませんでした。"));
+          break;
+        }
+      }
+    } finally {
+      if (videoSessionEpochRef.current === epoch) {
+        videoReportRunningRef.current = false;
+      }
+    }
+  }, [detachVideoTrack, stopLocalVideo]);
+
+  const enqueueVideoState = useCallback((state: VideoSource) => {
+    const liveId = liveIdRef.current;
+    if (!liveId) return;
+    if (videoFailedPayloadRef.current) {
+      videoFailedPayloadRef.current = null;
+      setVideoRetryPayload(null);
+      setVideoError(null);
+    }
+    const clientEventId = crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    videoReportQueueRef.current.push({ state, clientEventId });
+    void processVideoReportQueue();
+  }, [processVideoReportQueue]);
+
+  const retryVideoReport = useCallback(() => {
+    const failed = videoFailedPayloadRef.current;
+    if (failed) {
+      videoFailedPayloadRef.current = null;
+      videoReportQueueRef.current.unshift(failed);
+    }
+    setVideoError(null);
+    void processVideoReportQueue();
+  }, [processVideoReportQueue]);
 
   useEffect(() => {
     let cancelled = false;
@@ -480,6 +637,13 @@ export default function RealtimePage() {
     mutePendingRef.current.clear();
     muteTimersRef.current.forEach((t) => window.clearTimeout(t));
     muteTimersRef.current.clear();
+    stopLocalVideo();
+    void detachVideoTrack();
+    videoTransceiverRef.current = null;
+    resetVideoReporting();
+    setVideoNotice(null);
+    setVideoSource("off");
+    setVideoNegotiated(false);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     try { channelRef.current?.close(); } catch { /* ignore */ }
@@ -488,7 +652,7 @@ export default function RealtimePage() {
     pcRef.current = null;
     if (audioRef.current) audioRef.current.srcObject = null;
     startedRef.current = false;
-  }, []);
+  }, [detachVideoTrack, resetVideoReporting, stopLocalVideo]);
 
   useEffect(() => {
     if (phase !== "closing") return;
@@ -588,6 +752,10 @@ export default function RealtimePage() {
     setSnapshot(null);
     setCaptions([]);
     resetTypedState();
+    resetVideoReporting();
+    setVideoNotice(null);
+    setVideoNegotiated(false);
+    setVideoSource("off");
     setPhase("starting");
     try {
       const previousId = sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -634,6 +802,10 @@ export default function RealtimePage() {
       channelRef.current = channel;
       channel.onmessage = handleChannelMessage;
       stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
+      const videoRequested = Boolean(liveStatus?.video_enabled && typeof pc.addTransceiver === "function");
+      if (videoRequested) {
+        videoTransceiverRef.current = pc.addTransceiver("video", { direction: "sendonly" });
+      }
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -688,6 +860,14 @@ export default function RealtimePage() {
       setCaptions([]);
       setSnapshot(null);
       setMuted(false);
+      if (created.video_enabled === true) {
+        setVideoNegotiated(true);
+      } else {
+        setVideoNegotiated(false);
+        if (videoRequested) {
+          setVideoNotice("映像共有を利用できないため、音声のみで接続しています。");
+        }
+      }
       setPhase("active");
       if (resumeSourceId) {
         const next = new URLSearchParams(searchParams);
@@ -726,9 +906,9 @@ export default function RealtimePage() {
         setError(getErrorMessage(e, "エラーが発生しました。"));
       }
     }
-  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, phase,
-      resetTypedState, resumeFrom, resumeLoading, resumePreview, resumeReady,
-      searchParams, setSearchParams, settings]);
+  }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, liveStatus,
+      phase, resetTypedState, resetVideoReporting, resumeFrom, resumeLoading,
+      resumePreview, resumeReady, searchParams, setSearchParams, settings]);
 
   const end = useCallback(async () => {
     const attempt = ++attemptRef.current;
@@ -854,6 +1034,99 @@ export default function RealtimePage() {
       setError("ミュート状態を変更できませんでした。");
     }
   }, [muted]);
+
+  const stopVideoSharing = useCallback(async () => {
+    const liveId = liveIdRef.current;
+    const hasSender = Boolean(videoTransceiverRef.current?.sender);
+    setVideoError(null);
+    await detachVideoTrack();
+    stopLocalVideo();
+    setVideoSource("off");
+    if (liveId && hasSender) enqueueVideoState("off");
+  }, [detachVideoTrack, enqueueVideoState, stopLocalVideo]);
+
+  const startVideoSource = useCallback(async (source: "camera" | "screen") => {
+    const liveId = liveIdRef.current;
+    const sender = videoTransceiverRef.current?.sender;
+    if (!liveId || !sender || !videoNegotiated || phase !== "active" || videoBusy) return;
+    const epoch = videoSessionEpochRef.current;
+    setVideoError(null);
+    setVideoBusy(true);
+    let acquired: MediaStream | null = null;
+    try {
+      if (source === "camera") {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("getUserMedia unavailable");
+        acquired = await navigator.mediaDevices.getUserMedia({ video: true });
+      } else {
+        if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("getDisplayMedia unavailable");
+        acquired = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      }
+      const stream = acquired;
+      if (videoSessionEpochRef.current !== epoch || liveIdRef.current !== liveId) {
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+        return;
+      }
+      const [track] = stream.getVideoTracks();
+      if (!track) {
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+        throw new Error("video track unavailable");
+      }
+      await sender.replaceTrack(track);
+      if (videoSessionEpochRef.current !== epoch || liveIdRef.current !== liveId) {
+        try { await sender.replaceTrack(null); } catch { /* ignore */ }
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+        return;
+      }
+      // Replace the previous source only after the new track is accepted by the sender.
+      const previousTrack = videoTrackRef.current;
+      const hadPreviousSource = Boolean(previousTrack);
+      const previousHandler = videoEndedHandlerRef.current;
+      if (previousTrack && previousHandler) {
+        previousTrack.removeEventListener?.("ended", previousHandler);
+      }
+      videoStreamRef.current?.getTracks().forEach((t) => {
+        try { t.stop(); } catch { /* ignore */ }
+      });
+      const onEnded = () => {
+        if (videoSessionEpochRef.current !== epoch) return;
+        if (videoTrackRef.current !== track) return;
+        stopLocalVideo();
+        void detachVideoTrack();
+        setVideoSource("off");
+        enqueueVideoState("off");
+      };
+      videoStreamRef.current = stream;
+      videoTrackRef.current = track;
+      videoEndedHandlerRef.current = onEnded;
+      track.addEventListener?.("ended", onEnded);
+      setVideoSource(source);
+      // Record the end of the superseded source before the new source starts so
+      // history markers remain a faithful start/stop sequence.
+      if (hadPreviousSource) enqueueVideoState("off");
+      enqueueVideoState(source);
+    } catch {
+      if (videoSessionEpochRef.current === epoch) {
+        setVideoError(
+          source === "camera"
+            ? "カメラ映像を開始できませんでした。権限と接続を確認してください。"
+            : "画面共有を開始できませんでした。共有の選択と権限を確認してください。",
+        );
+      }
+      if (acquired) {
+        acquired.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+      }
+    } finally {
+      if (videoSessionEpochRef.current === epoch) setVideoBusy(false);
+    }
+  }, [detachVideoTrack, enqueueVideoState, phase, stopLocalVideo, videoBusy, videoNegotiated]);
+
+  const toggleVideoSource = useCallback(async (source: "camera" | "screen") => {
+    if (videoSource === source) {
+      await stopVideoSharing();
+      return;
+    }
+    await startVideoSource(source);
+  }, [startVideoSource, stopVideoSharing, videoSource]);
 
   const cancelDelegation = async (delegationId: string) => {
     const id = liveIdRef.current;
@@ -1066,6 +1339,26 @@ export default function RealtimePage() {
   if (inCall) {
     callControls = (
       <>
+        {canShareCamera && (
+          <button
+            type="button"
+            className="cursor-pointer rounded border px-3 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={videoBusy}
+            onClick={() => void toggleVideoSource("camera")}
+          >
+            {videoSource === "camera" ? "カメラ停止" : "カメラ共有"}
+          </button>
+        )}
+        {canShareScreen && (
+          <button
+            type="button"
+            className="cursor-pointer rounded border px-3 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={videoBusy}
+            onClick={() => void toggleVideoSource("screen")}
+          >
+            {videoSource === "screen" ? "画面共有停止" : "画面共有"}
+          </button>
+        )}
         <button type="button" className="cursor-pointer rounded border px-3 py-1 text-sm" onClick={toggleMute}>
           {muted ? "ミュート解除" : "ミュート"}
         </button>
@@ -1109,6 +1402,21 @@ export default function RealtimePage() {
               {taskCountItems.map((item) => (
                 <span key={item.key}>{item.label} {item.count}</span>
               ))}
+              {phase === "active" && videoSource !== "off" && (
+                <span className="inline-flex items-center gap-2 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-900">
+                  <span>
+                    {`${snapshot?.inference_state === "standby" ? "待機中・" : ""}映像共有中（${videoLabel}）`}
+                  </span>
+                  <button
+                    type="button"
+                    className="cursor-pointer underline disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={videoBusy}
+                    onClick={() => void stopVideoSharing()}
+                  >
+                    映像を停止
+                  </button>
+                </span>
+              )}
             </div>
             {reason && <p className="mt-1 text-xs text-slate-500">終了理由: {reason}</p>}
           </div>
@@ -1159,6 +1467,27 @@ export default function RealtimePage() {
           </div>
         </div>
         <audio ref={audioRef} autoPlay />
+
+        {phase === "active" && videoNegotiated && (
+          <p className="mt-2 text-xs text-slate-500">
+            映像は OpenAI へ送信され、このアプリには保存されません。機密情報や他人の個人情報が映らないようにしてください。
+          </p>
+        )}
+        {videoNotice && <p className="mt-2 text-sm text-amber-700" role="status">{videoNotice}</p>}
+        {videoError && (
+          <p className="mt-2 text-sm text-red-600" role="alert">
+            {videoError}
+            {videoRetryPayload && (
+              <button
+                type="button"
+                className="ml-2 cursor-pointer underline"
+                onClick={retryVideoReport}
+              >
+                映像状態を再送
+              </button>
+            )}
+          </p>
+        )}
 
         {!enabled && liveStatus && (
           <p className="mt-2 text-sm text-red-600">

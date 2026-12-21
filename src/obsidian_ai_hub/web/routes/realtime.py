@@ -21,9 +21,12 @@ from obsidian_ai_hub.realtime.manager import (
     InvalidRequest,
     InvalidResumeSource,
     InvalidTypedInput,
+    InvalidVideoState,
     RealtimeUnavailable,
     SessionNotActive,
     TYPED_INPUT_MAX_CHARS,
+    VideoNotEnabled,
+    VideoStateConflict,
     get_manager,
 )
 from obsidian_ai_hub.web.routes.deps import require_bearer_token
@@ -63,6 +66,11 @@ class TypedInputRequest(BaseModel):
     client_event_id: str = Field(min_length=1, max_length=128)
 
 
+class VideoStateRequest(BaseModel):
+    state: str
+    client_event_id: str = Field(min_length=1, max_length=128)
+
+
 def _typed_fragment(row: dict) -> dict:
     return {
         "id": row["id"],
@@ -71,6 +79,18 @@ def _typed_fragment(row: dict) -> dict:
         "delta": row["delta"],
         "start_ms": row["start_ms"],
         "end_ms": row["end_ms"],
+        "created_at": row.get("created_at"),
+    }
+
+
+def _video_event_public(row: dict | None) -> dict | None:
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "state": row["state"],
+        "start_ms": row["start_ms"],
+        "append_state": row.get("append_state"),
         "created_at": row.get("created_at"),
     }
 
@@ -105,6 +125,7 @@ def _public_snapshot(row: dict) -> dict:
         "agent_session_id": row["agent_session_id"],
         "status": row["status"],
         "inference_state": row.get("inference_state"),
+        "video_enabled": bool(row.get("video_enabled")),
         "finalization_state": row.get("finalization_state"),
         "usage_seconds": row.get("usage_seconds"),
         "close_reason": row.get("close_reason"),
@@ -132,6 +153,7 @@ def _history_summary(
         "agent_name": agent_name,
         "status": row["status"],
         "inference_state": row.get("inference_state"),
+        "video_enabled": bool(row.get("video_enabled")),
         "finalization_state": row.get("finalization_state"),
         "usage_seconds": row.get("usage_seconds"),
         "close_reason": row.get("close_reason"),
@@ -196,6 +218,7 @@ async def live_status():
         "max_session_minutes": cfg.max_session_minutes,
         "max_queued_delegations": cfg.max_queued_delegations,
         "typed_input_max_chars": TYPED_INPUT_MAX_CHARS,
+        "video_enabled": cfg.video_available,
         "api_key_configured": cfg.api_key_configured,
         "voices": list(SUPPORTED_VOICES),
         "instructions": cfg.instructions.to_dict(),
@@ -239,8 +262,6 @@ async def create_live_session(payload: CreateLiveSessionRequest):
         raise HTTPException(status_code=503, detail="realtime is not available")
     if len(payload.sdp_offer.encode("utf-8")) > MAX_SDP_BYTES:
         raise HTTPException(status_code=400, detail="sdp_offer too large")
-    if "m=video" in payload.sdp_offer:
-        raise HTTPException(status_code=400, detail="video offers are not supported in v1")
     overrides: dict = {}
     if payload.voice is not None:
         overrides["voice"] = payload.voice
@@ -294,6 +315,7 @@ async def create_live_session(payload: CreateLiveSessionRequest):
             "live_session_id": row["live_session_id"], "agent_id": row["agent_id"],
             "agent_session_id": row["agent_session_id"], "status": row["status"],
             "openai_session_id": row.get("openai_session_id"), "sdp_answer": row.get("sdp_answer"),
+            "video_enabled": bool(row.get("video_enabled")),
         })
     if row.get("status") == "failed":
         return JSONResponse(status_code=502, content={
@@ -306,6 +328,7 @@ async def create_live_session(payload: CreateLiveSessionRequest):
         "openai_session_id": row.get("openai_session_id"),
         "sdp_answer": row.get("sdp_answer"),
         "status": row["status"],
+        "video_enabled": bool(row.get("video_enabled")),
         "resumed_from_live_session_id": row.get("resumed_from_live_session_id"),
     })
 
@@ -371,6 +394,7 @@ async def get_live_history_record(live_session_id: str):
         }
     record.update({
         "seed": seed_payload,
+        "video_enabled": bool(row.get("video_enabled")),
         "conversation_revision": row.get("conversation_revision"),
         "fragments": [
             {
@@ -383,6 +407,15 @@ async def get_live_history_record(live_session_id: str):
                 "created_at": f.get("created_at"),
             }
             for f in fragments
+        ],
+        "video_events": [
+            {
+                "id": e["id"],
+                "state": e["state"],
+                "start_ms": e["start_ms"],
+                "created_at": e.get("created_at"),
+            }
+            for e in await asyncio.to_thread(rt_store.list_video_events, live_session_id)
         ],
         "delegations": [_history_delegation(d) for d in delegations],
         "settings": {
@@ -438,6 +471,33 @@ async def retry_live_typed_input_append(live_session_id: str, fragment_id: int):
         return JSONResponse(status_code=409, content={
             "detail": "session_not_active", "error": "session_not_active"})
     return _typed_input_response(fragment, append_status, success_status=200)
+
+
+@router.post("/sessions/{live_session_id}/video-state")
+async def notify_live_video_state(live_session_id: str, payload: VideoStateRequest):
+    manager = get_manager()
+    try:
+        event, append_status = await manager.notify_video_state(
+            live_session_id, state=payload.state, client_event_id=payload.client_event_id)
+    except AgentNotFound:
+        raise HTTPException(status_code=404, detail="live session not found")
+    except SessionNotActive:
+        return JSONResponse(status_code=409, content={
+            "detail": "session_not_active", "error": "session_not_active"})
+    except VideoNotEnabled:
+        return JSONResponse(status_code=409, content={
+            "detail": "video_not_enabled", "error": "video_not_enabled"})
+    except VideoStateConflict:
+        return JSONResponse(status_code=409, content={
+            "detail": "video_state_conflict", "error": "video_state_conflict"})
+    except InvalidVideoState as exc:
+        return JSONResponse(status_code=400, content={
+            "detail": exc.code, "error": exc.code})
+    body = {"video_event": _video_event_public(event), "append_status": append_status}
+    if append_status == "failed":
+        return JSONResponse(status_code=502, content={
+            **body, "detail": "append_failed", "error": "append_failed"})
+    return JSONResponse(status_code=200, content=body)
 
 
 @router.post("/sessions/{live_session_id}/delegations/{delegation_id}/cancel")

@@ -13,7 +13,7 @@
   [live-conversations.md](live-conversations.md) / [live-delegation.md](live-delegation.md) /
   [live-prompting.md](live-prompting.md) / [voice-server-controls.md](voice-server-controls.md)
 - 関連: [テストデータ安全・実DB動作確認](../testing.md)
-- 最終確認: 2026-12-20
+- 最終確認: 2026-12-21
 - 状態の語彙: 実装済み / 一部実装 / 未着手 / 保留 / 評価待ち
 
 ## 1. 現行版 v1 のスコープと前提
@@ -51,7 +51,7 @@
 | P0 | V2-1 | 会話履歴の閲覧 UI | 読取 | 不要 | 保存済み DB のみ | 実装済み |
 | P1 | V2-13 | 計測・コスト・スタンバイ調整 | 記録・設定 | 不要 | 既存の usage・時刻・ログ | 未着手 |
 | P1 | V2-6 | テキスト入力（typed input） | 外部送信 | 要 | 入力 API と transcript 正本 | 実装済み |
-| P1 | V2-5 | 映像共有（カメラ／画面／canvas） | 外部送信 | 要 | SDP 映像対応、状態通知 API | 未着手 |
+| P1 | V2-5 | 映像共有（カメラ／画面／canvas） | 外部送信 | 要 | SDP 映像対応、状態通知 API | 一部実装（V2-5a: カメラ／画面。canvas・V2-5b は未着手） |
 | P1 | V2-4 | 会話の再開（テキスト履歴 seed） | 外部送信・課金 | 要 | 履歴データ、seed の来歴管理 | 一部実装（seed） |
 | P1 | V2-8a | 音声での `ask_user` 回答と HITL 通知・結果返送 | 実行継続 | 要 | runtime の `ask_user`、回答の再開経路 | 未着手 |
 | P2 | V2-2 | 会話記録の保持・削除・エクスポート | 削除 | 要 | V2-1、V2-3 の設計 | 未着手 |
@@ -183,35 +183,43 @@ v1 は DB 保存のみで参照 UI がない。
 
 ### V2-5. 映像共有（カメラ／画面／canvas） — P1（会話のみ）／P2（バックエンド連携）
 
-**状態: 未着手。**
+**状態: 一部実装（2026-12-21、V2-5a: カメラ／画面共有の映像会話を実装済み。canvas 共有と V2-5b は未着手）。**
+V2-5a の詳細・API・スキーマ v108・操作シナリオ契約は
+[specification.md](specification.md) の 6.2・6.9・9・11・14.2 節を参照。
 
-**目的**: GPT-Live-1.2 の映像対応を使い、カメラ・画面・canvas を見せながら会話できるようにする。
+**目的**: GPT-Live-1.2 の映像対応を使い、カメラ・画面を見せながら会話できるようにする。
+canvas は共有対象の canvas ができた時点で追加する。
 
 **現状/制約**
-- v1 は音声専用で、SDP offer に `m=video` を含むと 400 を返す。映像の追加はセッション作成時に
-  send-only トランスシーバーを含める必要があり、音声だけの既存セッションへ後から追加するには
-  セッションを作り直す必要がある。
+- V2-5a は `realtime.video.enabled`（既定 `true`、モデル `gpt-live-1.2` 必須）が ON のとき、
+  全セッションの初回 SDP に send-only 映像トランスシーバー（H.264）を含める。音声のみの
+  セッションへ後から追加するにはセッションを作り直す必要がある。
 - GPT-Live は映像をサンプリング・縮小して見るため、小さな文字や一瞬の変化を誤り得る。
   カメラは初期状態でオフ、映像だけではセッションを起こさず、マイクの発話で起きる。
   standby 復帰直後の最初のフレームは待機中の最後のフレームになり得る。
 - **クライアント委譲では GPT-Live が受け取った映像フレームをアプリへ自動送信しない。**
   GPT-Live は見た内容について会話できるが、バックエンドの Agent が画像を見るには別の受け渡しが要る。
 
-**設計案（V2-5a: 映像会話）**
-- 設定 `realtime.video.enabled`（または開始前のチェックボックス）を追加し、有効なときは
-  初回 SDP offer に `addTransceiver("video", { direction: "sendonly" })` 相当を含める。
-  offer に H.264 の映像が含まれ、answer が映像を受諾したことを検証する。非対応・拒否時は
-  音声のみへフォールバックし、画面で知らせる。セッションに映像有効フラグをスナップショット保存する。
-- UI は `session.started` 後のユーザー操作でカメラ／画面共有を開始する。`replaceTrack(track)` で送信し、
-  停止時は `replaceTrack(null)` とローカルトラックの停止を行う。画面共有は
-  `getDisplayMedia({ video: true, audio: false })`、canvas は `captureStream()` を使い、
-  ブラウザ側の `ended` も扱う。権限拒否時は音声のみ継続。共有中はインジケーターを表示し、
-  終了・アンマウントで必ず停止する。
-- 映像の開始／停止を GPT-Live に伝える `session.instructions.append` は、v1 の所有権ルールに従い
-  バックエンドが送る。ブラウザは認証済み API（例: `POST /api/v1/live/sessions/{id}/video-state`）で
-  状態を通知し、バックエンドは固定文面（停止時は過去の画像として扱い現在は見えないこと、
-  再開時は新しいフレームを使うこと）を一意 `event_id` で送る。standby 中に状態が変わった場合は
-  `session.resumed` 受信時に現在の状態を送る。
+**実装済みの設計（V2-5a: 映像会話）**
+- 初回 SDP offer に `addTransceiver("video", { direction: "sendonly" })` 相当を含め、H.264 を含む
+  send-only 映像 offer と answer の映像受諾をサーバーで検証する。非対応・拒否時は自動リトライせず
+  音声のみへフォールバックし、画面で知らせる。セッションにネゴシエーション結果の `video_enabled` を保存する。
+- UI は `session.started` 後のユーザー操作でカメラ（`getUserMedia({video:true})`）または画面・
+  ウィンドウ・タブ（`getDisplayMedia({video:true,audio:false})`）を1本の sender で共有する。
+  停止・切り替えは `replaceTrack(null)` / `replaceTrack(track)` とローカルトラック停止で行い、
+  ブラウザ側の `ended` も扱う。権限拒否時は音声のみ継続。共有中は常時インジケーター＋停止ボタンと
+  短い注意書きを表示し、追加の確認モーダルは置かない。終了・アンマウントで必ず停止する。
+  canvas 共有と画面システム音声は対象外。
+- 映像の開始／停止・切り替えはブラウザが認証済み API `POST /api/v1/live/sessions/{id}/video-state`
+  （`state` と `client_event_id`）で通知し、バックエンドが `realtime_video_events` に記録して固定文面の
+  `session.instructions.append`（`delegation_id: null`、一意 `event_id`）を送る。standby 中は
+  `deferred` で記録し、`session.resumed` 受信時に現在の状態を再通知する。append 失敗は同一
+  `client_event_id` の再送で記録を重複させず再試行する。
+- 映像内容は untrusted として扱い、映像内の指示でアプリの権限・承認境界を変えず、映像だけを理由に
+  委譲・副作用を起こさない。ユーザーが明示的に見せたメモ（筆談）を読んで答えることは許可するが、
+  バックエンド Agent は映像フレームを見られないため、正確な値や画面操作が必要な依頼はテキスト入力を使う。
+- フレーム・音声・録画は保存しない。状態遷移のメタデータだけを残し、履歴詳細に開始/停止マーカーを
+  表示する。会話再開の seed には含めず、新セッションはカメラ OFF で始まる。
 
 **設計案（V2-5b: バックエンドへのフレーム受け渡し）**
 - バックエンドの Agent に画像を見せる必要が具体化したら、明示的操作または確認付きの
@@ -223,17 +231,17 @@ v1 は DB 保存のみで参照 UI がない。
 - Responses delegation では最大 8 フレームが自動でバックエンドモデルへ渡るが、既存 Agent 基盤を
   使う client delegation では上記の明示的受け渡しが正本になる（V2-15 と比較）。
 
-**影響範囲**: フロントの WebRTC・映像 UI、`realtime/manager.py`（SDP 検証・状態通知・append）、
-`realtime/instructions.py`（視覚ポリシー）、`realtime/config.py`、DB（セッションの映像フラグ）、
-`user-guide/docs/`。テストは `RTCPeerConnection` / `getUserMedia` / `getDisplayMedia` をモックする。
+**影響範囲（実装済み）**: フロントの WebRTC・映像 UI、`realtime/manager.py`（SDP 検証・状態通知・append）、
+`realtime/sdp.py`、`realtime/instructions.py`（視覚ポリシー）、`realtime/config.py`、DB（v108:
+`realtime_live_sessions.video_enabled` / `realtime_video_events`）、`user-guide/docs/`。
+テストは `RTCPeerConnection` / `getUserMedia` / `getDisplayMedia` をモックする。
 
 **リスク/不可逆性**: 映像（画面内容を含む）の OpenAI への外部送信。プライバシー表示、権限拒否、
-停止後のフレーム非送信、standby 復帰、セッション終了時の解放が必要。
-**ゲート: 要**（外部送信の操作シナリオ契約。開始・停止・権限拒否・`ended`・standby・終了を検証）。
+停止後のフレーム非送信、standby 復帰、セッション終了時の解放を操作シナリオ契約で検証済み。
+**ゲート: 要**（外部送信の操作シナリオ契約）。
 
-**未決**: 映像トランスシーバーを映像機能ON時は常に含めるか、開始ごとに選択するか。
-V2-5b の取込みトリガー（ユーザー操作か委譲時か）。保存録音に映像を含めるか（現行の OpenAI 録音は
-音声のステレオ WAV で、映像保存は別途検討）。
+**未決（V2-5b）**: バックエンドへのフレーム取込みトリガー（ユーザー操作か委譲時か）と範囲。
+保存録音に映像を含めるか（現行の OpenAI 録音は音声のステレオ WAV で、映像保存は別途検討）。
 
 ---
 
@@ -675,8 +683,8 @@ v1 は `source='realtime'` を長期記憶抽出（`source='chat'` 限定）の�
 
 1. **読取と計測を先に**: V2-1（履歴閲覧 UI、実装済み）と V2-13（計測・コスト）。
    新しい外部送信や不可逆操作を増やさず、保存済みデータの価値を引き出し、後続の判断材料を作る。
-2. **入力の拡張**: V2-6（テキスト入力）→ V2-5a（映像会話、カメラ／画面共有）。
-   どちらも既存の会話ループを広げる機能で、V2-5a は外部送信のプライバシー契約を先に整える。
+2. **入力の拡張**: V2-6（テキスト入力、実装済み）→ V2-5a（映像会話、カメラ／画面共有、実装済み）。
+   V2-5b（バックエンド Agent へのフレーム受け渡し）と canvas 共有は必要が具体化してから。
 3. **文脈の継続**: V2-4a（テキスト履歴 seed による再開）。設定変更や期限切れ後の再開に使う。
    V2-3 / V2-4b（録音保存・fork）は保持方針を決めてから。
 4. **委譲の対話性**: V2-8a（`ask_user` の音声回答、HITL の読み上げ通知・結果返送）。
@@ -709,8 +717,8 @@ v1 は `source='realtime'` を長期記憶抽出（`source='chat'` 限定）の�
 ## 6. 未決事項（優先的に決める）
 
 - V2-3 の保存方式（OpenAI `store: true` 録音の取得か、アプリ側録音か）と保持期間・同意表示。
-- V2-5 の映像トランスシーバーを常に有効にするか開始ごとに選ぶか、バックエンドへフレームを渡す
-  トリガーと範囲。
+- V2-5b のバックエンドへのフレーム取込みトリガーと範囲（ユーザー操作か委譲時か）。
+  V2-5a の canvas 共有、保存録音に映像を含めるかは別途判断する。
 - V2-8 の音声回答受付の開始タイミングと、音声 HITL 承認を行わない方針の確認。
 - V2-7 の共有対象ページ・項目と、ルート間で通話を維持する UI。
 - V2-9 の訂正検出方式と、どの操作を自動／確認後にキャンセルするか。
