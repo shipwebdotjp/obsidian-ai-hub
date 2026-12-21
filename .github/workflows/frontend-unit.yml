@@ -3,6 +3,12 @@ name: Frontend CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   frontend-unit:
@@ -25,12 +31,5 @@ jobs:
       - name: Install dependencies
         run: npm --prefix frontend ci
 
-      - name: Run frontend audit check
-        run: npm --prefix frontend run audit
-        timeout-minutes: 10
-
-      - name: Run Vitest
-        run: npm --prefix frontend test
-
-      - name: Run build
-        run: npm --prefix frontend run build
+      - name: Run frontend checks
+        run: make check-frontend
