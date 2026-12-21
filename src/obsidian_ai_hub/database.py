@@ -892,6 +892,9 @@ def get_db_connection() -> sqlite3.Connection:
     if current_version <= 107:
         run_migration_v108(conn)
 
+    if current_version <= 108:
+        run_migration_v109(conn)
+
     return conn
 
 
@@ -5020,4 +5023,53 @@ def run_migration_v108(conn: sqlite3.Connection) -> None:
             "ON realtime_video_events(live_session_id, start_ms, id);"
         )
     conn.execute("PRAGMA user_version = 108;")
+    conn.commit()
+
+
+def run_migration_v109(conn: sqlite3.Connection) -> None:
+    """Track all HITL runs per delegation and voice-answer provenance (v109)."""
+    delegation_cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(realtime_delegations);").fetchall()
+    }
+    if delegation_cols and "hitl_run_ids_json" not in delegation_cols:
+        try:
+            conn.execute(
+                "ALTER TABLE realtime_delegations ADD COLUMN hitl_run_ids_json TEXT;"
+            )
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+            conn.rollback()
+    session_cols = {
+        row[1] if not isinstance(row, sqlite3.Row) else row["name"]
+        for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
+    }
+    if session_cols:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS realtime_voice_answers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                live_session_id TEXT NOT NULL
+                    REFERENCES realtime_live_sessions(live_session_id) ON DELETE CASCADE,
+                hitl_run_id TEXT NOT NULL,
+                delegation_id TEXT,
+                question_key TEXT NOT NULL,
+                answered_via TEXT NOT NULL DEFAULT 'voice'
+                    CHECK (answered_via IN ('voice')),
+                fragment_ids_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(live_session_id, hitl_run_id, question_key)
+            );
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_voice_answers_live "
+            "ON realtime_voice_answers(live_session_id, id);"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_voice_answers_hitl "
+            "ON realtime_voice_answers(hitl_run_id, question_key);"
+        )
+    conn.execute("PRAGMA user_version = 109;")
     conn.commit()

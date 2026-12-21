@@ -4,6 +4,7 @@ import {
   getLiveHistoryRecord,
   type LiveHistoryDelegation,
   type LiveHistoryRecord,
+  type LiveVoiceAnswer,
 } from "../../api/client";
 import { ROUTES, realtimeHistoryDetailPath, realtimeResumePath } from "../../constants/routes";
 import { getApiErrorMessage } from "../../utils/error";
@@ -24,6 +25,7 @@ import {
   type TranscriptSegment,
   type VideoTimelineMarker,
 } from "./realtimeFormat";
+import { voiceAnsweredQuestionKeysFor } from "../../utils/hitl";
 
 function finalizationLabel(value: string | null | undefined): string {
   switch (value) {
@@ -34,18 +36,31 @@ function finalizationLabel(value: string | null | undefined): string {
   }
 }
 
-function DelegationList({ delegations }: { delegations: LiveHistoryDelegation[] }) {
+function DelegationList({
+  delegations,
+  voiceAnswers = [],
+}: {
+  delegations: LiveHistoryDelegation[];
+  voiceAnswers?: LiveVoiceAnswer[];
+}) {
   if (delegations.length === 0) {
     return <p className="text-sm text-slate-400">委譲はありません。</p>;
   }
   return (
     <ul className="space-y-2">
-      {delegations.map((d) => (
+      {delegations.map((d) => {
+        const voiceQuestionKeys = voiceAnsweredQuestionKeysFor(d, voiceAnswers);
+        return (
         <li key={d.delegation_id} className="rounded border border-slate-100 p-2 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium">{delegationStatusLabel(d.status)}</span>
             {d.cancel_reason && (
               <span className="text-xs text-slate-500">{d.cancel_reason}</span>
+            )}
+            {voiceQuestionKeys.length > 0 && (
+              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                音声で回答{voiceQuestionKeys.length > 1 ? `（${voiceQuestionKeys.length}件）` : ""}
+              </span>
             )}
           </div>
           {d.task_text && (
@@ -80,7 +95,8 @@ function DelegationList({ delegations }: { delegations: LiveHistoryDelegation[] 
             )}
           </div>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }
@@ -393,7 +409,10 @@ export default function RealtimeHistoryDetailPage() {
               </button>
               {mobileTasksOpen && (
                 <div className="border-t border-slate-100 p-3">
-                  <DelegationList delegations={record.delegations} />
+                  <DelegationList
+                    delegations={record.delegations}
+                    voiceAnswers={record.voice_answers ?? []}
+                  />
                 </div>
               )}
             </div>
@@ -407,7 +426,10 @@ export default function RealtimeHistoryDetailPage() {
               委譲
             </h2>
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
-              <DelegationList delegations={record.delegations} />
+              <DelegationList
+                delegations={record.delegations}
+                voiceAnswers={record.voice_answers ?? []}
+              />
             </div>
           </aside>
         </div>

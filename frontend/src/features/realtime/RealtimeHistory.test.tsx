@@ -183,6 +183,15 @@ describe("RealtimeHistoryDetailPage", () => {
         started_at: null,
         completed_at: "2026-01-01T10:00:20+00:00",
       }],
+      voice_answers: [{
+        live_session_id: "rts_1",
+        hitl_run_id: "hrun_1",
+        delegation_id: "item_1",
+        question_key: "q1",
+        answered_via: "voice",
+        fragment_ids: [4],
+        created_at: "2026-01-01T10:00:15+00:00",
+      }],
     } as any);
 
     const { container } = render(
@@ -198,6 +207,7 @@ describe("RealtimeHistoryDetailPage", () => {
 
     expect(container.textContent).toContain("こんにちは");
     expect(container.textContent).toContain("予定確認");
+    expect(container.textContent).toContain("音声で回答");
     expect(container.textContent).toContain("00:35");
     expect(container.textContent).toContain("13 秒");
     const hrefs = Array.from(container.querySelectorAll("a")).map((a) => a.getAttribute("href"));

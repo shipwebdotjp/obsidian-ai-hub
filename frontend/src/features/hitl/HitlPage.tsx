@@ -24,6 +24,8 @@ import { usePaneResize } from "../../hooks/usePaneResize";
 import { formatDateTime, formatYmdWithDow } from "../../utils/date";
 import {
   hitlChoiceLabelFor,
+  hitlDisplayTypeLabel as displayTypeLabel,
+  hitlStatusLabel as statusLabel,
   parseHitlAnswer,
 } from "../../utils/hitl";
 
@@ -143,16 +145,6 @@ function asReminderContext(context: unknown): ReminderContext | null {
     return context as ReminderContext;
   }
   return null;
-}
-
-function displayTypeLabel(dt: string | null | undefined): string {
-  if (!dt) return "";
-  if (dt === "in_conversation_question") return "ASK";
-  if (dt === "weekly_checkin") return "週次チェックイン";
-  if (dt === "daily_interview") return "日次インタビュー";
-  if (dt === "daily_person_changes") return "日次人物変更候補";
-  if (dt === "line_person_changes") return "LINE人物変更候補";
-  return dt;
 }
 
 function getFormattedObserved(observedAt: string | undefined): string {
@@ -461,18 +453,6 @@ export default function HitlPage() {
       setDetailError(getApiErrorMessage(e, "キャンセルの実行に失敗しました"));
     } finally {
       setSubmitting(null);
-    }
-  };
-
-  const statusLabel = (s: string) => {
-    switch (s) {
-      case "pending_user": return "回答待ち";
-      case "ready_to_resume": return "再開可能";
-      case "running": return "実行中";
-      case "completed": return "完了";
-      case "failed": return "失敗";
-      case "cancelled": return "キャンセル済み";
-      default: return s;
     }
   };
 

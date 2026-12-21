@@ -1092,6 +1092,28 @@ def _validated_tool_calls(
     return validated_calls
 
 
+def _resolve_run_tool_ids(
+    raw_tool_ids: Sequence[str],
+    *,
+    session_source: str,
+    disable_ask_user: bool = False,
+) -> list[str]:
+    """Resolve tool IDs for one run, including realtime ask_user configuration."""
+    tool_ids = list(raw_tool_ids)
+    is_realtime = session_source == "realtime"
+    realtime_ask_user_enabled = True
+    if is_realtime:
+        from obsidian_ai_hub.realtime.config import get_realtime_config
+
+        realtime_ask_user_enabled = get_realtime_config().ask_user_enabled
+    _disable_ask = disable_ask_user or (is_realtime and not realtime_ask_user_enabled)
+    if _disable_ask:
+        tool_ids = [t for t in tool_ids if t != "ask_user"]
+    elif "ask_user" not in tool_ids:
+        tool_ids.append("ask_user")
+    return tool_ids
+
+
 async def generate_agent_stream(
     agent: Dict[str, Any],
     session: Dict[str, Any],
@@ -1128,13 +1150,11 @@ async def generate_agent_stream(
 
     provider = (agent.get("provider") or "").strip() or default_provider
     model = (agent.get("model") or "").strip() or default_model
-    tool_ids = list(agent.get("tool_ids") or [])
-    # Realtime voice runs must not block on ask_user (no voice answer path in v1).
-    _disable_ask = disable_ask_user or str(session.get("source") or "") == "realtime"
-    if _disable_ask:
-        tool_ids = [t for t in tool_ids if t != "ask_user"]
-    elif "ask_user" not in tool_ids:
-        tool_ids.append("ask_user")
+    tool_ids = _resolve_run_tool_ids(
+        agent.get("tool_ids") or [],
+        session_source=str(session.get("source") or ""),
+        disable_ask_user=disable_ask_user,
+    )
 
     try:
         # Prepare current time (JST) so LLM can resolve relative dates correctly

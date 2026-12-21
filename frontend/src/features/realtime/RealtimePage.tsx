@@ -6,6 +6,7 @@ import {
   closeLiveSession,
   closeLiveSessionKeepalive,
   createLiveSession,
+  getHitlRun,
   getLiveResumePreview,
   getLiveSession,
   getLiveStatus,
@@ -19,8 +20,11 @@ import {
   type LiveSessionSnapshot,
   type LiveStatus,
   type LiveTypedFragment,
+  type LiveVoiceAnswer,
 } from "../../api/client";
-import type { Agent } from "../../api/types";
+import type { Agent, HitlRunDetail } from "../../api/types";
+import InlineHitlPanel from "../hitl/InlineHitlPanel";
+import { voiceAnsweredQuestionKeysFor } from "../../utils/hitl";
 import { ROUTES, realtimeResumePath } from "../../constants/routes";
 import { getErrorMessage } from "../../utils/error";
 import {
@@ -300,9 +304,11 @@ function CaptionPane({
 
 function TaskList({
   delegations,
+  voiceAnswers = [],
   onCancel,
 }: {
   delegations: LiveDelegation[];
+  voiceAnswers?: LiveVoiceAnswer[];
   onCancel: (delegationId: string) => void;
 }) {
   if (delegations.length === 0) {
@@ -310,7 +316,9 @@ function TaskList({
   }
   return (
     <ul className="space-y-2">
-      {delegations.map((d) => (
+      {delegations.map((d) => {
+        const voiceAnswered = voiceAnsweredQuestionKeysFor(d, voiceAnswers).length > 0;
+        return (
         <li key={d.delegation_id} className="rounded border border-slate-100 p-2 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium">{delegationStatusLabel(d.status)}</span>
@@ -323,12 +331,26 @@ function TaskList({
                 キャンセル
               </button>
             )}
+            {voiceAnswered && (
+              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                音声で回答
+              </span>
+            )}
           </div>
           {(d.task_text || d.error) && (
             <p className="mt-1 break-words text-slate-600">{d.task_text || d.error}</p>
           )}
           <div className="mt-1 flex flex-wrap gap-3">
-            {d.hitl_run_id && <Link className="underline" to={ROUTES.HITL}>確認画面へ</Link>}
+            {d.hitl_run_id && (
+              <a
+                className="underline"
+                href={`${ROUTES.HITL}?run_id=${encodeURIComponent(d.hitl_run_id)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                確認画面へ
+              </a>
+            )}
             {d.status === "waiting_user" && d.agent_session_id && (
               <Link
                 className="underline"
@@ -339,9 +361,29 @@ function TaskList({
             )}
           </div>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
+}
+
+function collectHitlIds(snapshot: LiveSessionSnapshot | null): string[] {
+  const ids = new Set<string>();
+  for (const d of snapshot?.delegations ?? []) {
+    if (d.hitl_run_ids) {
+      for (const id of d.hitl_run_ids) if (id) ids.add(id);
+    }
+    if (d.hitl_run_id) ids.add(d.hitl_run_id);
+  }
+  return [...ids];
+}
+
+function isPendingHitlStatus(status: string): boolean {
+  return status === "pending_user" || status === "ready_to_resume" || status === "running";
+}
+
+function isTerminalHitlStatus(status: string): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
 }
 
 export default function RealtimePage() {
@@ -378,6 +420,9 @@ export default function RealtimePage() {
   const [videoError, setVideoError] = useState<string | null>(null);
   const [videoBusy, setVideoBusy] = useState(false);
   const [videoRetryPayload, setVideoRetryPayload] = useState<VideoReportPayload | null>(null);
+  const [hitlRuns, setHitlRuns] = useState<Record<string, HitlRunDetail>>({});
+  const [hitlErrors, setHitlErrors] = useState<Record<string, string>>({});
+  const hitlTerminalIdsRef = useRef<Set<string>>(new Set());
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -397,6 +442,7 @@ export default function RealtimePage() {
   const attemptRef = useRef(0);
   const startedRef = useRef(false);
   const resumeAppliedRef = useRef<string | null>(null);
+  const snapshotRef = useRef<LiveSessionSnapshot | null>(null);
 
   const resumeReady = Boolean(
     resumeFrom
@@ -420,6 +466,44 @@ export default function RealtimePage() {
     && typeof navigator !== "undefined"
     && Boolean(navigator.mediaDevices?.getDisplayMedia);
   const videoLabel = videoSource === "camera" ? "カメラ" : "画面";
+
+  const resetHitlState = useCallback(() => {
+    setHitlRuns({});
+    setHitlErrors({});
+    hitlTerminalIdsRef.current.clear();
+  }, []);
+
+  const refreshHitlRun = useCallback(async (runId: string) => {
+    try {
+      const detail = await getHitlRun(runId);
+      if (isTerminalHitlStatus(detail.status)) {
+        hitlTerminalIdsRef.current.add(runId);
+      }
+      setHitlRuns((prev) => ({ ...prev, [runId]: detail }));
+      setHitlErrors((prev) => {
+        if (!(runId in prev)) return prev;
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
+    } catch (e) {
+      setHitlErrors((prev) => ({
+        ...prev,
+        [runId]: getErrorMessage(e, "確認パネルの更新に失敗しました。"),
+      }));
+    }
+  }, []);
+
+  const refreshLiveSnapshot = useCallback(async () => {
+    const id = liveIdRef.current;
+    if (!id) return;
+    try {
+      const snap = await getLiveSession(id);
+      if (liveIdRef.current === id) setSnapshot(snap);
+    } catch {
+      /* polling will retry */
+    }
+  }, []);
 
   const resetTypedState = useCallback(() => {
     setTypedText("");
@@ -750,6 +834,7 @@ export default function RealtimePage() {
     setError(null);
     setConflictSessionId(null);
     setSnapshot(null);
+    resetHitlState();
     setCaptions([]);
     resetTypedState();
     resetVideoReporting();
@@ -790,10 +875,12 @@ export default function RealtimePage() {
                 sessionStorage.removeItem(SESSION_STORAGE_KEY);
                 liveIdRef.current = null;
                 resetTypedState();
+                resetHitlState();
                 setPhase("idle");
               });
           } else {
             resetTypedState();
+            resetHitlState();
             setPhase("idle");
           }
         }
@@ -907,7 +994,7 @@ export default function RealtimePage() {
       }
     }
   }, [agentId, cleanupMedia, closeExisting, enabled, handleChannelMessage, liveStatus,
-      phase, resetTypedState, resetVideoReporting, resumeFrom, resumeLoading,
+      phase, resetHitlState, resetTypedState, resetVideoReporting, resumeFrom, resumeLoading,
       resumePreview, resumeReady, searchParams, setSearchParams, settings]);
 
   const end = useCallback(async () => {
@@ -918,6 +1005,7 @@ export default function RealtimePage() {
     cleanupMedia();
     setMuted(false);
     resetTypedState();
+    resetHitlState();
     if (id) {
       setPhase("closing");
       try {
@@ -933,7 +1021,12 @@ export default function RealtimePage() {
     if (stale()) return;
     liveIdRef.current = null;
     setPhase("idle");
-  }, [cleanupMedia, resetTypedState]);
+  }, [cleanupMedia, resetHitlState, resetTypedState]);
+
+  // Keep the latest snapshot available to the decoupled HITL detail poller.
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
 
   // Polling heartbeat.
   useEffect(() => {
@@ -952,6 +1045,11 @@ export default function RealtimePage() {
         if (failures > 0) setError(null);
         failures = 0;
         setSnapshot(snap);
+        if (TERMINAL_LIVE_STATUSES.has(snap.status)) {
+          setHitlRuns({});
+          setHitlErrors({});
+          hitlTerminalIdsRef.current.clear();
+        }
         if (snap.status === "active" || snap.status === "standby") {
           startedRef.current = true;
           setPhase((prev) => (prev === "starting" ? "active" : prev));
@@ -986,6 +1084,68 @@ export default function RealtimePage() {
     const timer = window.setInterval(() => { void tick(); }, 1000);
     return () => { stopped = true; window.clearInterval(timer); };
   }, [polling, cleanupMedia, resetTypedState]);
+
+  // HITL detail polling runs separately so a slow detail request cannot stall
+  // the 1s live-session heartbeat.
+  useEffect(() => {
+    if (!polling) return;
+    let stopped = false;
+    let inFlight = false;
+    const tick = async () => {
+      if (inFlight) return;
+      const snap = snapshotRef.current;
+      if (!snap || TERMINAL_LIVE_STATUSES.has(snap.status)) return;
+      const hitlIds = collectHitlIds(snap);
+      if (hitlIds.length === 0) return;
+      const toFetch = hitlIds.filter((hid) => !hitlTerminalIdsRef.current.has(hid));
+      if (toFetch.length === 0) return;
+      inFlight = true;
+      try {
+        const fetched = await Promise.all(toFetch.map(async (hid) => {
+          try {
+            return { hid, detail: await getHitlRun(hid), error: null as string | null };
+          } catch (e) {
+            return {
+              hid,
+              detail: null as HitlRunDetail | null,
+              error: getErrorMessage(e, "確認パネルの読み込みに失敗しました。"),
+            };
+          }
+        }));
+        if (stopped) return;
+        for (const item of fetched) {
+          if (item.detail && isTerminalHitlStatus(item.detail.status)) {
+            hitlTerminalIdsRef.current.add(item.hid);
+          }
+        }
+        setHitlRuns((prev) => {
+          const next: Record<string, HitlRunDetail> = {};
+          for (const hid of hitlIds) {
+            if (prev[hid]) next[hid] = prev[hid];
+          }
+          for (const item of fetched) {
+            if (item.detail) next[item.hid] = item.detail;
+          }
+          return next;
+        });
+        setHitlErrors((prev) => {
+          const next = { ...prev };
+          for (const item of fetched) {
+            if (item.error) next[item.hid] = item.error;
+            else delete next[item.hid];
+          }
+          return next;
+        });
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => { void tick(); }, 1000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [polling]);
 
   useEffect(() => () => {
     attemptRef.current += 1;
@@ -1301,6 +1461,46 @@ export default function RealtimePage() {
   const delegations = snapshot?.delegations ?? [];
   const userCaptions = captions.filter((c) => c.speaker === "user");
   const assistantCaptions = captions.filter((c) => c.speaker === "assistant");
+  const voiceAnswers = snapshot?.voice_answers ?? [];
+  const voiceKeysByHitl = useMemo(() => {
+    const result: Record<string, string[]> = {};
+    for (const answer of voiceAnswers) {
+      if (!result[answer.hitl_run_id]) result[answer.hitl_run_id] = [];
+      result[answer.hitl_run_id].push(answer.question_key);
+    }
+    return result;
+  }, [voiceAnswers]);
+  const pendingHitlRuns = useMemo(() => {
+    if (!snapshot || TERMINAL_LIVE_STATUSES.has(snapshot.status)) return [];
+    const ids = new Set(collectHitlIds(snapshot));
+    return Object.values(hitlRuns)
+      .filter((run) => ids.has(run.run_id) && isPendingHitlStatus(run.status))
+      .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
+  }, [hitlRuns, snapshot]);
+  const snapshotHitlIds = collectHitlIds(snapshot);
+  const visibleHitlErrors = Object.entries(hitlErrors)
+    .filter(([hid]) => snapshotHitlIds.includes(hid));
+  const renderInlineHitlPanels = (scope: string) => (
+    pendingHitlRuns.length > 0 || visibleHitlErrors.length > 0 ? (
+      <div className="space-y-2">
+        {visibleHitlErrors.map(([hid, message]) => (
+          <p key={hid} role="alert" className="rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">
+            {message}
+          </p>
+        ))}
+        {pendingHitlRuns.map((run) => (
+          <InlineHitlPanel
+            key={run.run_id}
+            run={run}
+            instanceId={scope}
+            onRefresh={refreshHitlRun}
+            onRunsChanged={refreshLiveSnapshot}
+            voiceAnsweredQuestionKeys={voiceKeysByHitl[run.run_id] ?? []}
+          />
+        ))}
+      </div>
+    ) : null
+  );
 
   const taskCounts = useMemo(() => {
     const counts = { queued: 0, running: 0, waiting_user: 0, cancelling: 0 };
@@ -1783,8 +1983,15 @@ export default function RealtimePage() {
             <span className="text-slate-500">{mobileTasksOpen ? "閉じる" : "開く"}</span>
           </button>
           {mobileTasksOpen && (
-            <div className="max-h-48 overflow-y-auto border-t border-slate-100 p-3">
-              <TaskList delegations={delegations} onCancel={(id) => void cancelDelegation(id)} />
+            <div className="max-h-[60vh] overflow-y-auto border-t border-slate-100 p-3">
+              <div className="space-y-3">
+                {renderInlineHitlPanels("mobile")}
+                <TaskList
+                  delegations={delegations}
+                  voiceAnswers={voiceAnswers}
+                  onCancel={(id) => void cancelDelegation(id)}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -1872,8 +2079,13 @@ export default function RealtimePage() {
 
         <aside aria-label="実行中タスク" className="hidden min-h-0 w-80 shrink-0 flex-col rounded border border-slate-200 bg-white lg:flex">
           <h2 className="shrink-0 border-b border-slate-100 px-3 py-2 text-sm font-medium">タスク</h2>
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
-            <TaskList delegations={delegations} onCancel={(id) => void cancelDelegation(id)} />
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+            {renderInlineHitlPanels("desktop")}
+            <TaskList
+              delegations={delegations}
+              voiceAnswers={voiceAnswers}
+              onCancel={(id) => void cancelDelegation(id)}
+            />
           </div>
         </aside>
       </div>

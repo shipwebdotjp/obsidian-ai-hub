@@ -72,3 +72,66 @@ export function hitlChoiceLabelFor(
   }
   return value;
 }
+
+export function hitlDisplayTypeLabel(dt: string | null | undefined): string {
+  if (!dt) return "";
+  if (dt === "in_conversation_question") return "ASK";
+  if (dt === "weekly_checkin") return "週次チェックイン";
+  if (dt === "daily_interview") return "日次インタビュー";
+  if (dt === "daily_person_changes") return "日次人物変更候補";
+  if (dt === "line_person_changes") return "LINE人物変更候補";
+  return dt;
+}
+
+const HITL_STATUS_LABELS: Record<string, string> = {
+  pending_user: "回答待ち",
+  ready_to_resume: "再開可能",
+  running: "実行中",
+  completed: "完了",
+  failed: "失敗",
+  cancelled: "キャンセル済み",
+};
+
+export function hitlStatusLabel(status: string): string {
+  return HITL_STATUS_LABELS[status] ?? status;
+}
+
+const HITL_QUESTION_STATUS_LABELS: Record<string, string> = {
+  pending: "回答待ち",
+  answered: "回答済み",
+  skipped: "スキップ",
+  cancelled: "キャンセル",
+};
+
+export function hitlQuestionStatusLabel(status: string | null | undefined): string {
+  const key = status || "pending";
+  return HITL_QUESTION_STATUS_LABELS[key] ?? key;
+}
+
+export interface VoiceAnswerProvenance {
+  hitl_run_id: string;
+  delegation_id?: string | null;
+  question_key: string;
+}
+
+export interface HitlDelegationRef {
+  delegation_id?: string | null;
+  hitl_run_id?: string | null;
+  hitl_run_ids?: string[];
+}
+
+export function voiceAnsweredQuestionKeysFor(
+  delegation: HitlDelegationRef,
+  voiceAnswers: readonly VoiceAnswerProvenance[],
+): string[] {
+  const hitlIds = new Set<string>([
+    ...(delegation.hitl_run_ids ?? []),
+    ...(delegation.hitl_run_id ? [delegation.hitl_run_id] : []),
+  ]);
+  return voiceAnswers
+    .filter((answer) => (
+      (delegation.delegation_id != null && answer.delegation_id === delegation.delegation_id)
+      || hitlIds.has(answer.hitl_run_id)
+    ))
+    .map((answer) => answer.question_key);
+}

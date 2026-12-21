@@ -388,7 +388,7 @@ def test_create_session_rejects_invalid_settings_overrides(client, auth, fake_cl
 def test_migration_v104_adds_instruction_columns_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 109
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_live_sessions);").fetchall()
         }
@@ -403,7 +403,7 @@ def test_migration_v104_adds_instruction_columns_idempotently():
 def test_migration_v106_adds_fragment_source_and_append_state_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 109
         cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(realtime_transcript_fragments);").fetchall()
         }
@@ -585,6 +585,7 @@ def test_history_list_and_record_are_read_only_and_curated(client, auth):
         "run_id": "arun_1",
         "agent_session_id": sess_id,
         "hitl_run_id": "hrun_1",
+        "hitl_run_ids": ["hrun_1"],
         "seed_snapshot_id": None,
         "cancel_reason": None,
         "error": None,
@@ -995,7 +996,7 @@ def _patch_seed_results(monkeypatch, results):
 def test_migration_v107_adds_resume_provenance_and_seed_snapshots_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 109
         session_cols = {
             row["name"] for row in conn.execute(
                 "PRAGMA table_info(realtime_live_sessions);").fetchall()
@@ -1023,7 +1024,7 @@ def test_migration_v107_adds_resume_provenance_and_seed_snapshots_idempotently()
 def test_migration_v108_adds_video_enabled_and_video_events_idempotently():
     conn = get_db_connection()
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 109
         session_cols = {
             row["name"] for row in conn.execute(
                 "PRAGMA table_info(realtime_live_sessions);").fetchall()
@@ -1038,6 +1039,29 @@ def test_migration_v108_adds_video_enabled_and_video_events_idempotently():
         from obsidian_ai_hub import database
         database.run_migration_v108(conn)
         assert conn.execute("PRAGMA user_version;").fetchone()[0] == 108
+    finally:
+        conn.close()
+
+
+def test_migration_v109_adds_hitl_ids_and_voice_answers_idempotently():
+    conn = get_db_connection()
+    try:
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 109
+        delegation_cols = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(realtime_delegations);").fetchall()
+        }
+        answer_cols = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(realtime_voice_answers);").fetchall()
+        }
+        assert "hitl_run_ids_json" in delegation_cols
+        assert {"live_session_id", "hitl_run_id", "delegation_id",
+                "question_key", "answered_via", "fragment_ids_json",
+                "created_at"} <= answer_cols
+        from obsidian_ai_hub import database
+        database.run_migration_v109(conn)
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 109
     finally:
         conn.close()
 

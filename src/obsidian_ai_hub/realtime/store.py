@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -249,6 +250,91 @@ def list_fragments(live_session_id: str, conn=None) -> list[dict]:
             "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? ORDER BY start_ms ASC, id ASC",
             (live_session_id,)).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        _close(c, owned)
+
+
+def get_latest_fragment_id(live_session_id: str, *, speaker: str | None = None,
+                           source: str | None = None, conn=None) -> int:
+    c = _conn(conn); owned = conn is None
+    try:
+        sql = "SELECT COALESCE(MAX(id), 0) FROM realtime_transcript_fragments WHERE live_session_id=?"
+        params: list[Any] = [live_session_id]
+        if speaker:
+            sql += " AND speaker=?"
+            params.append(speaker)
+        if source:
+            sql += " AND source=?"
+            params.append(source)
+        row = c.execute(sql, tuple(params)).fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        _close(c, owned)
+
+
+def list_fragments_after(live_session_id: str, after_id: int, *, speaker: str | None = None,
+                         source: str | None = None, conn=None) -> list[dict]:
+    c = _conn(conn); owned = conn is None
+    try:
+        sql = "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? AND id>?"
+        params: list[Any] = [live_session_id, after_id]
+        if speaker:
+            sql += " AND speaker=?"
+            params.append(speaker)
+        if source:
+            sql += " AND source=?"
+            params.append(source)
+        sql += " ORDER BY id ASC"
+        rows = c.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        _close(c, owned)
+
+
+def record_voice_answer(*, live_session_id: str, hitl_run_id: str,
+                        question_key: str, delegation_id: str | None,
+                        fragment_ids: list[int], answered_via: str = "voice",
+                        conn=None) -> bool:
+    """Record voice-answer provenance once per (live session, HITL run, question)."""
+    c = _conn(conn); owned = conn is None
+    now = now_iso()
+    try:
+        def _do() -> bool:
+            cur = c.execute(
+                """INSERT OR IGNORE INTO realtime_voice_answers
+                   (live_session_id, hitl_run_id, delegation_id, question_key,
+                    answered_via, fragment_ids_json, created_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (live_session_id, hitl_run_id, delegation_id, question_key,
+                 answered_via, json.dumps(fragment_ids, ensure_ascii=False), now),
+            )
+            return cur.rowcount > 0
+        if owned:
+            with c: return _do()
+        return _do()
+    finally:
+        _close(c, owned)
+
+
+def list_voice_answers(live_session_id: str, conn=None) -> list[dict]:
+    c = _conn(conn); owned = conn is None
+    try:
+        rows = c.execute(
+            """SELECT * FROM realtime_voice_answers
+               WHERE live_session_id=? ORDER BY id ASC""",
+            (live_session_id,),
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                ids = json.loads(item.get("fragment_ids_json") or "[]")
+            except (TypeError, json.JSONDecodeError):
+                ids = []
+            item["fragment_ids"] = [int(x) for x in ids if isinstance(x, int) or str(x).isdigit()]
+            item.pop("fragment_ids_json", None)
+            result.append(item)
+        return result
     finally:
         _close(c, owned)
 

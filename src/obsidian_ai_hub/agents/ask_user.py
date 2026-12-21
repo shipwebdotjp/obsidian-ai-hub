@@ -39,6 +39,10 @@ class AskUserQuestionItem(BaseModel):
         min_length=1,
         description="選択肢のリスト。最低1個以上指定してください。",
     )
+    sensitive: bool = Field(
+        default=False,
+        description="パスワード・APIキー・認証番号など、読み上げや音声回答に適さない機密情報を尋ねる場合は true。",
+    )
 
     @field_validator("question_id")
     @classmethod
@@ -123,6 +127,8 @@ def validate_ask_user_questions(q_items: Any) -> Optional[str]:
         if qid in seen_qids:
             return f"Duplicate question_id '{qid}' in ask_user call."
         seen_qids.add(qid)
+        if "sensitive" in q and not isinstance(q.get("sensitive"), bool):
+            return f"ask_user questions[{qi}].sensitive must be a boolean."
         ch = q.get("choices", [])
         if not isinstance(ch, list) or not ch:
             return (
@@ -169,6 +175,10 @@ def build_questions_data(q_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "choices": norm_choices,
                 "is_required": 1,
                 "sequence": idx,
+                "context_json": {
+                    "type": "ask_user",
+                    "sensitive": bool(q_item.get("sensitive", False)),
+                },
             }
         )
     return questions_data

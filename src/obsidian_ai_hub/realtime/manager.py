@@ -10,8 +10,11 @@ from typing import Any
 
 from obsidian_ai_hub.agents import store as agent_store
 from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.hitl import service as hitl_service
+from obsidian_ai_hub.hitl import store as hitl_store
 from obsidian_ai_hub.realtime import seed as seed_mod
 from obsidian_ai_hub.realtime import store as rt_store
+from obsidian_ai_hub.realtime import voice_hitl as voice_hitl
 from obsidian_ai_hub.realtime.client import CreateFailed, CreateOutcomeUnknown, OpenAILiveClient
 from obsidian_ai_hub.realtime.config import RealtimeConfig, get_realtime_config, resolve_session_settings
 from obsidian_ai_hub.realtime.instructions import (
@@ -34,6 +37,18 @@ COMMENTARY_CHUNK_CHARS = 600
 TYPED_INPUT_MAX_CHARS = 400
 TYPED_INPUT_APPEND_PREFIX = "画面から入力されたテキスト:\n"
 VIDEO_STATES = ("off", "camera", "screen")
+
+# Voice ask_user / HITL notification timings (tests may monkeypatch).
+VOICE_POLL_S = 0.1
+VOICE_READ_SETTLE_S = 0.6
+VOICE_READ_FALLBACK_S = 4.0
+VOICE_READ_MAX_WAIT_S = 15.0
+VOICE_ANSWER_DEBOUNCE_S = 0.7
+VOICE_ANSWER_TIMEOUT_S = 60.0
+VOICE_MAX_REASKS = 2
+HITL_WATCH_POLL_S = 0.5
+RUN_WATCH_POLL_S = 0.5
+VOICE_HITL_STATE_POLL_S = 0.5
 
 
 class RealtimeUnavailable(Exception):
@@ -151,23 +166,41 @@ def _chunk_text(text: str, limit: int = COMMENTARY_CHUNK_CHARS) -> list[str]:
     return [c for c in chunks if c]
 
 
+class _VoiceSlot:
+    def __init__(self, *, live_session_id: str, delegation_id: str, hitl_run_id: str,
+                 question_set_id: str):
+        self.live_session_id = live_session_id
+        self.delegation_id = delegation_id
+        self.hitl_run_id = hitl_run_id
+        self.question_set_id = question_set_id
+        self.task: asyncio.Task | None = None
+
+
 class _SessionRuntime:
     def __init__(self, live_session_id: str):
         self.live_session_id = live_session_id
         self.connection: Any = None
         self.task: asyncio.Task | None = None
         self.worker_task: asyncio.Task | None = None
-        self.queue: asyncio.Queue[str] = asyncio.Queue()
+        self.tasks: set[asyncio.Task] = set()
+        self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         self.seen_event_ids: set[str] = set()
         self.last_input_at: float | None = None
+        self.last_assistant_at: float | None = None
         self.connected_event = asyncio.Event()
         self.closed_event = asyncio.Event()
         self.closing = False
+        self.voice_slot: _VoiceSlot | None = None
+        self.watched_hitl_ids: set[str] = set()
+        self.enqueued_hitl_result_ids: set[str] = set()
 
 
 class RealtimeManager:
-    def __init__(self, client_factory=None):
+    def __init__(self, client_factory=None, interpreter_factory=None):
         self._client_factory = client_factory or (lambda cfg: OpenAILiveClient(cfg.api_key))
+        self._interpreter_factory = interpreter_factory or (
+            lambda provider, model: voice_hitl.LLMVoiceInterpreter(provider, model)
+        )
         self._runtimes: dict[str, _SessionRuntime] = {}
         self._watchdog_task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
@@ -380,19 +413,56 @@ class RealtimeManager:
             rt_store.update_delegation(live_session_id, d["delegation_id"],
                                        status="cancelled", cancel_reason=reason)
 
+    def _stop_voice_slot(self, live_session_id: str, reason: str = "stopped") -> None:
+        runtime = self._runtimes.get(live_session_id)
+        if runtime is None:
+            return
+        slot = runtime.voice_slot
+        runtime.voice_slot = None
+        if slot is None:
+            return
+        task = slot.task
+        if task is not None and not task.done():
+            current = asyncio.current_task()
+            if task is not current:
+                task.cancel()
+        logger.debug("realtime voice slot stopped for %s (%s)", live_session_id, reason)
+
+    def _track_task(self, runtime: _SessionRuntime, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        runtime.tasks.add(task)
+
+        def _done(t: asyncio.Task) -> None:
+            runtime.tasks.discard(t)
+            if t.cancelled():
+                return
+            exc = t.exception()
+            if exc is not None:
+                logger.error(
+                    "realtime background task failed for %s: %s",
+                    runtime.live_session_id,
+                    type(exc).__name__,
+                )
+
+        task.add_done_callback(_done)
+        return task
+
     def _cleanup_runtime(self, live_session_id: str, reason: str = "session_closed") -> None:
         runtime = self._runtimes.pop(live_session_id, None)
         if runtime is None:
             return
         runtime.connection = None
+        runtime.voice_slot = None
         try:
             self._finalize_delegations_sync(live_session_id, reason)
         except Exception:
             logger.exception("realtime delegation finalize failed for %s", live_session_id)
         current = asyncio.current_task()
-        for task in (runtime.task, runtime.worker_task):
+        tasks = [runtime.task, runtime.worker_task, *list(runtime.tasks)]
+        for task in tasks:
             if task is not None and not task.done() and task is not current:
                 task.cancel()
+        runtime.tasks.clear()
 
     # -- sideband ---------------------------------------------------------
     async def _sideband_loop(self, live_session_id: str, openai_session_id: str) -> None:
@@ -445,6 +515,7 @@ class RealtimeManager:
             await asyncio.sleep(0.5)
 
     async def _recovery_required(self, live_session_id: str) -> None:
+        self._stop_voice_slot(live_session_id, "recovery_required")
         def _do():
             rt_store.update_live_session(live_session_id, status="recovery_required",
                                          finalization_state="unconfirmed", last_error="recovery_required",
@@ -485,8 +556,11 @@ class RealtimeManager:
                     delta=str(getattr(event, "delta", "") or ""),
                     start_ms=int(getattr(event, "start_ms", 0) or 0),
                     end_ms=int(getattr(event, "end_ms", 0) or 0), event_id=event_id or None)
-                if inserted and speaker == "user":
-                    runtime.last_input_at = time.monotonic()
+                if inserted:
+                    if speaker == "user":
+                        runtime.last_input_at = time.monotonic()
+                    else:
+                        runtime.last_assistant_at = time.monotonic()
             elif etype == "session.started":
                 sid = str((getattr(event.session, "id", "") or "") if getattr(event, "session", None) else "")
                 if sid and live.get("openai_session_id") and sid != live["openai_session_id"]:
@@ -542,6 +616,9 @@ class RealtimeManager:
                                               delegation_id=delegation_id, offset_ms=offset_ms)
         if not created:
             return
+        # A new request supersedes any pending voice-answer collection for an
+        # older question. The HITL question itself stays pending in the UI.
+        self._stop_voice_slot(live_session_id, "superseded")
         # Newest wins: supersede older queued delegations first (running ones keep
         # running), so the queue bound only rejects when no delegation may queue.
         await asyncio.to_thread(rt_store.cancel_queued_delegations, live_session_id, "superseded", delegation_id)
@@ -550,7 +627,7 @@ class RealtimeManager:
                                     status="failed", error="queue_full")
             await self._append(live_session_id, "commentary", delegation_id, "少し混み合っています。順番に対応しますので、少し待ってください。")
             return
-        await runtime.queue.put(delegation_id)
+        await runtime.queue.put(("delegation", delegation_id))
 
     # -- delegation worker --------------------------------------------------
     async def _delegation_worker(self, live_session_id: str) -> None:
@@ -559,20 +636,28 @@ class RealtimeManager:
             return
         while True:
             try:
-                delegation_id = await runtime.queue.get()
+                item = await runtime.queue.get()
             except asyncio.CancelledError:
                 return
+            kind = "delegation"
+            payload: Any = item
+            if isinstance(item, tuple) and len(item) == 2:
+                kind, payload = item
             try:
-                await self._process_delegation(live_session_id, runtime, delegation_id)
+                if kind == "hitl_result":
+                    await self._deliver_hitl_result(live_session_id, runtime, payload)
+                else:
+                    await self._process_delegation(live_session_id, runtime, str(payload))
             except asyncio.CancelledError:
                 return
             except Exception:
-                logger.exception("realtime delegation processing failed for %s", delegation_id)
-                try:
-                    await asyncio.to_thread(rt_store.update_delegation, live_session_id, delegation_id,
-                                            status="failed", error="internal_error")
-                except Exception:
-                    pass
+                logger.exception("realtime delegation processing failed for %s", payload)
+                if kind == "delegation":
+                    try:
+                        await asyncio.to_thread(rt_store.update_delegation, live_session_id, str(payload),
+                                                status="failed", error="internal_error")
+                    except Exception:
+                        pass
             finally:
                 runtime.queue.task_done()
 
@@ -812,13 +897,25 @@ class RealtimeManager:
             deleg = await asyncio.to_thread(rt_store.get_delegation, live_session_id, delegation_id)
             deleg_status = str((deleg or {}).get("status") or "")
             if status == "waiting_user":
-                hitl_ids = _hitl_ids(current)
+                hitl_id = str(current.get("hitl_run_id") or "")
+                if not hitl_id and _hitl_ids(current):
+                    hitl_id = _hitl_ids(current)[0]
+                hitl_ids = [hitl_id] if hitl_id else _hitl_ids(current)
+                await self._persist_delegation_hitl_ids(
+                    live_session_id, delegation_id, hitl_ids)
                 fields: dict[str, Any] = {"status": "waiting_user"}
-                if hitl_ids:
-                    fields["hitl_run_id"] = hitl_ids[0]
-                await asyncio.to_thread(rt_store.update_delegation, live_session_id, delegation_id, **fields)
-                await self._append(live_session_id, "commentary", delegation_id,
-                                   "確認が必要な項目があります。画面で内容を確認して回答してください。")
+                if hitl_id:
+                    fields["hitl_run_id"] = hitl_id
+                await asyncio.to_thread(
+                    rt_store.update_delegation, live_session_id, delegation_id, **fields)
+                # Keep the delegation worker free for newer requests (which use
+                # a fresh Agent session), while following this run/HITL in the
+                # background so answers and results still reach the call.
+                self._track_task(
+                    runtime,
+                    self._resume_watch_task(
+                        live_session_id, runtime, delegation_id, run["run_id"]),
+                )
                 return
             if status in agent_store.AGENT_TERMINAL_STATUSES:
                 if deleg_status == "cancelling" or status == "cancelled":
@@ -826,7 +923,8 @@ class RealtimeManager:
                                             status="cancelled", cancel_reason=(deleg or {}).get("cancel_reason") or "manual")
                     return
                 if status == "succeeded":
-                    await self._finish_succeeded(live_session_id, delegation_id, current)
+                    await self._finish_succeeded(
+                        live_session_id, runtime, delegation_id, current)
                     return
                 if status == "interrupted":
                     await asyncio.to_thread(rt_store.update_delegation, live_session_id, delegation_id,
@@ -861,20 +959,640 @@ class RealtimeManager:
             return sess["session_id"]
         return current_id
 
-    async def _finish_succeeded(self, live_session_id: str, delegation_id: str, run: dict) -> None:
+    async def _persist_delegation_hitl_ids(
+        self, live_session_id: str, delegation_id: str, new_ids: list[str]
+    ) -> list[str]:
+        row = await asyncio.to_thread(rt_store.get_delegation, live_session_id, delegation_id)
+        existing: list[str] = []
+        raw = (row or {}).get("hitl_run_ids_json")
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    existing = [str(x) for x in parsed if x]
+            except (TypeError, json.JSONDecodeError):
+                existing = []
+        merged = list(existing)
+        for hid in new_ids:
+            if hid and hid not in merged:
+                merged.append(str(hid))
+        if merged and merged != existing:
+            await asyncio.to_thread(
+                rt_store.update_delegation, live_session_id, delegation_id,
+                hitl_run_ids_json=json.dumps(merged, ensure_ascii=False))
+        return merged
+
+    async def _hitl_questions(self, hitl_run: dict) -> list[dict]:
+        qset = hitl_run.get("active_question_set_id")
+        if not qset:
+            return []
+        return await asyncio.to_thread(
+            hitl_store.get_questions_by_set, hitl_run["run_id"], qset)
+
+    async def _resume_watch_task(self, live_session_id: str, runtime: _SessionRuntime,
+                                 delegation_id: str, run_id: str) -> None:
+        """Follow a run after its delegation worker returned on waiting_user."""
+        handled_waiting_hitl_id: str | None = None
+        while True:
+            if runtime.closing or self._runtimes.get(live_session_id) is not runtime:
+                return
+            current = await asyncio.to_thread(agent_store.get_run, run_id)
+            if current is None:
+                await asyncio.to_thread(
+                    rt_store.update_delegation, live_session_id, delegation_id,
+                    status="failed", error="run_not_found")
+                return
+            status = str(current.get("status"))
+            deleg = await asyncio.to_thread(
+                rt_store.get_delegation, live_session_id, delegation_id)
+            if deleg is None:
+                return
+            deleg_status = str(deleg.get("status") or "")
+            if deleg_status in rt_store.TERMINAL_DELEGATION_STATUSES:
+                return
+            # Voice/manual cancellation owns the transition; do not overwrite it
+            # while the agent run is still non-terminal. Terminal runs must be
+            # finalized below.
+            if deleg_status == "cancelling" and status not in agent_store.AGENT_TERMINAL_STATUSES:
+                await asyncio.sleep(RUN_WATCH_POLL_S)
+                continue
+            if status == "waiting_user":
+                hitl_id = str(current.get("hitl_run_id") or "")
+                if not hitl_id and _hitl_ids(current):
+                    hitl_id = _hitl_ids(current)[0]
+                hitl_ids = [hitl_id] if hitl_id else _hitl_ids(current)
+                await self._persist_delegation_hitl_ids(
+                    live_session_id, delegation_id, hitl_ids)
+                # Re-check after the async write: voice cancellation or a manual
+                # cancel may have finalized the delegation in the meantime.
+                fresh = await asyncio.to_thread(
+                    rt_store.get_delegation, live_session_id, delegation_id)
+                fresh_status = str((fresh or {}).get("status") or "")
+                if not fresh or fresh_status in rt_store.TERMINAL_DELEGATION_STATUSES or fresh_status == "cancelling":
+                    if not fresh or fresh_status in rt_store.TERMINAL_DELEGATION_STATUSES:
+                        return
+                    await asyncio.sleep(RUN_WATCH_POLL_S)
+                    continue
+                if fresh_status == "waiting_user":
+                    # Status is already correct; only fill a newly observed HITL link.
+                    if hitl_id and fresh.get("hitl_run_id") != hitl_id:
+                        await asyncio.to_thread(
+                            rt_store.update_delegation, live_session_id, delegation_id,
+                            hitl_run_id=hitl_id)
+                else:
+                    fields: dict[str, Any] = {"status": "waiting_user"}
+                    if hitl_id:
+                        fields["hitl_run_id"] = hitl_id
+                    await asyncio.to_thread(
+                        rt_store.update_delegation, live_session_id, delegation_id, **fields)
+                if hitl_id and hitl_id != handled_waiting_hitl_id:
+                    handled_waiting_hitl_id = hitl_id
+                    await self._handle_waiting_user(
+                        live_session_id, runtime, delegation_id, current, hitl_id)
+                await asyncio.sleep(RUN_WATCH_POLL_S)
+                continue
+            if status in agent_store.AGENT_TERMINAL_STATUSES:
+                if deleg_status == "cancelling" or status == "cancelled":
+                    row = await asyncio.to_thread(
+                        rt_store.get_delegation, live_session_id, delegation_id)
+                    reason = (row or {}).get("cancel_reason") or "manual"
+                    await asyncio.to_thread(
+                        rt_store.update_delegation, live_session_id, delegation_id,
+                        status="cancelled", cancel_reason=reason)
+                    return
+                if status == "succeeded":
+                    await self._finish_succeeded(
+                        live_session_id, runtime, delegation_id, current)
+                    return
+                if status == "interrupted":
+                    await asyncio.to_thread(
+                        rt_store.update_delegation, live_session_id, delegation_id,
+                        status="failed", error="interrupted")
+                    await self._append(
+                        live_session_id, "commentary", delegation_id,
+                        "処理が中断されました。画面で状態を確認してください。")
+                    return
+                await asyncio.to_thread(
+                    rt_store.update_delegation, live_session_id, delegation_id,
+                    status="failed",
+                    error=str(current.get("error_message") or "run_failed")[:500])
+                await self._append(
+                    live_session_id, "commentary", delegation_id,
+                    "処理に失敗しました。画面で内容を確認してください。")
+                return
+            if status == "cancelling" and deleg_status != "cancelling":
+                await asyncio.to_thread(
+                    rt_store.update_delegation, live_session_id, delegation_id,
+                    status="cancelling")
+            await asyncio.sleep(RUN_WATCH_POLL_S)
+
+    async def _handle_waiting_user(self, live_session_id: str, runtime: _SessionRuntime,
+                                   delegation_id: str, run: dict, hitl_id: str) -> None:
+        # Proposals created earlier in the same run may not have been announced yet.
+        await self._notify_new_hitl_proposals(
+            live_session_id, runtime, delegation_id, run)
+        hitl_run = await asyncio.to_thread(hitl_store.get_run, hitl_id)
+        if hitl_run is None or hitl_run.get("status") != "pending_user":
+            return
+        cfg = get_realtime_config()
+        qset = str(hitl_run.get("active_question_set_id") or "")
+        if hitl_run.get("handler") == "agents.ask_user":
+            if cfg.ask_user_enabled and qset:
+                self._start_voice_slot(
+                    live_session_id, runtime, delegation_id, hitl_id, qset)
+                return
+            await self._append(
+                live_session_id, "commentary", delegation_id,
+                "確認が必要な項目があります。画面の確認パネルで確認して回答してください。")
+            return
+        questions = await self._hitl_questions(hitl_run)
+        text = voice_hitl.hitl_notification_text(hitl_run, questions)
+        await self._append(live_session_id, "commentary", delegation_id, text)
+
+    def _start_voice_slot(self, live_session_id: str, runtime: _SessionRuntime,
+                          delegation_id: str, hitl_run_id: str, question_set_id: str) -> None:
+        self._stop_voice_slot(live_session_id, "replaced")
+        slot = _VoiceSlot(
+            live_session_id=live_session_id,
+            delegation_id=delegation_id,
+            hitl_run_id=hitl_run_id,
+            question_set_id=question_set_id,
+        )
+        runtime.voice_slot = slot
+        slot.task = self._track_task(
+            runtime, self._run_voice_slot(live_session_id, runtime, slot))
+
+    async def _get_voice_interpreter(self, live: dict):
+        agent = await asyncio.to_thread(agent_store.get_agent, live.get("agent_id") or "")
+        provider, model = voice_hitl.agent_provider_model(agent)
+        return self._interpreter_factory(provider, model)
+
+    async def _run_voice_slot(self, live_session_id: str, runtime: _SessionRuntime,
+                              slot: _VoiceSlot) -> None:
+        try:
+            await self._voice_slot_loop(live_session_id, runtime, slot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("realtime voice answer slot failed for %s", live_session_id)
+        finally:
+            if runtime.voice_slot is slot:
+                runtime.voice_slot = None
+
+    async def _slot_stopped(self, runtime: _SessionRuntime, slot: _VoiceSlot) -> bool:
+        if runtime.closing or runtime.voice_slot is not slot:
+            return True
+        if self._runtimes.get(slot.live_session_id) is not runtime:
+            return True
+        return False
+
+    async def _wait_reading_settled(self, runtime: _SessionRuntime, slot: _VoiceSlot,
+                                    prompt_sent_at: float) -> bool:
+        """Wait for assistant output transcript to settle after reading a prompt."""
+        while True:
+            if await self._slot_stopped(runtime, slot):
+                return False
+            now = time.monotonic()
+            elapsed = now - prompt_sent_at
+            last = runtime.last_assistant_at
+            if last is not None and last >= prompt_sent_at:
+                if now - last >= VOICE_READ_SETTLE_S:
+                    return True
+            elif elapsed >= VOICE_READ_FALLBACK_S:
+                return True
+            if elapsed >= VOICE_READ_MAX_WAIT_S:
+                return True
+            await asyncio.sleep(VOICE_POLL_S)
+
+    async def _listen_for_utterance(
+        self,
+        live_session_id: str,
+        runtime: _SessionRuntime,
+        slot: _VoiceSlot,
+        *,
+        cursor: int,
+        deadline: float,
+        hitl_run_id: str,
+        question_set_id: str,
+        question_key: str | None,
+        check_question: bool = True,
+    ) -> tuple[str, str | None, list[int] | None, int]:
+        collected_ids: list[int] = []
+        collected_deltas: list[str] = []
+        last_new_at: float | None = None
+        next_state_check = 0.0
+        while True:
+            if await self._slot_stopped(runtime, slot):
+                return "stopped", None, None, cursor
+            now = time.monotonic()
+            if now >= deadline:
+                return "timeout", None, None, cursor
+            if now >= next_state_check:
+                next_state_check = now + VOICE_HITL_STATE_POLL_S
+                hitl_run = await asyncio.to_thread(hitl_store.get_run, hitl_run_id)
+                if not hitl_run or hitl_run.get("status") != "pending_user":
+                    return "resolved", None, None, cursor
+                if check_question and question_key:
+                    q = await asyncio.to_thread(
+                        hitl_store.get_question, hitl_run_id, question_set_id, question_key)
+                    if not q or q.get("status") != "pending":
+                        return "resolved", None, None, cursor
+            new_frags = await asyncio.to_thread(
+                rt_store.list_fragments_after, live_session_id, cursor,
+                speaker="user", source="voice")
+            if new_frags:
+                for frag in new_frags:
+                    fid = int(frag["id"])
+                    if fid <= cursor:
+                        continue
+                    collected_ids.append(fid)
+                    collected_deltas.append(str(frag.get("delta") or ""))
+                    cursor = fid
+                last_new_at = now
+            elif collected_ids and last_new_at is not None and (
+                now - last_new_at >= VOICE_ANSWER_DEBOUNCE_S
+            ):
+                utterance = "".join(collected_deltas).strip()
+                ids = list(collected_ids)
+                collected_ids = []
+                collected_deltas = []
+                last_new_at = None
+                if not utterance:
+                    continue
+                return "utterance", utterance, ids, cursor
+            await asyncio.sleep(VOICE_POLL_S)
+
+    async def _handle_cancel_confirmation(
+        self, live_session_id: str, runtime: _SessionRuntime, slot: _VoiceSlot,
+        hitl_run_id: str,
+    ) -> str:
+        """Ask for explicit confirmation, then cancel the HITL/runs if affirmed."""
+        prompt_at = time.monotonic()
+        ok = await self._append(
+            live_session_id, "commentary", slot.delegation_id,
+            voice_hitl.cancel_confirmation_text())
+        if not ok:
+            return "stopped"
+        if not await self._wait_reading_settled(runtime, slot, prompt_at):
+            return "stopped"
+        cursor = await asyncio.to_thread(
+            rt_store.get_latest_fragment_id, live_session_id,
+            speaker="user", source="voice")
+        deadline = time.monotonic() + VOICE_ANSWER_TIMEOUT_S
+        attempts = 0
+        while True:
+            kind, utterance, _ids, cursor = await self._listen_for_utterance(
+                live_session_id, runtime, slot,
+                cursor=cursor, deadline=deadline,
+                hitl_run_id=hitl_run_id,
+                question_set_id=slot.question_set_id,
+                question_key=None,
+                check_question=False,
+            )
+            if kind in ("stopped", "resolved"):
+                return kind
+            if kind == "timeout":
+                await self._append(
+                    live_session_id, "commentary", slot.delegation_id,
+                    voice_hitl.fallback_to_ui_text())
+                return "timeout"
+            live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+            if not live:
+                return "stopped"
+            try:
+                interp = await self._get_voice_interpreter(live)
+                verdict = await asyncio.to_thread(
+                    interp.interpret_confirmation, utterance or "")
+            except Exception as exc:
+                logger.warning(
+                    "realtime cancel confirmation interpretation failed: %s",
+                    type(exc).__name__)
+                verdict = "unclear"
+            if verdict == "yes":
+                hitl_now = await asyncio.to_thread(hitl_store.get_run, hitl_run_id)
+                if not hitl_now or hitl_now.get("status") != "pending_user":
+                    # Resolved elsewhere while confirming; keep that result.
+                    return "resolved"
+                await asyncio.to_thread(
+                    rt_store.update_delegation, live_session_id, slot.delegation_id,
+                    cancel_reason="voice_cancel")
+                try:
+                    await asyncio.to_thread(hitl_service.cancel_run, hitl_run_id)
+                except ValueError:
+                    return "resolved"
+                except Exception:
+                    logger.exception("realtime voice cancel failed for %s", hitl_run_id)
+                    return "stopped"
+                await asyncio.to_thread(
+                    rt_store.update_delegation, live_session_id, slot.delegation_id,
+                    status="cancelled", cancel_reason="voice_cancel")
+                await self._append(
+                    live_session_id, "commentary", slot.delegation_id,
+                    voice_hitl.cancel_done_text())
+                return "cancelled"
+            if verdict == "no":
+                return "no"
+            attempts += 1
+            if attempts > VOICE_MAX_REASKS:
+                await self._append(
+                    live_session_id, "commentary", slot.delegation_id,
+                    voice_hitl.fallback_to_ui_text())
+                return "timeout"
+            prompt_at = time.monotonic()
+            if not await self._append(
+                live_session_id, "commentary", slot.delegation_id,
+                voice_hitl.cancel_confirmation_text(),
+            ):
+                return "stopped"
+            if not await self._wait_reading_settled(runtime, slot, prompt_at):
+                return "stopped"
+            cursor = await asyncio.to_thread(
+                rt_store.get_latest_fragment_id, live_session_id,
+                speaker="user", source="voice")
+
+    async def _voice_slot_loop(self, live_session_id: str, runtime: _SessionRuntime,
+                               slot: _VoiceSlot) -> None:
+        announced_sensitive: set[str] = set()
+        attempts: dict[str, int] = {}
+        while True:
+            if await self._slot_stopped(runtime, slot):
+                return
+            hitl_run = await asyncio.to_thread(hitl_store.get_run, slot.hitl_run_id)
+            if not hitl_run:
+                return
+            if hitl_run.get("status") != "pending_user":
+                return
+            if hitl_run.get("active_question_set_id") != slot.question_set_id:
+                return
+            issues = await self._hitl_questions(hitl_run)
+            pending = [q for q in issues if q.get("status") == "pending"]
+            if not pending:
+                await asyncio.sleep(VOICE_POLL_S)
+                continue
+            question = pending[0]
+            qkey = str(question.get("question_key") or "")
+            if not qkey:
+                return
+            if voice_hitl.question_is_sensitive(question):
+                if qkey not in announced_sensitive:
+                    announced_sensitive.add(qkey)
+                    await self._append(
+                        live_session_id, "commentary", slot.delegation_id,
+                        voice_hitl.sensitive_question_text())
+                await asyncio.sleep(HITL_WATCH_POLL_S)
+                continue
+
+            answered = False
+            while not answered:
+                if await self._slot_stopped(runtime, slot):
+                    return
+                live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+                if not live or live.get("status") in TERMINAL_LIVE:
+                    return
+                # Re-read current question state before asking again.
+                hitl_now = await asyncio.to_thread(hitl_store.get_run, slot.hitl_run_id)
+                if not hitl_now or hitl_now.get("status") != "pending_user":
+                    return
+                q_now = await asyncio.to_thread(
+                    hitl_store.get_question, slot.hitl_run_id,
+                    slot.question_set_id, qkey)
+                if not q_now or q_now.get("status") != "pending":
+                    break
+                prompt_at = time.monotonic()
+                ok = await self._append(
+                    live_session_id, "commentary", slot.delegation_id,
+                    voice_hitl.question_reading_text(q_now))
+                if not ok:
+                    return
+                if not await self._wait_reading_settled(runtime, slot, prompt_at):
+                    return
+                cursor = await asyncio.to_thread(
+                    rt_store.get_latest_fragment_id, live_session_id,
+                    speaker="user", source="voice")
+                deadline = time.monotonic() + VOICE_ANSWER_TIMEOUT_S
+                action = ""
+                while True:
+                    kind, utterance, fragment_ids, cursor = await self._listen_for_utterance(
+                        live_session_id, runtime, slot,
+                        cursor=cursor, deadline=deadline,
+                        hitl_run_id=slot.hitl_run_id,
+                        question_set_id=slot.question_set_id,
+                        question_key=qkey,
+                    )
+                    if kind == "stopped":
+                        return
+                    if kind == "resolved":
+                        break
+                    if kind == "timeout":
+                        await self._append(
+                            live_session_id, "commentary", slot.delegation_id,
+                            voice_hitl.fallback_to_ui_text())
+                        return
+                    if kind != "utterance" or not utterance:
+                        continue
+                    choices = voice_hitl.structured_choices(q_now)
+                    exact = voice_hitl.match_choice_exact(utterance, choices)
+                    outcome: str
+                    payload: dict[str, Any] | None = None
+                    if exact is not None:
+                        outcome = "answer"
+                        payload = {"value": exact["value"], "comment": None}
+                    else:
+                        interpretation = None
+                        try:
+                            interp = await self._get_voice_interpreter(live)
+                            interpretation = await asyncio.to_thread(
+                                interp.interpret_answer, q_now, utterance)
+                        except Exception as exc:
+                            logger.warning(
+                                "realtime voice interpreter failed: %s",
+                                type(exc).__name__)
+                        if interpretation is None:
+                            outcome = "ambiguous"
+                        else:
+                            outcome, payload = voice_hitl.validate_interpretation(
+                                q_now, interpretation, utterance)
+                    if outcome == "not_answer":
+                        # Unrelated/new request: leave the question pending and
+                        # keep listening for an actual answer.
+                        continue
+                    if outcome == "ambiguous":
+                        attempts[qkey] = attempts.get(qkey, 0) + 1
+                        if attempts[qkey] > VOICE_MAX_REASKS:
+                            await self._append(
+                                live_session_id, "commentary", slot.delegation_id,
+                                voice_hitl.fallback_to_ui_text())
+                            return
+                        action = "retry"
+                        break
+                    if outcome == "answer" and payload is not None:
+                        try:
+                            await asyncio.to_thread(
+                                hitl_service.submit_answer,
+                                slot.hitl_run_id, slot.question_set_id, qkey, payload)
+                        except ValueError:
+                            # Answered/cancelled concurrently by the inline UI;
+                            # re-evaluate remaining pending questions.
+                            action = "resolved"
+                            break
+                        except Exception:
+                            logger.exception(
+                                "realtime voice answer submit failed for %s",
+                                slot.hitl_run_id)
+                            return
+                        try:
+                            await asyncio.to_thread(
+                                rt_store.record_voice_answer,
+                                live_session_id=live_session_id,
+                                hitl_run_id=slot.hitl_run_id,
+                                question_key=qkey,
+                                delegation_id=slot.delegation_id,
+                                fragment_ids=fragment_ids or [],
+                            )
+                        except Exception:
+                            logger.warning(
+                                "realtime voice answer provenance write failed for %s",
+                                slot.hitl_run_id)
+                        label = ""
+                        value = payload.get("value")
+                        if str(value) != voice_hitl.OTHER_CHOICE_VALUE:
+                            for c in choices:
+                                if c.get("value") == value:
+                                    label = str(c.get("label") or "")
+                                    break
+                        if label:
+                            safe_label = voice_hitl.clean_inline(label, limit=60)
+                            ack = f"「{safe_label}」として回答を受け付けました。"
+                        else:
+                            ack = "回答を受け付けました。"
+                        await self._append(
+                            live_session_id, "commentary", slot.delegation_id, ack)
+                        action = "answered"
+                        break
+                    if outcome in ("cancel", "skip"):
+                        action = "confirm_cancel"
+                        break
+                    if outcome == "stop_voice":
+                        await self._append(
+                            live_session_id, "commentary", slot.delegation_id,
+                            voice_hitl.stop_voice_text())
+                        return
+                    action = "retry"
+                    break
+                if action == "answered":
+                    answered = True
+                    break
+                if action == "retry":
+                    continue
+                if action == "confirm_cancel":
+                    verdict = await self._handle_cancel_confirmation(
+                        live_session_id, runtime, slot, slot.hitl_run_id)
+                    if verdict == "cancelled":
+                        return
+                    if verdict in ("stopped", "resolved", "timeout"):
+                        return
+                    # "no": re-read the question and continue collecting.
+                    continue
+                # kind == "resolved" (inline UI answered/cancelled) or empty action
+                break
+            if not answered:
+                # HITL question was resolved outside voice; exit if no more work.
+                hitl_now = await asyncio.to_thread(hitl_store.get_run, slot.hitl_run_id)
+                if not hitl_now or hitl_now.get("status") != "pending_user":
+                    return
+                # Otherwise loop and handle the next pending question.
+
+    async def _notify_new_hitl_proposals(
+        self, live_session_id: str, runtime: _SessionRuntime,
+        delegation_id: str, run: dict,
+    ) -> None:
+        for hid in _hitl_ids(run):
+            if hid in runtime.watched_hitl_ids:
+                continue
+            hitl_run = await asyncio.to_thread(hitl_store.get_run, hid)
+            if not hitl_run:
+                continue
+            if hitl_run.get("handler") == "agents.ask_user":
+                continue
+            runtime.watched_hitl_ids.add(hid)
+            questions = await self._hitl_questions(hitl_run)
+            await self._persist_delegation_hitl_ids(
+                live_session_id, delegation_id, [hid])
+            hitl_status = str(hitl_run.get("status") or "")
+            if hitl_status == "cancelled":
+                continue
+            if hitl_status == "pending_user":
+                await self._append(
+                    live_session_id, "commentary", delegation_id,
+                    voice_hitl.hitl_notification_text(hitl_run, questions))
+            self._track_task(
+                runtime,
+                self._watch_hitl_run(live_session_id, runtime, delegation_id, hid),
+            )
+
+    async def _watch_hitl_run(self, live_session_id: str, runtime: _SessionRuntime,
+                              delegation_id: str, hitl_run_id: str) -> None:
+        while True:
+            if runtime.closing or self._runtimes.get(live_session_id) is not runtime:
+                return
+            hitl_run = await asyncio.to_thread(hitl_store.get_run, hitl_run_id)
+            if not hitl_run:
+                return
+            status = str(hitl_run.get("status") or "")
+            if status == "cancelled":
+                return
+            if status in ("completed", "failed"):
+                live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+                if not live or live.get("status") in TERMINAL_LIVE or live.get("status") == "closing":
+                    return
+                if hitl_run_id not in runtime.enqueued_hitl_result_ids:
+                    runtime.enqueued_hitl_result_ids.add(hitl_run_id)
+                    questions = await self._hitl_questions(hitl_run)
+                    if status == "completed" and voice_hitl.hitl_result_was_declined(
+                        hitl_run, questions
+                    ):
+                        return
+                    payload = {
+                        "delegation_id": delegation_id,
+                        "hitl_run_id": hitl_run_id,
+                        "status": status,
+                        "text": voice_hitl.hitl_result_text(
+                            hitl_run, questions, status=status),
+                    }
+                    await runtime.queue.put(("hitl_result", payload))
+                return
+            await asyncio.sleep(HITL_WATCH_POLL_S)
+
+    async def _deliver_hitl_result(self, live_session_id: str, runtime: _SessionRuntime,
+                                   payload: dict[str, Any]) -> None:
+        if runtime.closing or self._runtimes.get(live_session_id) is not runtime:
+            return
+        live = await asyncio.to_thread(rt_store.get_live_session, live_session_id)
+        if not live or live.get("status") in TERMINAL_LIVE or live.get("status") == "closing":
+            return
+        await self._append(
+            live_session_id, "commentary",
+            str(payload.get("delegation_id") or ""),
+            str(payload.get("text") or ""),
+        )
+
+    async def _finish_succeeded(self, live_session_id: str, runtime: _SessionRuntime,
+                                delegation_id: str, run: dict) -> None:
         text = ""
         msg_id = run.get("assistant_message_id")
         if msg_id:
             msg = await asyncio.to_thread(agent_store.get_message, msg_id)
             text = str((msg or {}).get("content") or "")
         hitl_ids = _hitl_ids(run)
+        await self._persist_delegation_hitl_ids(
+            live_session_id, delegation_id, hitl_ids)
         fields: dict[str, Any] = {"status": "succeeded"}
         if hitl_ids:
             fields["hitl_run_id"] = hitl_ids[0]
         await asyncio.to_thread(rt_store.update_delegation, live_session_id, delegation_id, **fields)
+        await self._notify_new_hitl_proposals(
+            live_session_id, runtime, delegation_id, run)
         if hitl_ids:
-            await self._append(live_session_id, "commentary", delegation_id,
-                               "提案を作成しました。承認が必要なため、画面で内容を確認してください。")
             if text:
                 for chunk in _chunk_text(text):
                     await self._append(live_session_id, "commentary", delegation_id, chunk)
@@ -1061,6 +1779,7 @@ class RealtimeManager:
             await asyncio.to_thread(rt_store.update_delegation, live_session_id, delegation_id,
                                     status="cancelled", cancel_reason="manual")
         elif status in ("running", "waiting_user", "cancelling"):
+            self._stop_voice_slot(live_session_id, "cancelled")
             if delegation.get("run_id"):
                 try:
                     await asyncio.to_thread(agent_store.request_cancel_run, delegation["run_id"])
@@ -1082,6 +1801,7 @@ class RealtimeManager:
         runtime = self._runtimes.get(live_session_id)
         if runtime is not None:
             runtime.closing = True
+        self._stop_voice_slot(live_session_id, "close")
         await asyncio.to_thread(rt_store.update_live_session, live_session_id, status="closing")
         await asyncio.to_thread(rt_store.cancel_queued_delegations, live_session_id, "close")
 

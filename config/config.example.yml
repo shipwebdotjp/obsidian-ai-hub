@@ -318,6 +318,8 @@ realtime:
   max_queued_delegations: 4
   video:
     enabled: true                # GPT-Live-1.2 video sharing (camera/screen, not recorded)
+  ask_user:
+    enabled: true                # Enable ask_user in realtime runs and voice answers (HITL notifications stay on)
   # Editable parts of session.instructions. Delegation policy, Agent name,
   # transcript caveats and HITL/secret rules are fixed by the app.
   instructions:

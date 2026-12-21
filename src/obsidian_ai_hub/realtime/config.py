@@ -78,6 +78,7 @@ class RealtimeConfig:
     max_queued_delegations: int
     api_key: str
     video_enabled: bool = True
+    ask_user_enabled: bool = True
     instructions: InstructionSettings = InstructionSettings()
 
     @property
@@ -159,6 +160,7 @@ def get_realtime_config() -> RealtimeConfig:
         max_queued_delegations=int(getattr(app_config, "REALTIME_MAX_QUEUED_DELEGATIONS", 4)),
         api_key=str(getattr(app_config, "OPENAI_API_KEY", "") or "").strip(),
         video_enabled=bool(getattr(app_config, "REALTIME_VIDEO_ENABLED", True)),
+        ask_user_enabled=bool(getattr(app_config, "REALTIME_ASK_USER_ENABLED", True)),
         instructions=instructions,
     )
 

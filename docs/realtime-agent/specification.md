@@ -1,6 +1,6 @@
 # リアルタイム音声会話（GPT-Live + バックエンド委譲）仕様
 
-Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話設定の上書き／テキスト入力／会話再開／映像共有 V2-5a 対応 2026-12-21）
+Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話設定の上書き／テキスト入力／会話再開／映像共有 V2-5a／音声 ask_user 回答・HITL 通知・結果返送 V2-8a 対応 2026-12-21）
 
 関連:
 - OpenAI リファレンス（取得済み抜粋）: [GPT-Live.md](GPT-Live.md) / [WebRTC.md](WebRTC.md) /
@@ -27,7 +27,7 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 - バックエンド Agent への映像フレーム受け渡し（V2-5b）、canvas 共有、画面のシステム音声共有（V2-5a はカメラと画面・ウィンドウ・タブの映像のみ）
 - UI コンテキスト共有（`Share UI context`）（テキスト入力は V2-6 で実装済み）
 - 音声の保存・録音の再生（履歴閲覧 UI は v2 候補の V2-1 で実装済み。音声保存とリプレイはロードマップ）
-- 音声による HITL/`ask_user` の回答収集と、回答後 run の再開結果の読み上げ
+- 音声による HITL 承認の確定（承認提案の通知・結果返送とインライン UI は V2-8a で実装済み。承認確定そのものを音声で行う V2-8b は当面見送り）
 - Responses delegation への切替（方式はセッション作成時に固定。v1 は client delegation のみ）
 - サーバー側ガードレール、文字起こしからの先読みツール実行、サーバー起点の Instant Connect
 - 複数ライブセッションの UI 管理、割り込みによる自動キャンセル
@@ -43,7 +43,7 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 | R4 | アクション所有権 | キャプション表示・ミュート操作はブラウザ（データチャネル）。委譲処理・ツール実行・永続化・終了はバックエンド（サイドバンド）。同じアクションを両方で実行しない |
 | R5 | Agent 選択・instructions | ページで既存 Agent を選択（前回選択を記憶）。GPT-Live 用 instructions はアプリ固定の日本語テンプレート（委譲ポリシー・Agent 名など）＋ config 既定の可変項目（名前・口調・話速・相づち・割り込み・返答待ち・処理中の話し方・追加指示）＋画面の開始前上書き。Agent の `system_prompt` はバックエンド run にのみ渡す |
 | R6 | Agent セッション | 1ライブ会話につき既存形式の Agent セッションを1つ新規作成（`source='realtime'`）。`delegation.created` ごとにユーザー run を追加し、**委譲は1件ずつ順番に処理** |
-| R7 | 承認・HITL | 既存の承認境界を一切変えない。音声から副作用を確定しない。`waiting_user` / HITL 提案待ちは commentary で画面確認を促し、ページに保留中タスクと既存画面へのリンクを表示。回答・承認は既存 UI（v1 は回答後の結果を音声に返さない） |
+| R7 | 承認・HITL | 既存の承認境界を変えない。承認提案の確定は音声ではなく人間の UI 操作（既存 HITL 画面・リアルタイム画面内のインライン UI）に限る。`ask_user` の確認質問は音声で読み上げ、選択肢・自由入力の音声回答を受け取って HITL に保存し同じ run を再開できる（V2-8a）。HITL 提案待ち・確認待ちは commentary で種別・件名・安全な要約を案内し、画面回答・承認後のハンドラ完了だけを結果返送する。却下・キャンセル・期限切れは読み上げない |
 | R8 | 割り込み・終了 | 発話割り込み・新規委譲で実行中 run を自動キャンセルしない。ただし未実行（`queued`）の古い委譲は新しい委譲が来た時点で `cancelled`（`cancel_reason='superseded'`）にしてよい。手動キャンセルあり。終了時は新規委譲を止め、未完了 run を次のツール境界で協調キャンセル（実行済み副作用は保持・再実行しない） |
 | R9 | 進捗 | GPT-Live の自動相づちは抑止しない。裏の事実・進捗は `session.thinking.append`、確定結果は `session.commentary.append` |
 | R10 | セッション設定 | `model: gpt-live-1.2`、音声 `harema`、`speech_eagerness: medium`、`wake_policy: speech`、`idle_timeout_s: 60`。自動挨拶なし（初回発話を待つ）。config 既定は `realtime.*` / `realtime.instructions.*` で設定し、`voice`・`speech_eagerness`・`idle_timeout_s`・可変 instructions は開始前に画面でも上書き可能。`model` は config のみ |
@@ -54,12 +54,13 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 | R15 | 委譲の一度だけ dispatch | delegation 行を `(live_session_id, delegation_id)` 一意で先に永続化し、既存 `start_queued_run` の idempotency key に `live:{live_session_id}:{delegation_id}` を渡す。`run_id` を記録する。キャンセルは既存 run の `cancelling` → `cancelled` 確定に追従し、run が停止する前に委譲を `cancelled` にしない。汎用 dispatch 状態機械は持たない |
 | R16 | transcript スナップショット | 委譲の実行開始時に 0.5〜1秒のデバウンスで最新のユーザー発話を確定し、使用した fragment の event ID・`start_ms`/`end_ms`・会話 revision を保存する。発話が取れない・不安定な場合は run を起動せず commentary で聞き直す |
 | R17 | 開始 API・上限 | 開始要求にクライアント生成の `idempotency_key` を必須化し、OpenAI 呼び出し前に `creating` 記録を作る。OpenAI 作成結果が不明な場合は自動リトライせず `failed`（`create_outcome_unknown`）。**全体で同時1ライブセッション**（非終端があれば 409）。`max_session_minutes`（既定60）と `max_queued_delegations`（既定4）を設定化 |
-| R18 | ツール | realtime 経路でも Agent のツールを許可リストに制限しない（利便性優先）。直接副作用ツールも Agent 設定どおり利用可能で、承認は既存の HITL 境界に従う。既存の `ask_user` 無効モード（v1 は音声で追加質問に回答しない）だけ維持する |
+| R18 | ツール | realtime 経路でも Agent のツールを許可リストに制限しない（利便性優先）。直接副作用ツールも Agent 設定どおり利用可能で、承認は既存の HITL 境界に従う。`ask_user` は realtime 実行にも既定で付与し、`realtime.ask_user.enabled`（既定 `true`）で無効化できる（オフ時は付与も音声回答も止め、HITL 提案通知・結果返送は残す） |
 | R19 | 保持・注意書き | transcript の自動削除・削除 UI・Agent セッション削除連動は持たない（保存のみ）。開始前の注意書きも置かない。`store:false` は「OpenAI の録音保存・fork 用保存を有効にしない」意味に限定し、Zero Data Retention を保証しない（OpenAI プロジェクトの Data Controls に従う） |
 | R20 | 会話設定の上書き | 画面の設定は開始前のみ編集可（通話中はロック）で localStorage に記憶し、「設定に戻す」で config 既定へ戻す。ブラウザは構造化された上書き値だけを送り、サーバーが固定テンプレートと選択 Agent 名を合成・検証して OpenAI へ送る。合成後の実効 instructions 全文と構造化上書き JSON を `realtime_live_sessions` に保存する。OpenAI の `voice` / `speech_eagerness` は起動時固定のため途中変更せず、`session.update` は使わない |
 | R21 | テキスト入力（V2-6） | 送信は音声と同じ 1 ユーザーターン。サーバーが検証・保存（断片 `source='typed'`）してから `session.thinking.append`（`delegation_id: null`）で GPT-Live へ渡し、応答・委譲判断は GPT-Live に任せる。task 文はテキストと音声を出自ラベル付きで含め、優先順位を固定しない。append 失敗時は保存を残して再送できる |
 | R22 | 会話の再開（V2-4a） | 終了済みライブセッションの文字起こし・確定済み委譲記録・未完了スナップショットを決定的に再構成し、新しいライブセッションの `session.input` へ渡す。Agent は元セッションに固定、会話設定は元の実効値を初期値として開始前に編集可能。seed は専用の不変スナップショットとして保存し、`realtime_transcript_fragments` と混ぜない。旧 run・HITL の自動再実行や結果配送は行わない |
 | R23 | 映像共有（V2-5a） | `realtime.video.enabled`（既定 `true`）かつモデルが `gpt-live-1.2` のとき、全セッションの初回 SDP に send-only 映像トランスシーバー（H.264）を含める。カメラは初期 OFF、`session.started` 後にブラウザ操作でカメラまたは画面（`getDisplayMedia({video:true,audio:false})`）を1本ずつ送り、停止は `replaceTrack(null)`。answer が映像を受け付けない場合は音声のみへフォールバックする。映像状態は認証済み API でバックエンドへ通知し、バックエンドが固定文面の `session.instructions.append` を送る。standby 中も共有を維持し、`session.resumed` で現在状態を再通知する。フレームは保存せず、開始/停止のメタデータだけを履歴マーカー用に残す。映像内容は untrusted とし、映像だけを理由に委譲・副作用を起こさない |
+| R24 | 音声 `ask_user` 回答・HITL 通知・結果返送（V2-8a） | `ask_user` に任意の `sensitive` を追加し、機密指定は読み上げ・音声回答をしない。バックエンドが回答受付状態・HITL 保存・run 再開を所有し、選択肢は完全一致または既存設定済み LLM の構造化解釈で `choice.value`、自由入力は文字起こし原文を `other` に保存する（事前の読み戻し確認なし）。曖昧は最大2回再質問、回答受付は最大60秒、`source='voice'` の user 断片だけを使い、再生完了通知や独自エコー判定は追加しない。新規委譲で古い音声受付を終了し、音声のキャンセル/スキップは確認後に既存 HITL キャンセル経路で run を中止する。HITL 提案は種別・件名・安全な要約だけを通知し、承認（UI 操作）のハンドラ完了だけを結果返送する。インライン HITL UI は全種別を対象に通話を切らずに操作でき、音声回答の来歴を `realtime_voice_answers` に残す |
 
 ### 決定の根拠（要約）
 
@@ -93,6 +94,18 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
   映像は音声と同じくローカルに保存せず、開始/停止のメタデータだけを履歴マーカー用に残す。
   バックエンド Agent へのフレーム受け渡しは V2-5b として分離し、映像だけを理由にした委譲・副作用を
   起こさない信頼境界を維持する。
+- **音声回答の確認を省き、解釈は LLM・保存と再開はバックエンドにする理由**: 音声発話から選択肢や
+  自由入力を決定的に得ることは難しく、都度の読み戻し確認は会話テンポを落とす。バックエンドが
+  受付・検証・HITL 保存・run 再開を所有し、既存設定済み LLM の構造化抽出結果を現在の質問の
+  選択肢 allowlist と照合する。曖昧・不正出力だけ再質問し、中止操作だけ確認を挟む。
+  自由入力は確認を省く代わりに文字起こし原文を保存して追跡可能にする。
+- **HITL 提案の結果返送を人間の UI 操作後のハンドラ完了に限定する理由**: 音声から副作用を
+  確定しない境界を維持しつつ、画面で承認したあとの確定結果だけを音声で返す。却下・キャンセル・
+  期限切れはユーザーが画面で結果を知っているため読み上げず、`description` の生文は個人情報や
+  注入を含み得るため構造化フィールド由来の短い要約だけを使う。
+- **インライン HITL UI を全種別にする理由**: 通話中に既存 HITL 画面へ同じタブで遷移すると
+  `pagehide` で通話が終わる。answer を却下・承認する判断材料を画面で見られるよう、既存 HITL の
+  回答 API を呼ぶ UI をリアルタイム画面内に置く。承認は音声ではなく人間の UI 操作のままとする。
 
 ## 3. 用語
 
@@ -115,6 +128,9 @@ Status: Accepted（2026-12-19、v1 実装済み・画面レイアウト／会話
 | **映像共有 (Video Sharing)** | カメラまたは画面・ウィンドウ・タブの映像をユーザー操作で GPT-Live へ送る機能（V2-5a）。セッション作成時に send-only 映像トランスシーバーを交渉し、1本の sender を `replaceTrack` で切り替える。フレームはアプリに保存しない |
 | **映像状態 (Video State)** | ライブセッション中の映像共有状態（`off` / `camera` / `screen`）。ブラウザが認証済み API で遷移を通知し、バックエンドが固定文面の `session.instructions.append` で GPT-Live へ伝える。履歴には開始/停止マーカーのみ残す |
 | **映像イベント (Video Event)** | 映像状態の遷移を表すメタデータ（状態・セッション相対時刻・append 状態）。フレームや音声は含まない。`realtime_video_events` に保存する |
+| **確認質問 (ask_user)** | Agent run がユーザーの判断を求めて `ask_user` ツールで登録する HITL run（handler `agents.ask_user`）。選択肢（`value`/`label`）と free-text 用の `other` を持ち、`sensitive=true` は音声で扱わない。音声回答は情報提供であり承認確定ではない |
+| **音声回答 (Voice Answer)** | 確認質問に対して `source='voice'` の user 文字起こしから作られた回答。選択肢は `choice.value`、自由入力は文字起こし原文を `other` の comment に保存する。`realtime_voice_answers` に `answered_via='voice'` と参照 fragment ID を残す。事前の読み戻し確認は行わない |
+| **インライン HITL UI** | リアルタイム画面のタスク欄（モバイルは上部パネル）に表示する HITL 確認パネル。全種別の質問・回答・承認/却下を既存 HITL API 経由で通話を切らずに操作できる。承認は人間の UI 操作のみ |
 
 ## 4. 全体構成
 
@@ -263,6 +279,7 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
   "max_queued_delegations": 4,
   "typed_input_max_chars": 400,
   "video_enabled": true,
+  "ask_user_enabled": true,
   "api_key_configured": true,
   "voices": ["harema", "shida", "..."],
   "instructions": {
@@ -387,14 +404,26 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
   "created_at": "...",
   "started_at": "...",
   "ended_at": null,
+  "voice_answers": [
+    {
+      "live_session_id": "rts_...",
+      "hitl_run_id": "hitl_ask_...",
+      "delegation_id": "item_...",
+      "question_key": "q1",
+      "answered_via": "voice",
+      "fragment_ids": [12],
+      "created_at": "..."
+    }
+  ],
   "delegations": [
     {
       "delegation_id": "item_...",
-      "status": "running",
+      "status": "waiting_user",
       "task_text": "...",
       "run_id": "arun_...",
       "agent_session_id": "asess_...",
-      "hitl_run_id": null,
+      "hitl_run_id": "hitl_ask_...",
+      "hitl_run_ids": ["hitl_ask_..."],
       "cancel_reason": null,
       "error": null,
       "created_at": "...",
@@ -411,11 +440,18 @@ instructions はアプリがサーバー側で組み立てる。Agent の `syste
 - `inference_state`: `active` / `standby`（サイドバンドの `session.resumed` / `session.paused` で更新）
 - `video_enabled`: そのセッションで映像トランスシーバーがネゴシエーションされたか（実際に answer が
   映像を受け付けたか）。音声のみのセッションやフォールバック時は false。
+- `ask_user_enabled` は `/status` に返す（設定 `realtime.ask_user.enabled`）。
 - `delegations[].status`: `queued` / `running` / `waiting_user` / `cancelling` / `succeeded` / `failed` / `cancelled`
-- `delegations[].cancel_reason`: `manual` / `superseded` / `close` など（キャンセル時）
+- `delegations[].cancel_reason`: `manual` / `superseded` / `close` / `voice_cancel` など（キャンセル時）
+- `delegations[].hitl_run_ids`: その委譲 run が作成・関連付けた HITL run ID の配列（古い行は
+  `hitl_run_id` から復元した1件）。`hitl_run_id` は後方互換の先頭/代表 ID。インライン HITL UI と
+  通知対象の同定に使う。
+- `voice_answers`: そのライブセッションの音声回答来歴（全件）。`answered_via='voice'` と参照
+  fragment ID を持つ。画面の「音声で回答」表示用。
 - `conversation_revision`: 入力文字起こし fragment を受理するたびに単調増加する会話の版。
-- 保留中 HITL 提案がある場合は `hitl_run_id` を返し、フロントは既存の HITL 画面（`/hitl`）への
-  リンクを表示する。`waiting_user` は対象 Agent セッションの既存画面へのリンクを表示する。
+- 保留中 HITL 提案・確認質問がある場合は `hitl_run_ids` を返し、フロントはインライン HITL パネルと
+  既存の HITL 画面（別タブ）へのリンクを表示する。`waiting_user` は対象 Agent セッションの既存画面への
+  リンクも表示する。
 - 未知 ID は 404。
 
 ### 6.4 `POST /api/v1/live/sessions/{live_session_id}/delegations/{delegation_id}/cancel`
@@ -561,6 +597,10 @@ API から直接 Agent 委譲は起動しない。
   `resume_eligible`・`resume_unavailable_reason` を返す。詳細は `seed`（`seed_id` /
   `source_live_session_id` / `messages` / `message_count` / `estimated_tokens` / `truncated` /
   `content_hash` / `unfinished` / `created_at`）と委譲の `seed_snapshot_id` も返す。
+- `GET .../{id}/record` の `delegations` は `hitl_run_ids`、トップレベルは `voice_answers`
+  （`hitl_run_id` / `delegation_id` / `question_key` / `answered_via='voice'` / `fragment_ids` /
+  `created_at`）を返す。履歴詳細では音声回答の来歴表示に使う。HITL の質問本文・回答本文は
+  `record` の委譲・fragment には含めず、HITL API から取得する。
 
 **seed 内容と切り詰め**
 
@@ -637,6 +677,22 @@ API から直接 Agent 委譲は起動しない。
     `created_at`）を返す。フレーム・音声・録画は保存せず、履歴には開始/停止マーカーのみ表示する。
     会話再開の seed には映像イベントを含めない。
 
+### 6.10 音声回答・HITL インライン UI（v2 候補 V2-8a、実装済み）
+
+音声回答・HITL 通知・結果返送のために新しい HTTP エンドポイントは追加しない。既存の
+`/api/v1/live/sessions` 系と既存 HITL API（`GET /api/v1/hitl/runs/{run_id}`、単問回答
+`POST .../questions/{question_key}/answer`、一括回答 `POST .../answers/batch`、明示完了
+`POST .../complete`、キャンセル `POST .../cancel`）を利用する。
+
+- 音声回答はバックエンドがサイドバンドの `session.input_transcript.delta` から処理し、
+  クライアントから回答本文を送る API はない。ブラウザは音声回答の入力や `thinking/commentary` を送らない。
+- インライン HITL UI は `GET /api/v1/live/sessions/{id}` の `delegations[].hitl_run_ids` から
+  関連 HITL run を特定し、各 run の詳細を既存 `GET /api/v1/hitl/runs/{run_id}` で取得する。
+  表示・送信は既存 HITL 画面と同じ API 契約・同じ一度だけ回答制約に従う。UI からの操作は
+  `answered_via='voice'` の来歴を付けない（来歴は音声回答のみ）。
+- ライブスナップショットの `voice_answers` と履歴 `record` の `voice_answers` は
+  音声回答の来歴表示用で、回答本文や質問本文は含めない。
+
 ## 7. サイドバンド制御
 
 ### 7.1 接続
@@ -676,7 +732,7 @@ API から直接 Agent 委譲は起動しない。
 | イベント | 処理 |
 | --- | --- |
 | `session.started` | `started_at` 記録、`status='active'`。`session.id` を検証 |
-| `session.input_transcript.delta` / `session.output_transcript.delta` | `speaker` と `start_ms`/`end_ms` を付けて `realtime_transcript_fragments` に保存。空白・繰り返しを含め受信どおり保持。入力 fragment を受理するたびに `conversation_revision` を +1 |
+| `session.input_transcript.delta` / `session.output_transcript.delta` | `speaker` と `start_ms`/`end_ms` を付けて `realtime_transcript_fragments` に保存。空白・繰り返しを含め受信どおり保持。入力 fragment を受理するたびに `conversation_revision` を +1。入力文字起こしは回答候補の取得と読み上げ後の落ち着き判定にも使う（アプリ独自の再生完了通知・エコー判定は追加しない） |
 | `session.delegation.created` | `delegation.id` で重複判定し、`realtime_delegations` に `queued` で作成、直列キューへ |
 | `session.thinking.appended` / `commentary.appended` / `instructions.appended` | `client_event_id` を送信時の `event_id` と照合し、delivery 状態を記録（ログ・エラー表示用） |
 | `session.paused` / `session.resumed` | `inference_state` を `standby` / `active` に更新。`session.resumed` では、standby 中に変わった映像状態があれば `session.instructions.append` で現在状態を再通知する |
@@ -712,6 +768,9 @@ API から直接 Agent 委譲は起動しない。
 | 映像状態の通知 | ブラウザ→バックエンド | 開始/停止/切り替え時に `POST .../video-state`。`session.instructions.append` は送らない |
 | 映像状態の記録・GPT-Live への通知 | バックエンド | `realtime_video_events` 保存と固定文面の `session.instructions.append`。standby 復帰時の再通知もバックエンド |
 | 委譲の起動・ツール実行・run 管理 | バックエンド | サイドバンドの `delegation.created` のみを起点にする（データチャネル側では起動しない） |
+| `ask_user` 回答の受付・解釈・HITL 保存・run 再開 | バックエンド | `session.input_transcript` の user 断片と既存 LLM プロバイダを使う。ブラウザは音声回答の本文 API を送らない |
+| 音声のキャンセル・スキップ確認と HITL/run 中止 | バックエンド | 確認は音声、実行は既存 `hitl_service.cancel_run`。`voice_cancel` を委譲に記録 |
+| HITL 確認パネルの表示・回答・承認/却下 | ブラウザ（人間の UI 操作）→既存 HITL API | 全 HITL 種別をインライン表示し、音声では承認を確定しない。HITL 画面へのリンクは別タブで開く |
 | `thinking/commentary/instructions.append` | バックエンド | ブラウザは送らない |
 | `session.close` | バックエンド | ブラウザの「終了」は `POST .../close` 経由 |
 | SDP 交換 | ブラウザ→バックエンド→OpenAI | バックエンドが API キーで作成 |
@@ -788,12 +847,13 @@ API から直接 Agent 委譲は起動しない。
 - ツール実行・承認ポリシー・HITL 提案・メモリ提案・Skills は既存 Agent と同一。**realtime 専用の
   許可リストによるツール制限は行わない**（Agent に設定されたツールをそのまま使う。直接副作用ツールも
   既存の承認境界・HITL 手続きに従う）。バックエンドは音声用に特別な承認ショートカットを持たない。
-- **`ask_user` の扱い**: v1 の音声委譲では `ask_user` による追加質問待ちを機能させないため、
-  リアルタイム実行時は `ask_user` ツールを付与しないモードを既存 runtime に追加する
-  （他経路の既定挙動は変えない）。実行が何らかの理由で `waiting_user` になった場合は
-  委譲を `waiting_user` とし、commentary で画面での確認を促す。そのライブセッションの後続委譲は
-  新しい Agent セッションを追加作成して継続する（同じ Agent セッションは waiting_user 中は
-  新規 run を受け付けないため）。追加作成したセッションもライブセッション記録から参照する。
+- **`ask_user` の扱い（V2-8a）**: リアルタイム実行でも `ask_user` ツールを付与する（既定。
+  `realtime.ask_user.enabled=false` で無効化し、その場合は付与せず既存の確認待ちフォールバックのみ）。
+  `waiting_user` になった場合は委譲を `waiting_user` にし、HITL の `hitl_run_id` と `hitl_run_ids_json` を
+  記録する。委譲ワーカーは後続委譲を処理するため待機せず、バックグラウンドの監視タスクが HITL 回答・
+  run 再開・終了を追う。そのライブセッションの後続委譲は従来どおり新しい Agent セッションを追加作成して
+  継続する（同じ Agent セッションは waiting_user 中は新規 run を受け付けないため）。追加作成した
+  セッションもライブセッション記録から参照する。
 
 ### 8.3 進捗・結果の返送
 
@@ -804,7 +864,9 @@ API から直接 Agent 委譲は起動しない。
   - run の最終アシスタントメッセージを音声向けに簡潔に整え、500 トークン以内のまとまりに分割して
     同じ `delegation_id` で順に送る。全文は既存 `agent_messages` に残す。
   - ツールや外部サービスの成功が確認できるまで完了を報告しない。失敗・不明時はその状態と次の一歩を伝える。
-  - run が HITL 提案を登録した場合は、提案が登録されたこと（承認待ち）と既存画面での確認を促す。
+  - run が HITL 提案を登録した場合は、提案が登録されたこと（承認待ち）と画面での確認を促す。
+  - HITL 提案の通知・結果返送は 8.6 に従い、種別・件名・安全な要約だけを使う。`description` や
+    元の内容の生テキストは読み上げない。
   - 音声向けの追加 LLM 書き換えは行わない（遅延とコストを増やさない）。
 
 ### 8.4 割り込み・キャンセル・終了との関係
@@ -819,15 +881,73 @@ API から直接 Agent 委譲は起動しない。
 - 終了 API: 新規委譲受付を停止し、`queued` をキャンセル、実行中は次のツール境界で協調キャンセル。
   実行済みの副作用は保持し、再実行しない。`session.close` 後に到着した委譲イベントは無視する。
   `max_session_minutes` 超過やポーリング90秒途絶による強制終了も同じ手順を使う。
+- 音声回答のキャンセル・スキップ: 確認のうえ既存 `hitl_service.cancel_run` を実行し、
+  HITL run・紐づく Agent run・委譲を `cancelled`（委譲の `cancel_reason='voice_cancel'`）にする。
+  実行済みの副作用はない。終了・切断後は未回答の HITL を残して音声受付・結果配送を止める。
 
-## 9. 永続化スキーマ（スキーマ v108）
+### 8.5 音声 `ask_user` 回答（V2-8a）
+
+- 対象は `agents.ask_user` の確認質問。`waiting_user` の HITL が `pending_user` のとき、
+  バックエンドは同時に1件だけ音声受付スロットを持つ。
+- **読み上げ**: 質問文と選択肢ラベルを固定テンプレートで `session.commentary.append` に送る。
+  説明文（description）は読まない。選択肢が多い・長い場合は質問と一部だけ読んで画面へ誘導する。
+  `context_json.sensitive=true` の質問は質問文・選択肢を読み上げず、固定文面で画面回答を案内し、
+  音声受付もしない。読み上げ append が失敗した場合は音声受付を開始しない（pending はインライン UI に残す）。
+- **受付開始**: 質問 append 後に出力文字起こし（assistant）が `VOICE_READ_SETTLE_S` 以上落ち着くのを
+  待ち（出力が来ない場合はフォールバック時間）、その後の `source='voice'` の user 断片だけを回答候補
+  にする。テキスト入力（`source='typed'`）は回答に使わない。アプリ独自の再生完了通知やエコー判定は
+  入れない（`session.input_transcript.delta` はモデル側の文字起こしをそのまま使う）。
+- **解釈**: 候補の発話全体を正規化して選択肢 label/value に完全一致すれば LLM を呼ばずにその
+  `choice.value` を確定する（`other` は自由入力なしでは確定しない）。それ以外は既存 Agent と
+  同じ設定済み LLM プロバイダ（provider/model）へ、質問文・選択肢・発話をデータとして渡して
+  固定 JSON を構造化抽出する。解釈結果は `answer`（`choice` / `other`）、`ambiguous`、
+  `not_answer`、`cancel`/`skip`、`stop_voice` のいずれかに検証し、選択肢は allowlist の
+  `choice.value` のみ受け付ける。解釈のプロンプト・応答本文は実行ログへ保存しない。
+- **保存**: `answer` の場合は `hitl_service.submit_answer` で単問 API と同じ形式
+  （`choice.value` は `{"value": value, "comment": null}`、自由入力は
+  `{"value": "other", "comment": 文字起こし原文}`）に保存し、`realtime_voice_answers` に
+  `answered_via='voice'` と使用した user 断片 ID を一度だけ記録する。事前の読み戻し確認は行わず、
+  選択肢はラベルを、自由入力は原文を復唱しない固定の事後通知を commentary で返す。
+  `ambiguous`・解釈失敗は保存せず同じ質問を再提示し、最大2回の再質問を超えたら一度だけ画面回答を
+  案内して受付終了する。`not_answer`（新しい依頼・無関係な発話）は保存せず受付を継続する。
+- **複数質問**: 1つの `ask_user` に複数質問がある場合は質問順に1問ずつ処理し、確定ごとに単問 API で
+  保存する。インライン UI で先に回答・キャンセルされた質問は正本の `status` で検知して上書きせず、
+  残りの質問へ進むか終了する。
+- **タイムアウト・割り込み**: 回答待ちは読み上げ完了から最大60秒。時間切れは一度だけ画面回答を
+  案内して受付終了する。新しい委譲が届いた時点で古い質問の音声受付を終了し（HITL と質問は pending の
+  ままインライン UI に残す）、新しい委譲は通常どおり処理する。
+- **中止・画面回答**: 音声の `cancel`/`skip` は確認文を読み上げ、明示的な肯定が取れたときだけ
+  `hitl_service.cancel_run` を実行して短く結果を返す。否定・曖昧は中止せず質問へ戻る（確認の再質問は
+  最大2回）。`stop_voice`（「画面で答える」等）は音声受付だけを終了し pending を残す。確認待ちの間も
+  タイムアウト・HITL の外部解決・新規委譲を監視する。
+
+### 8.6 HITL 提案の通知・結果返送（V2-8a）
+
+- **提案通知**: run の `created_hitl_run_ids` に新しく現れた HITL run（`agents.ask_user` を除く）は、
+  その HITL run が初めて観測された時点で通知し、`runtime.watched_hitl_ids` で重複通知を防ぐ。
+  読み上げ内容は `display_type`・`title` と、ハンドラの `context_json` 構造化フィールド
+  （例: `calendar_event.event.title/start_time`、`reminder.reminder.title/due_date`）からの短い
+  要約だけを使い、`description`・元の内容（`content`）の生文は使わない。要約がない種別は
+  `display_type`・`title` にフォールバックする。要約は制御文字を除き長さを制限する。
+- **結果返送**: 各 HITL run に1つの監視タスクを置き、`hitl_runs.status` が `completed`/`failed` に
+  なったら直列キューへ結果返送項目を1件だけ積む。`cancelled`（却下・キャンセル・期限切れ）は
+  読み上げない。`completed` でも回答値が却下系（`decline`/`reject`/`skip` 等）または checkpoint の
+  `phase` が declined/rejected/skipped の場合は読み上げない。`failed` は処理失敗として事実を返す。
+- **配送順・終了**: 結果返送は既存の委譲直列キューの末尾に乗せ、実行中の委譲・結果読み上げの後に
+  commentary で返す。セッションが終端・closing・非アクティブの場合は送らない。終了時に監視タスクを
+  キャンセルし、新しいセッションや会話再開 seed へ古い結果を配送しない。
+- `ask_user` の HITL 完了自体は結果返送の対象にせず、再開後の Agent run の最終結果を通常の
+  委譲結果として返す。
+
+## 9. 永続化スキーマ（スキーマ v109）
 
 既存 `database.py` のマイグレーション方式に従い `run_migration_v102`（リアルタイム系テーブルと
 `agent_sessions.source` の `'realtime'` 追加）、`run_migration_v104`（会話設定スナップショット列の追加）、
 `run_migration_v106`（transcript 断片の `source` / `append_state` 列の追加）、
 `run_migration_v107`（再開の親参照と seed スナップショット）、
-`run_migration_v108`（セッションの `video_enabled` 列と `realtime_video_events`）を持つ。
-v104 / v106 / v107 / v108 は冪等マイグレーション。`agents/store.py` の `AGENT_SESSION_SOURCES` に `realtime` を追加する。
+`run_migration_v108`（セッションの `video_enabled` 列と `realtime_video_events`）、
+`run_migration_v109`（委譲の `hitl_run_ids_json` と `realtime_voice_answers`）を持つ。
+v104 / v106 / v107 / v108 / v109 は冪等マイグレーション。`agents/store.py` の `AGENT_SESSION_SOURCES` に `realtime` を追加する。
 
 ### `realtime_live_sessions`
 
@@ -900,11 +1020,30 @@ v104 / v106 / v107 / v108 は冪等マイグレーション。`agents/store.py` 
 | `conversation_revision` | INTEGER | スナップショット時点の会話 revision |
 | `agent_session_id` | TEXT | 実行に使った Agent セッション |
 | `run_id` | TEXT | 既存 `agent_runs.run_id` 参照 |
-| `hitl_run_id` | TEXT | 登録された HITL 提案への参照（あれば） |
+| `hitl_run_id` | TEXT | 登録された HITL 提案・確認質問への参照（代表/先頭 ID。あれば） |
+| `hitl_run_ids_json` | TEXT | その委譲 run が作成・関連付けた HITL run ID の配列（JSON）。v109 |
 | `seed_snapshot_id` | TEXT | task 文生成で使用した seed スナップショット ID（再開セッションのみ）。v107 |
-| `cancel_reason` | TEXT | `manual` / `superseded` / `close` / `recovery_required` |
+| `cancel_reason` | TEXT | `manual` / `superseded` / `close` / `recovery_required` / `voice_cancel` |
 | `error` | TEXT | 失敗理由（`no_transcript` / `queue_full` 等） |
 | `created_at` / `started_at` / `completed_at` / `updated_at` | TEXT | ISO 時刻 |
+
+### `realtime_voice_answers`
+
+音声回答の来歴。回答本文は持たず、正本は `hitl_questions.answer`、参照元は fragment ID。
+
+| 列 | 型 | 用途 |
+| --- | --- | --- |
+| `id` | INTEGER PK AUTOINCREMENT | |
+| `live_session_id` | TEXT NOT NULL | FK → `realtime_live_sessions`（ON DELETE CASCADE） |
+| `hitl_run_id` | TEXT NOT NULL | 回答した HITL run（確認質問） |
+| `delegation_id` | TEXT | 関連する委譲 ID（あれば） |
+| `question_key` | TEXT NOT NULL | 回答した質問キー |
+| `answered_via` | TEXT NOT NULL DEFAULT `'voice'` | `voice` 固定（CHECK） |
+| `fragment_ids_json` | TEXT NOT NULL | 回答候補に使用した `realtime_transcript_fragments.id` の配列（JSON） |
+| `created_at` | TEXT NOT NULL | ISO 時刻 |
+
+一意制約 `(live_session_id, hitl_run_id, question_key)`。監査・来歴表示用の追記のみで、回答の
+正本や復帰入力には使わない（正本は HITL の回答）。音声・質問本文・回答本文は保存しない。
 
 ### `realtime_session_seeds`
 
@@ -942,6 +1081,7 @@ API キーは既存の `OPENAI_API_KEY` をそのまま使う（新しいシー�
 | `realtime.max_session_minutes` | `REALTIME_MAX_SESSION_MINUTES` | `60` | 正の整数（超過で強制 close） |
 | `realtime.max_queued_delegations` | `REALTIME_MAX_QUEUED_DELEGATIONS` | `4` | 0〜20 の整数 |
 | `realtime.video.enabled` | `REALTIME_VIDEO_ENABLED` | `true` | bool。true かつモデルが `gpt-live-1.2` のとき映像共有を有効化 |
+| `realtime.ask_user.enabled` | `REALTIME_ASK_USER_ENABLED` | `true` | bool。false で realtime 実行に `ask_user` を付与せず音声回答も行わない（HITL 提案通知・結果返送は継続） |
 | `realtime.instructions.assistant_name` | `REALTIME_INSTRUCTIONS_ASSISTANT_NAME` | `""` | 1行・80文字以内 |
 | `realtime.instructions.user_name` | `REALTIME_INSTRUCTIONS_USER_NAME` | `""` | 1行・80文字以内 |
 | `realtime.instructions.tone` | `REALTIME_INSTRUCTIONS_TONE` | 簡潔で自然・親しみやすい口調 | 2000文字以内 |
@@ -952,10 +1092,10 @@ API キーは既存の `OPENAI_API_KEY` をそのまま使う（新しいシー�
 | `realtime.instructions.in_progress_speech` | `REALTIME_INSTRUCTIONS_IN_PROGRESS_SPEECH` | 短く確認してから待つ | 2000文字以内 |
 | `realtime.instructions.extra` | `REALTIME_INSTRUCTIONS_EXTRA` | `""` | 4000文字以内 |
 
-- `config/config.example.yml` に `realtime:`（`video.enabled` を含む）と `realtime.instructions:` の設定例を記載する。
+- `config/config.example.yml` に `realtime:`（`video.enabled`・`ask_user.enabled` を含む）と `realtime.instructions:` の設定例を記載する。
 - 画面（開始前のみ）で上書きできるのは `voice`・`speech_eagerness`・`idle_timeout_s`・
   `instructions.*` の可変項目。`model`・`max_session_minutes`・`max_queued_delegations`・
-  `video.enabled` は config のみ。
+  `video.enabled`・`ask_user.enabled` は config のみ。
 - 画面の上書きはブラウザの localStorage に記憶し、「設定に戻す」で config 既定へ戻す。
 - `video.enabled` が true でもモデルが `gpt-live-1.2` でない場合は映像を利用不可として扱い、
   SDP に映像を含めない。
@@ -963,8 +1103,9 @@ API キーは既存の `OPENAI_API_KEY` をそのまま使う（新しいシー�
 固定値（設定化しない）: `wake_policy.type='speech'`、`vad_threshold` 既定、`store=false`、
 サイドバンド再接続 window 3 秒、`session.close` 待ちタイムアウト 15 秒、ポーリング不在クローズ 90 秒、
 transcript スナップショットのデバウンス 0.5〜1 秒、映像はカメラと画面・ウィンドウ・タブの2ソース
-（同時1本、画面音声なし）、カメラ初期 OFF、端末トラック停止と `replaceTrack(null)` の順序。保持期間・
-削除設定は持たない。
+（同時1本、画面音声なし）、カメラ初期 OFF、端末トラック停止と `replaceTrack(null)` の順序、
+音声回答の読み上げ後待ち・回答待ちタイムアウト 60 秒・曖昧時の再質問上限2回・音声キャンセル確認。
+保持期間・削除設定は持たない。
 
 ## 11. フロントエンド仕様
 
@@ -1008,9 +1149,15 @@ transcript スナップショットのデバウンス 0.5〜1 秒、映像はカ
     （全二重のため重なって伸びる。`start_ms`/`end_ms` で断片をまとめ、既存断片を後から更新する）。
     typed 入力は音声キャプションと結合しない。
   - 実行中タスク一覧: 委譲ごとの state、タスク文（折り返し表示）、手動キャンセル、`waiting_user` や
-    HITL 提案待ちの既存画面へのリンク（`/hitl` または対象 Agent セッション画面）。
+    HITL 提案待ちの既存画面へのリンク（別タブで開き通話を維持）と、音声で回答した旨のバッジ。
+  - インライン HITL 確認パネル: タスク欄（モバイルは上部の折りたたみパネル）に、稼働中セッションの
+    委譲に紐づく HITL run のうち未完了（`pending_user` / `ready_to_resume` / `running`）のものを表示する。
+    全 HITL 種別（`ask_user`、通常の承認提案、週次チェックイン、明示完了モード）を既存 HITL API で
+    回答・承認/却下・キャンセルできる。承認はボタン操作の人間入力のみ。`voice_answers` から
+    `hitl_run_id` ごとの音声回答質問キーを渡し、回答済み質問に「音声で回答」バッジを表示する。
+    既存 HITL 画面へのリンクは別タブ（`target="_blank"`）で開く。
   - エラー表示（作成失敗、権限拒否、接続切断、セッション終了理由、テキスト入力の検証・append 失敗、
-    会話再開の検証・プレビュー失敗）。
+    会話再開の検証・プレビュー失敗、インライン HITL の取得・送信失敗）。
   - **会話の再開（V2-4a）**: 履歴詳細と終了画面に「会話を再開」を置き、`/realtime?resume_from=<id>` で
     開始前画面を開く。`resume-preview` を取得して、元セッション・Agent・引き継ぐメッセージ件数・概算
     トークン・切り詰め有無・過去の履歴を OpenAI に送信して新しい課金セッションを開始する旨・折りたたみ
@@ -1022,7 +1169,7 @@ transcript スナップショットのデバウンス 0.5〜1 秒、映像はカ
     再開元へのリンクと、折りたたみ式の seed スナップショット（件数・概算トークン・切り詰め有無・
     未完了一覧・全メッセージ）を表示する。`video_events` は文字起こしと同じタイムラインに
     「カメラ共有開始／停止」「画面共有開始／停止」のマーカーとして時刻順に表示する（フレーム・
-    録画・再生 UI は持たない）。
+    録画・再生 UI は持たない）。`voice_answers` がある委譲には「音声で回答」バッジを表示する。
 
 ### 11.2 WebRTC・データチャネル
 
@@ -1056,11 +1203,17 @@ transcript スナップショットのデバウンス 0.5〜1 秒、映像はカ
   `session.input_audio.muted` / `unmuted`（`client_event_id` 照合）を待って UI を確定する。
   失敗時は UI を戻してエラー表示。
 - ブラウザは `thinking/commentary/instructions.append` と `session.close` を送らない。
+- 音声回答の再生完了通知・独自エコー判定はブラウザから送らない。入力文字起こしは OpenAI の
+  `session.input_transcript.delta` をそのまま使い、回答候補の採否はバックエンドの文字起こし時刻で判定する。
+- インライン HITL パネルの取得・回答・承認/却下は既存の HITL API（`/api/v1/hitl/runs/...`）を使う。
+  音声を送信する API・HITL に音声で承認させる API は追加しない。
 
 ### 11.3 ポーリングとライフサイクル
 
 - 作成後、1秒間隔で `GET /api/v1/live/sessions/{id}` を呼ぶ（ハートビート兼用）。画面非表示中も
-  通話中は継続する。終端状態（`closed` / `failed` / `recovery_required`）で停止し、ピア接続・
+  通話中は継続する。あわせてスナップショットの委譲に紐づく未完了 HITL run を既存
+  `GET /api/v1/hitl/runs/{run_id}` で取得してインライン HITL パネルを更新し、終端になった run は
+  再取得を止めてパネルから外す。終端状態（`closed` / `failed` / `recovery_required`）で停止し、ピア接続・
   データチャネル・マイクトラック・映像トラックを解放する（完了済み/終了処理中は映像状態を通知しない）。
   終端スナップショットは画面に保持し、通話時間・利用秒数・
   終了理由の表示に使う（新しい開始時にクリアする）。
@@ -1079,6 +1232,21 @@ transcript スナップショットのデバウンス 0.5〜1 秒、映像はカ
   開始不可と理由を表示。
 - STT/TTS の既存音声入力・読み上げとは独立（このページでは TTS 自動読み上げを使わない）。
   テキスト入力は音声会話専用の composer から送る（音声発話と同じユーザーターン。マイクは自動ミュートしない）。
+
+### 11.4 インライン HITL UI と音声回答の表示（V2-8a）
+
+- リアルタイム画面は `LiveSessionSnapshot.delegations[].hitl_run_ids` から関連 HITL run を集め、
+  各 run を既存 `getHitlRun` で取得してタスク欄に表示する。対象は未完了ステータス
+  （`pending_user` / `ready_to_resume` / `running`）のみで、`completed` / `failed` / `cancelled` は
+  再取得を止めてパネルから外す（結果は音声と既存 HITL 画面で確認）。
+- パネルは `ask_user`（回答済み一覧＋`WaitingRunQuestionCard`）、通常の質問セット（選択式・真偽値・
+  テキスト・コメント、既知の `context` 要約、一括回答）、明示完了モード（`ExplicitQuestionSetCard`）、
+  週次チェックイン（`WeeklyCheckinCard`）を既存 API で操作できる。エラー時はパネル内に表示し、
+  セッションのポーリングは継続する。
+- 音声回答の来歴 `voice_answers` の `hitl_run_id` と `question_key` を使い、回答済み質問とタスク一覧の
+  委譲に「音声で回答」を表示する。UI から回答したものには付かない。
+- 既存 HITL 画面へのリンクは同じタブ遷移だと `pagehide` で通話が終わるため、`target="_blank"` で別タブに
+  開く。パネル自体は通話中もポーリングで更新される。
 
 ## 12. エラー・再接続の詳細
 
@@ -1114,7 +1282,15 @@ transcript スナップショットのデバウンス 0.5〜1 秒、映像はカ
 | 会話再開の二重送信 | 同一 `idempotency_key` なら既存セッションを返し、seed 再作成・OpenAI 再呼び出し・旧 run 再実行をしない。同一キーで再開元が異なれば 409 |
 | 新しい委譲で古い委譲が `queued` のまま | 古い委譲を `cancelled`（`cancel_reason='superseded'`）にし、実行しない |
 | Agent run 失敗 / ツールエラー | 委譲を `failed` にし、確認できた失敗状態を commentary で伝える（推測で成功を言わない） |
-| `waiting_user` / HITL 提案待ち | 委譲を `waiting_user` にし、commentary で画面確認を促す。既存画面へのリンクを返す |
+| `waiting_user` / HITL 提案待ち | 委譲を `waiting_user` にし、`hitl_run_ids` を保存。`ask_user` は質問・選択肢を読み上げて音声回答を受け付け、その他の HITL 提案は種別・件名・安全な要約で画面確認を促す。インライン HITL パネルと別タブの既存画面リンクを表示する |
+| 音声回答の読み上げ append 失敗 | 音声受付を開始しない（HITL と質問は pending のままインライン UI に残す）。ログに本文を出さない |
+| 音声回答の解釈失敗・不正出力・曖昧 | 保存せず同じ質問を再提示（最大2回）。上限超過・60秒タイムアウトは一度だけ画面回答を案内して音声受付終了。HITL は pending のまま |
+| 音声発話が質問への回答でない（新しい依頼等） | 保存せず音声受付を継続する。新しい委譲が届いた場合は古い質問の音声受付を終了し（pending のまま UI に残す）、新しい依頼を処理する |
+| インライン UI と音声回答の競合・二重回答 | 保存は既存 HITL の一度だけ回答制約に従う。先に回答・キャンセルされた場合はもう一方を保存せず、音声受付を終了する。`realtime_voice_answers` は音声保存時のみ1件 |
+| 音声の「キャンセル」「スキップ」 | 確認文を読み上げ、肯定時のみ既存 `hitl_service.cancel_run` で HITL・紐づく Agent run・委譲を中止（`cancel_reason='voice_cancel'`、副作用なし）。否定・曖昧は中止しない。確認は最大2回再質問し、タイムアウトで音声受付終了 |
+| `sensitive=true` の確認質問 | 質問文・選択肢を読み上げず、音声回答も受け付けない。固定文面で画面回答を案内し、インライン UI からのみ回答できる |
+| HITL 提案通知・結果返送 | 通知は種別・件名・構造化フィールドの要約のみ。`description`・元の内容の生文は読み上げない。ハンドラ完了（成功/失敗）は直列キューの結果返送で読み上げ、却下・キャンセル・期限切れは読み上げない。セッション終了・切断後は配送しない |
+| 会話再開 seed と音声回答・HITL | `voice_answers` の来歴は reopen に引き継がず、HITL 質問本文・回答・音声回答本文を seed に含めない。旧結果を新セッションへ自動返送しない |
 | ページのリロード | `sessionStorage` の旧 `live_session_id` を `close` してから新しいライブセッションを作る。閉じられない場合は 90 秒ウォッチドッグに任せる。過去の文字起こし閲覧 UI は無い |
 
 ## 13. セキュリティ・プライバシー境界
@@ -1143,17 +1319,25 @@ transcript スナップショットのデバウンス 0.5〜1 秒、映像はカ
   バックエンド Agent は映像フレームを見られないため、画面内容の正確な値や操作が必要な依頼は
   テキスト入力（V2-6）で伝える。クライアント委譲の task 文生成は映像内容を自動で取り込まない。
   会話再開 seed には過去の映像状態を含めず、新セッションはカメラオフで始まる。
-- **信頼境界**: 文字起こし・テキスト入力・ツール出力・HITL 回答は untrusted として扱い、既存
-  `SYSTEM_SAFETY_PROMPT` と `registry` の許可ツールだけを使う。`instructions.append` に
+- **信頼境界**: 文字起こし・テキスト入力・ツール出力・HITL 回答・音声回答候補は untrusted として扱い、
+  既存 `SYSTEM_SAFETY_PROMPT` と `registry` の許可ツールだけを使う。`instructions.append` に
   ユーザー発話・テキスト入力を流用しない。映像状態の `instructions.append` もアプリ作成分の
   固定文面だけを使う。テキスト入力は固定テンプレートの `thinking.append` で
   ユーザー発言として渡すだけで、指示の正本にはしない。シークレットや内部思考を
   `thinking/commentary` に載せない。
+- **音声回答の解釈**: `ask_user` の質問文・選択肢・回答候補の発話は、既存 Agent と同じ設定済み LLM
+  プロバイダへ構造化抽出のため送信される。選択肢は allowlist の `choice.value` のみ受け付け、
+  自由入力は文字起こし原文を保存する。解釈のプロンプト・応答本文は実行ログ（LLM 実行ログを含む）へ
+  保存せず、通常ログにも本文を出さない。LLM 失敗・不正出力は保存せず再質問または画面フォールバックする。
 - **副作用**: 音声経路から承認境界を迂回しない。ツールの許可リスト制限は行わないため、Agent に
   設定された直接副作用ツールも利用可能である。各ツールの承認・HITL 提案手続きは既存どおりで、
-  `waiting_user` の回答・承認は既存 UI で人間が行う。
+  承認提案の確定は人間の UI 操作（既存 HITL 画面・リアルタイム画面のインライン UI）のみで行う。
+  音声で確定できるのは `ask_user` の情報提供回答と、確認付きの「キャンセル」「スキップ」による
+  run 中止だけである。音声からの承認確定（V2-8b）は行わない。
 - **データ保持**: 音声・映像フレームは保存しない。映像は開始/停止の状態遷移メタデータ
-  （`realtime_video_events`）だけを保存し、履歴マーカーに表示する。会話記録（文字起こし・委譲・usage）は
+  （`realtime_video_events`）だけを保存し、履歴マーカーに表示する。音声回答の来歴
+  （`realtime_voice_answers`：HITL run・質問キー・参照 fragment ID・`answered_via`）は保存し、
+  回答本文は HITL の回答として既存テーブルに保存する。会話記録（文字起こし・委譲・usage）は
   既存 DB に保存し、自動削除・削除 UI・Agent セッション削除連動は持たない（保存した内容は保持し続ける）。
   開始前の注意書きも置かない（映像共有の注意は通話中の共有操作付近に表示する）。
 - **ログ**: 文字起こし本文・映像フレーム・reflected audio・API キーを通常ログへ出さない。エラーは要約のみ。
@@ -1178,6 +1362,10 @@ transcript スナップショットのデバウンス 0.5〜1 秒、映像はカ
 | セッション終了確認 | `session.closed` / 切断 / 再起動 sweep | `live_session_id`、`owner_instance_id` | `closed`・`finalization_state='confirmed'`、または `recovery_required`・`unconfirmed` | 切断先行・再起動では `unconfirmed` を保存し、推測で確定にしない。未完了 run は再実行しない | なし |
 | 会話再開（V2-4a） | 認証済みリクエストの `resume_from_live_session_id`、元セッションの保存済み断片・委譲行・Agent run 最終結果・HITL run、読み取り専用 preview | `resume_from_live_session_id`、`seed_id=rseed_...`、`content_hash`、新規 `live_session_id` / `agent_session_id`、`seed_snapshot_id` | 元セッションと同じトランザクションで新規ライブセッション（`resumed_from_live_session_id`）・Agent セッション・`realtime_session_seeds`（実際に送るメッセージ列・未完了 JSON）を保存。委譲実行時に `seed_snapshot_id` を記録 | preview は未終端/`content` 終了/空/Agent 不一致で `eligible=false`。開始 API は同条件を再検証し、不正なら行作成・OpenAI 呼び出しをしない。同時1セッション違反は 409。同一 idempotency key 再送は既存を返し seed/OpenAI を重複させない。OpenAI 失敗は既存方針どおり `failed`、自動リトライしない。旧 run/HITL の自動再実行・自動キャンセル・結果配送はしない | OpenAI への過去履歴・委譲記録・未完了スナップショットの送信、新規 GPT-Live セッション作成（課金） |
 | 映像共有（V2-5a） | ブラウザの `getUserMedia({video:true})` / `getDisplayMedia({video:true,audio:false})` と SDP の send-only 映像トランスシーバー。状態遷移は認証済み API の `state` と `client_event_id` | `client_event_id`、`realtime_video_events.id`、append `event_id=video:{live_session_id}:{video_event_id}` | `realtime_video_events`（状態・相対時刻・`append_state`）。セッションの `video_enabled` スナップショット。フレームは保存しない | 検証違反・非 active・映像未ネゴシエーションは記録も append もしない。権限拒否・`ended` は音声継続、`ended` は `off` 通知。append 失敗は記録を残して 502、同一 `client_event_id` で append のみ再試行。answer 拒否は音声のみへフォールバック | 映像フレームの OpenAI への外部送信（ユーザー操作時のみ） |
+| 音声 ask_user 回答（V2-8a） | サイドバンドの `session.input_transcript.delta`（`source='voice'` の user 断片）、HITL 質問・選択肢・`sensitive`、既存設定済み LLM の構造化抽出 | `live_session_id`、`delegation_id`、`hitl_run_id`、`question_key`、`choice.value`、fragment `id` | HITL 回答（`hitl_questions.answer`）、`realtime_voice_answers`（`answered_via='voice'`・fragment IDs）、委譲の `hitl_run_ids_json` | HITL dispatcher / `agents.ask_user` ハンドラ、履歴 API・画面、インライン HITL UI | 読み上げ append 失敗は受付なし。sensitive は読み上げ・回答なし。曖昧・不正出力は保存せず最大2回再質問、タイムアウトで画面フォールバック。既に回答済みなら上書きしない。新規委譲で受付終了（HITL は pending のまま） | LLM への質問・選択肢・発話送信（本文をログへ出さない）、run 再開 |
+| 音声キャンセル / スキップ（V2-8a） | 音声の確認要求と明示的肯定（確認プロンプトは固定文面） | `hitl_run_id`、`cancel_reason='voice_cancel'` | HITL run/質問 `cancelled`、関連 Agent run・委譲 `cancelled` | 既存 HITL キャンセル経路、委譲監視 | 確認前・否定・曖昧・タイムアウトでは中止しない。既に終端なら何もしない。実行済み副作用はない | 待機中・実行中の run 中止 |
+| HITL 提案通知・結果返送（V2-8a） | 委譲 run の `created_hitl_run_ids`、HITL run の状態と `context_json` 構造化フィールド | `hitl_run_id`、`delegation_id`、append `event_id` | 委譲の `hitl_run_ids_json`、既存 HITL run/質問 | 直列キュー → `session.commentary.append` | 却下・キャンセル・期限切れ・declined phase は読み上げない。session 終端・closing では送らない。通知は `description`・生 `content` を使わない。監視タスクは1 run に1つ | モデル発話（ユーザーが聴く） |
+| HITL インライン UI（V2-8a） | 認証済み `GET /live/sessions/{id}` の `hitl_run_ids`、既存 HITL 詳細 API、既存 HITL 回答／キャンセル API | `live_session_id`、`hitl_run_id`、`question_key`、choice `value` | 既存 HITL の回答・状態更新（音声来歴は付けない） | 既存 HITL dispatcher、ポーリング、履歴 | 非 active セッションでは操作しない。一度だけ回答制約に従い、音声側・他画面と競合しても上書きしない。取得失敗はパネル内エラー表示で音声は継続。既存画面リンクは別タブ | 人間の UI 操作による承認・却下（音声承認は不可）、HITL 回答保存 |
 
 - すべての書込みは SQLite トランザクションで行う。OpenAI 成功後に DB 書込みやサイドバンド接続が
   失敗した場合、作成済みセッションの close を best-effort で試み、孤立セッションを残さないようログする。
@@ -1257,6 +1445,72 @@ send-only かつ H.264 を含むことを検証する。無効時・不正時は
 履歴には開始/停止マーカーだけを返し、seed には映像イベントを含めない。テストは隔離 DB と fake
 OpenAI 境界でこの契約を縦断検証する。
 
+### 14.3 V2-8a 音声 `ask_user` 回答と HITL 通知・結果返送の操作シナリオ契約（実装済み）
+
+**操作シナリオ**: ライブセッションの委譲 run が `ask_user` で `waiting_user` になる →
+バックエンドが HITL 確認質問を読み上げ（機密指定は読まない）→ ユーザー発話を文字起こしから取得し、
+既存 LLM プロバイダで選択肢／自由入力／非回答／中止要求に分類する → 選択肢は即保存、自由入力は
+原文を `other` として保存し、記録済みの来歴と共に HITL を `ready_to_resume` にする →
+HITL ハンドラが同じ Agent run を再開し、run の最終結果を commentary で返す。あわせて、
+HITL 承認提案の作成時は種別・件名・安全な構造化要約だけを通知し、既存 UI（インラインを含む）で
+承認された後はハンドラ完了の成功／失敗だけを読み上げる。却下・キャンセル・期限切れは読み上げない。
+
+**不可逆操作 / 境界**: 音声回答は情報提供として run を再開するが、承認提案の承認確定は音声では
+行わず、既存 UI（リアルタイム画面内のインライン UI を含む人間操作）に限る。回答解釈のため
+文字起こし本文を既存設定済み LLM プロバイダへ送信する。音声の「キャンセル」「スキップ」は確認付きで
+既存 HITL キャンセル経路を実行し、紐づく Agent run を副作用なしで中止する。HITL 通知・結果返送は
+既存の `session.commentary.append` でモデル発話として行う。
+
+| 段階 | 正本・入力 | 機械可読な識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ask_user` 待機 | Agent run の `hitl_run_id`、HITL の `active_question_set_id`、質問・選択肢・`sensitive` | `hitl_run_id`、`question_key`、`live_session_id`、`delegation_id` | 既存 `hitl_runs` / `hitl_questions`（`context_json.sensitive`）、委譲の `hitl_run_ids_json` | バックエンドの音声受付状態、インライン HITL UI | 読み上げ append 失敗・`ask_user` 非対応種別は音声受付を開始せず UI のみ。`sensitive` は内容を読まず音声回答も受けない | なし（読み上げと UI 表示のみ） |
+| 回答受付 | サイドバンドの `session.input_transcript.delta`（時刻付き user 断片）、質問文・選択肢 | 断片 `id` / `event_id`、`question_key` | 受付はメモリ状態。回答確定時に `hitl_questions.answer` と `realtime_voice_answers`（`hitl_run_id`, `question_key`, `delegation_id`, `answered_via='voice'`, `fragment_ids_json`）を保存 | 既存 HITL サービス、履歴詳細、インライン UI | 新規委譲で古い音声受付を終了（HITL は pending のまま UI に残す）。出力発話の文字起こし時刻が落ち着くまで待ち、回答待ちは最大60秒、曖昧は最大2回再質問、その後 UI へフォールバック | 既存設定済み LLM への質問・選択肢・発話の送信（本文をログへ出さない） |
+| 回答確定 | 解釈結果（選択肢 value / `other` の原文 / 非回答 / 中止要求） | `question_key`、`choice.value`、fragment `id` | 既存 `hitl_questions.answer`（`other` は comment に原文）と `realtime_voice_answers` を同じ回答キーで一度だけ保存 | HITL dispatcher / `agents.ask_user` ハンドラ | 既に回答済み・キャンセル済みなら上書きせず受付終了。曖昧・不正出力は再質問、`not_answer` は保存しない。自由入力の事前読み戻し確認はしない | HITL 回答の保存（run 再開の入力になる） |
+| 音声中止 | 確認後の明示的肯定（キャンセル／スキップ共通） | `hitl_run_id`、`cancel_reason='voice_cancel'` | HITL run と pending 質問を `cancelled`、紐づく Agent run を `cancelled`、委譲を `cancelled` | 既存 HITL キャンセル経路、委譲状態 | 確認前に否定・曖昧なら中止しない。HITL が既に終端なら何もしない。中止後に短い確認を commentary で返す | 実行中／待機中の run 中止（副作用なし） |
+| 結果返送 | 再開後の Agent run 最終結果、HITL 承認ハンドラの `completed` / `failed` | `delegation_id`、`hitl_run_id` | 委譲行、既存 Agent メッセージ、HITL run 状態 | 直列キュー → `session.commentary.append` | session が終了・非 active なら送らない。却下・キャンセル・期限切れは送らない。新セッション・再開 seed へ旧結果を自動配送しない | モデル発話（ユーザーが聴く） |
+
+**正本と識別子**:
+- 質問の正本は `hitl_questions`（質問文・選択肢・`context_json.sensitive`）。表示用 label と
+  内部 value を分け、音声回答の選択肢は `choice.value` だけを保存する。自由入力は `other` の
+  `comment` に文字起こし原文をそのまま保存し、来歴に fragment ID を残す。
+- ライブセッションと HITL の紐付けは委譲行の `hitl_run_ids_json`（既存 `hitl_run_id` は先頭 ID）と
+  `realtime_voice_answers` で行う。HITL 本文・回答は再開 seed に含めない。
+
+**入力スキーマ / 検証**:
+- `ask_user` の質問項目に任意の `sensitive`（真偽値）を追加する。`sensitive=true` の質問は
+  読み上げ内容と選択肢を音声へ出さず、音声回答も受け付けない。
+- 回答解釈 LLM の出力は固定 JSON 形式で parse し、選択肢の value を現在の質問の選択肢
+  allowlist と照合する。未知の value、`other` 以外の自由入力、空文字、別質問の値を保存しない。
+- 回答待ち中の入力は、質問読み上げ後に到着した `source='voice'` の user 断片だけを使う。
+  出力文字起こしが落ち着くまでの断片は回答に使わない。テキスト入力（`source='typed'`）は
+  音声回答として扱わない。サイドバンドの `input_transcript` はモデル側の文字起こしをそのまま使い、
+  アプリ独自のエコー判定は追加しない（必要になった時点で見直す）。
+
+**状態・再開・重複停止**:
+- 回答の受付はライブセッションにつき直近の未回答質問1件だけ。新しい委譲が届いた時点で
+  古い質問の音声受付は終了し、HITL と質問は pending のままインライン UI に残す。
+- 1回の `ask_user` に複数質問がある場合は順に読み上げ、回答できた質問から単問 API で保存する。
+  途中でやめても保存済み回答は残り、残りはインライン UI で回答できる。
+- 回答の状態変化は `hitl_questions.status` を正本とし、インライン UI で先に回答・キャンセルされた
+  場合は音声側の保存をせず受付を終了する（一度だけ回答制約）。
+- 音声の「キャンセル」「スキップ」は確認後に既存 `hitl_service.cancel_run` を実行する。
+  「画面で答える」は音声受付だけを終了し pending を残す。時間切れ・再質問上限到達は一度だけ
+  UI 回答を案内して受付終了する。
+- HITL 提案の通知・結果返送は、そのライブセッションの委譲が作成した HITL run に限定する。
+  同じ HITL run への watcher は1件だけとし、終端（completed/failed/cancelled）で終了する。
+  セッション終了・切断で未配送の結果は送らず、再開セッションへ持ち越さない。
+
+**失敗時の期待**:
+- 解釈 LLM の失敗・不正出力・曖昧な選択肢は保存せず再質問し、上限後は音声受付を終了して
+  インライン UI に残す。読み上げ append 失敗時は音声受付を開始しない。
+- 結果 commentary の append 失敗はログに留め、run / HITL / 委譲の状態を壊さず再送もしない。
+- ログ・例外・履歴 API に回答本文・質問本文・文字起こし本文を通常ログとして出さない。
+  履歴 API は音声回答の来歴（`answered_via='voice'` と参照 fragment ID）を表示用に返す。
+- テストは隔離 DB・fake OpenAI サイドバンド・fake 回答解釈を使い、質問→候補→保存→run 再開→
+  結果返送、自由入力の原文保存、曖昧時の再質問と上限、非回答の無視、音声キャンセル確認、
+  タイムアウトの UI フォールバック、機密質問の音声除外、新規委譲による上書き、インライン回答との
+  競合、HITL 提案の通知と結果返送・却下/キャンセル静音、終了後の未配送、seed 非混入まで縦断検証する。
+
 ## 15. テスト方針
 
 [AGENTS.md](../../AGENTS.md) に従い、**文言を検証するテストやブラウザ E2E は追加しない**。振る舞いと契約を検証する。
@@ -1294,8 +1548,18 @@ OpenAI 境界でこの契約を縦断検証する。
   - 委譲実行: 既存 `start_queued_run` の idempotency key（`live:{live_session_id}:{delegation_id}`）で
     run が重複しないこと。`cancelling` の間は委譲を `cancelled` にせず、run の terminal 確認後に
     確定すること。
-  - `ask_user` 無効モードがリアルタイム実行だけに効き、既存 Agent 経路の挙動を変えないこと。
-    realtime 経路でツールの許可リスト制限をしていないこと。
+  - `ask_user` が既定でリアルタイム実行にも付与され、`realtime.ask_user.enabled=false` で
+    無効化されること。realtime 経路でツールの許可リスト制限をしていないこと。
+  - 音声 `ask_user` 回答・HITL 通知/結果返送（不可逆変更ゲートの縦断シナリオ）:
+    `waiting_user` の確認質問読み上げ → 音声断片からの選択肢完全一致／LLM 解釈の自由入力・
+    原文保存 → HITL 回答保存と `realtime_voice_answers`（`answered_via='voice'`・fragment IDs）→
+    再開 run の最終結果 commentary までを1本で検証する。あわせて、曖昧時の再質問と上限後の
+    UI フォールバック、非回答の無視、タイムアウト、機密質問の読み上げ・回答除外、複数質問の
+    逐次保存とインライン UI との競合、新規委譲による音声受付終了と pending 維持、
+    音声キャンセル/スキップの確認と HITL・run・委譲中止、却下・キャンセル済み提案の静音、
+    提案通知の安全な要約（`description`・元の内容の非使用）、セッション終了後の未配送を検証する。
+    解釈本文・質問本文・回答本文が通常ログに出ないこと、seed に HITL 本文・音声回答本文が
+    混ざらないことも確認する。
   - キャンセル（queued 即時 / running 協調）、終了 API（`session.close` → `session.closed` 待ち、
     タイムアウトで `unconfirmed`・`failed`、usage 保存）、最大セッション時間による強制 close、
     ウォッチドッグ。
@@ -1315,7 +1579,7 @@ OpenAI 境界でこの契約を縦断検証する。
     非 active・映像未ネゴシエーション・状態不一致の拒否、権限拒否/`ended` 時の挙動、
     フレームが保存されないこと、`instructions.append` の `delegation_id=null`・一意 `event_id`、
     seed に映像イベントが混ざらないこと、DB マイグレーション v108 の冪等性を検証する。
-  - 設定検証、status の秘密非公開、DB マイグレーション v102・v104・v106・v107・v108 の冪等性。
+  - 設定検証、status の秘密非公開、DB マイグレーション v102・v104・v106・v107・v108・v109 の冪等性。
 - サイドバンドの実接続は「OpenAI への外部送信を伴う不可逆操作」なので、隔離された単体シナリオで
   実 OpenAI（またはローカル偽サーバー）を使って1本の E2E バックエンドシナリオを用意する:
   セッション作成 → 委譲 → 結果返送 → 終了確認（`finalization_state='confirmed'`）、
@@ -1330,7 +1594,8 @@ OpenAI 境界でこの契約を縦断検証する。
   画面の上書きが開始 API に渡ること、タスク数 0 件の非表示、テキスト入力の有効状態・
   文字数検証・送信ショートカット設定の共有・typed キャプションの非結合・append 失敗時の再送、
   履歴詳細での typed バッジ表示、会話再開プレビューの読み込みと設定初期値・Agent 固定・
-  `resume_from_live_session_id` 送信・再開不可時の開始無効、履歴詳細の再開リンク・親/seed 来歴表示を
+  `resume_from_live_session_id` 送信・再開不可時の開始無効、履歴詳細の再開リンク・親/seed 来歴表示、
+  音声回答の「音声で回答」バッジ、インライン HITL パネルの選択肢回答送信・音声回答バッジ表示を
   検証する（文言そのものは検証しない）。映像共有は `RTCPeerConnection.addTransceiver` /
   `getUserMedia` / `getDisplayMedia` / `replaceTrack` をモックし、映像交渉・answer 拒否フォールバック・
   カメラ／画面の開始と停止・権限拒否時の音声継続・`ended` 検知・状態通知の再送と同一
@@ -1355,21 +1620,25 @@ OpenAI 境界でこの契約を縦断検証する。
   - `sdp.py`（send-only H.264 映像 offer と answer 受諾の検証）
   - `client.py`（OpenAI セッション作成・サイドバンド接続の SDK ラッパー。テストで差し替え可能に）
   - `manager.py`（ライブセッションの状態機械・イベントループ・3秒以内の再接続・起動時 sweep・
-    ウォッチドッグ。所有判定は既存 `runs/instance.py` の `get_instance_id()`）
+    ウォッチドッグ、音声回答スロットと HITL/run 監視タスク。所有判定は既存 `runs/instance.py` の
+    `get_instance_id()`）
+  - `voice_hitl.py`（音声回答の選択肢照合・構造化解釈プロンプト／JSON 検証・LLM 解釈アダプタ・
+    HITL の安全な読み上げ要約。解釈本文は実行ログへ残さない）
   - `delegation.py`（デバウンス付き transcript スナップショット・来歴保存・直列キュー・既存
     `start_queued_run` の idempotency key による run 起動・append 送信）
   - `store.py`（専用テーブル操作）、`service.py`（API 向けユースケース）
   - `web/routes/realtime.py`（`/live` 系ルート、`web/api.py` に登録。薄いラッパー）
-  - `database.py` に v102・v104・v106・v107・v108 マイグレーション、`agents/store.py` に `realtime` source 追加、
-    `agents/runtime.py` に realtime 実行向け `ask_user` 無効モード（既定挙動は不変）
+  - `database.py` に v102・v104・v106・v107・v108・v109 マイグレーション、`agents/store.py` に `realtime` source 追加、
+    `agents/runtime.py` の realtime 向け `ask_user` 付与/設定切替、`agents/ask_user.py` の `sensitive` フィールド
 - **フロントエンド**: `frontend/src/features/realtime/`（ページ・WebRTC フック・キャプション・
-  タスク一覧・ポーリング・ステータス行・会話設定パネル・レスポンシブレイアウト）、
+  タスク一覧・ポーリング・ステータス行・会話設定パネル・レスポンシブレイアウト・音声回答バッジ）、
+  `features/hitl/InlineHitlPanel.tsx`（全 HITL 種別のインライン確認パネル）、
   `api/client.ts` に live API クライアント、`constants/routes.ts` に
   `REALTIME`、`App.tsx`・`Sidebar.tsx` にルート/ナビ追加。
 - **設定・ドキュメント**: `config/config.example.yml` に `realtime.*` / `realtime.instructions.*`、
   `utils/config.py` に `realtime.*`（`max_session_minutes` / `max_queued_delegations` /
-  instructions 環境変数を含む）、`user-guide/docs/` に音声会話ページの使い方
-  （マイク権限、通話操作、エージェント選択、HITL は既存画面で確認すること）を追記する
+  `video.enabled` / `ask_user.enabled` / instructions 環境変数を含む）、`user-guide/docs/` に音声会話ページの使い方
+  （マイク権限、通話操作、エージェント選択、音声確認質問、インライン HITL、確認・承認の境界）を追記する
   （実装時。README には詳細を書かない）。
 
 ## 17. ロードマップ（v2 以降）
@@ -1385,7 +1654,10 @@ OpenAI 境界でこの契約を縦断検証する。
 - **履歴閲覧 UI**: `realtime_live_sessions` の一覧・詳細・文字起こしタイムライン表示、再開。
 - **会話の再開（V2-4a 実装済み）**: 保存済みテキスト履歴での新セッション seed。
   録音 fork（V2-4b）は V2-3 の方針決定後。
-- **音声での HITL / `ask_user` 回答**: 確認質問の読み上げ、回答の音声解釈、回答後の継続結果返送。
+- **音声での HITL / `ask_user` 回答（V2-8a 実装済み）**: 確認質問の読み上げ、音声回答
+  （選択肢・自由入力の原文保存、来歴 `realtime_voice_answers`、曖昧時の再質問と画面フォールバック、
+  音声キャンセル/スキップ確認）、HITL 提案の安全な通知・結果返送、全種別インライン HITL UI。
+  詳細は 6.10・8.5・8.6・11.4・14.3 章。音声による承認確定（V2-8b）は対象外。
 - **音声発話の訂正・取消・置換の扱い**: 意味解析による旧委譲の自動無効化・`needs_confirmation` 状態。
   直接副作用ツールを音声で解禁したまま安全性を高める必要が出た場合の候補。
 - **文字起こしの保持・削除**（必要になった場合の保持期間・削除 API）。v1 では不要と決定。
@@ -1403,7 +1675,9 @@ OpenAI 境界でこの契約を縦断検証する。
 - `session.started` / `session.closed` がデータチャネルとサイドバンドのどちらに届くかの実測
   （本仕様は「サイドバンドを正、データチャネルは UI 表示・解放の合図」と定める）。
 - `wake_policy: speech` + `idle_timeout_s` の実運用での課金・遅延・`session.paused/resumed` の挙動。
-- 既存 `agents/runtime.py` の `ask_user` 自動追加箇所と、realtime 実行だけ無効化する最小の変更点。
+- 音声 `ask_user` 回答の実機での文字起こし誤り・回り込み傾向と、`sensitive` の Agent 自己申告漏れ。
+  問題が続く場合は再生完了通知や読み戻し確認の追加を再検討する（現状は追加しない）。
+- 実機のミュート・再生遅延・Transcript 時刻と実際の再生完了位置のずれ（回答受付開始の体験）。
 - 起動時 sweep（`owner_instance_id`）を既存 run worker の起動時 recovery と同じタイミングで実行し、
   既存の `mark_other_instances_interrupted` と委譲状態の整合を取る方法。
 - `agent_sessions.source` CHECK 拡張マイグレーション（v102）の既存データ互換と、Agents 画面・

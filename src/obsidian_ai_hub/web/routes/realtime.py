@@ -103,6 +103,34 @@ def _typed_input_response(fragment: dict, append_status: str, *, success_status:
     return JSONResponse(status_code=success_status, content=body)
 
 
+def _delegation_hitl_ids(row: dict) -> list[str]:
+    raw = row.get("hitl_run_ids_json")
+    ids: list[str] = []
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                ids = [str(x) for x in parsed if x]
+        except (TypeError, json.JSONDecodeError):
+            ids = []
+    single = row.get("hitl_run_id")
+    if single and str(single) not in ids:
+        ids.append(str(single))
+    return ids
+
+
+def _public_voice_answer(row: dict) -> dict:
+    return {
+        "live_session_id": row.get("live_session_id"),
+        "hitl_run_id": row.get("hitl_run_id"),
+        "delegation_id": row.get("delegation_id"),
+        "question_key": row.get("question_key"),
+        "answered_via": row.get("answered_via") or "voice",
+        "fragment_ids": row.get("fragment_ids") or [],
+        "created_at": row.get("created_at"),
+    }
+
+
 def _public_snapshot(row: dict) -> dict:
     delegations = []
     for d in row.get("delegations") or []:
@@ -113,6 +141,7 @@ def _public_snapshot(row: dict) -> dict:
             "run_id": d.get("run_id"),
             "agent_session_id": d.get("agent_session_id"),
             "hitl_run_id": d.get("hitl_run_id"),
+            "hitl_run_ids": _delegation_hitl_ids(d),
             "cancel_reason": d.get("cancel_reason"),
             "error": d.get("error"),
             "created_at": d.get("created_at"),
@@ -185,6 +214,9 @@ async def _public_snapshot_with_resume(row: dict) -> dict:
     else:
         snap["resume_eligible"] = False
         snap["resume_unavailable_reason"] = None
+    voice_answers = await asyncio.to_thread(
+        rt_store.list_voice_answers, row["live_session_id"])
+    snap["voice_answers"] = [_public_voice_answer(v) for v in voice_answers]
     return snap
 
 
@@ -197,6 +229,7 @@ def _history_delegation(row: dict) -> dict:
         "run_id": row.get("run_id"),
         "agent_session_id": row.get("agent_session_id"),
         "hitl_run_id": row.get("hitl_run_id"),
+        "hitl_run_ids": _delegation_hitl_ids(row),
         "seed_snapshot_id": row.get("seed_snapshot_id"),
         "cancel_reason": row.get("cancel_reason"),
         "error": row.get("error"),
@@ -219,6 +252,7 @@ async def live_status():
         "max_queued_delegations": cfg.max_queued_delegations,
         "typed_input_max_chars": TYPED_INPUT_MAX_CHARS,
         "video_enabled": cfg.video_available,
+        "ask_user_enabled": cfg.ask_user_enabled,
         "api_key_configured": cfg.api_key_configured,
         "voices": list(SUPPORTED_VOICES),
         "instructions": cfg.instructions.to_dict(),
@@ -416,6 +450,11 @@ async def get_live_history_record(live_session_id: str):
                 "created_at": e.get("created_at"),
             }
             for e in await asyncio.to_thread(rt_store.list_video_events, live_session_id)
+        ],
+        "voice_answers": [
+            _public_voice_answer(v)
+            for v in await asyncio.to_thread(
+                rt_store.list_voice_answers, live_session_id)
         ],
         "delegations": [_history_delegation(d) for d in delegations],
         "settings": {

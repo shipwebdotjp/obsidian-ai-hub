@@ -112,6 +112,7 @@ _APP_ENV_VARS = [
     "REALTIME_MAX_SESSION_MINUTES",
     "REALTIME_MAX_QUEUED_DELEGATIONS",
     "REALTIME_VIDEO_ENABLED",
+    "REALTIME_ASK_USER_ENABLED",
     "REALTIME_INSTRUCTIONS_ASSISTANT_NAME",
     "REALTIME_INSTRUCTIONS_USER_NAME",
     "REALTIME_INSTRUCTIONS_TONE",
@@ -2655,6 +2656,9 @@ REALTIME_MAX_QUEUED_DELEGATIONS = _non_negative_int(
 )
 REALTIME_VIDEO_ENABLED = _bool_value(
     _env_or_config("REALTIME_VIDEO_ENABLED", "realtime", "video", "enabled", default=True), True
+)
+REALTIME_ASK_USER_ENABLED = _bool_value(
+    _env_or_config("REALTIME_ASK_USER_ENABLED", "realtime", "ask_user", "enabled", default=True), True
 )
 REALTIME_INSTRUCTIONS_ASSISTANT_NAME = str(
     _env_or_config(

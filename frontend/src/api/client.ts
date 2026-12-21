@@ -2175,6 +2175,7 @@ export interface LiveStatus {
   max_queued_delegations: number;
   typed_input_max_chars: number;
   video_enabled?: boolean;
+  ask_user_enabled?: boolean;
   api_key_configured: boolean;
   voices: string[];
   instructions: LiveInstructionSettings;
@@ -2193,6 +2194,16 @@ export interface LiveVideoStateResponse {
   append_status: "sent" | "failed" | "deferred" | "unchanged";
 }
 
+export interface LiveVoiceAnswer {
+  live_session_id: string | null;
+  hitl_run_id: string;
+  delegation_id: string | null;
+  question_key: string;
+  answered_via: "voice";
+  fragment_ids: number[];
+  created_at: string | null;
+}
+
 export interface LiveDelegation {
   delegation_id: string;
   status: string;
@@ -2200,6 +2211,7 @@ export interface LiveDelegation {
   run_id: string | null;
   agent_session_id: string | null;
   hitl_run_id: string | null;
+  hitl_run_ids?: string[];
   seed_snapshot_id?: string | null;
   cancel_reason: string | null;
   error: string | null;
@@ -2227,6 +2239,7 @@ export interface LiveSessionSnapshot {
   started_at: string | null;
   ended_at: string | null;
   delegations: LiveDelegation[];
+  voice_answers?: LiveVoiceAnswer[];
 }
 
 export interface LiveHistorySession {
@@ -2338,6 +2351,7 @@ export interface LiveHistoryRecord extends LiveHistorySession {
   delegations: LiveHistoryDelegation[];
   settings: LiveHistorySettings;
   seed: LiveSeedSnapshot | null;
+  voice_answers?: LiveVoiceAnswer[];
 }
 
 export interface LiveResumeSettings {
