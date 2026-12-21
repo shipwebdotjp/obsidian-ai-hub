@@ -31,7 +31,6 @@ from obsidian_ai_hub.workflow.models import (
     MAX_NODES,
     NODE_TYPES,
     REF_KEY,
-    TERMINAL_OUTCOMES,
     iter_references,
 )
 from obsidian_ai_hub.workflow.validation import validate_graph

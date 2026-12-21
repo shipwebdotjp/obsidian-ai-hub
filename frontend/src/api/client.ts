@@ -116,29 +116,16 @@ import type {
   TrendKeywordListResponse,
   TrendKeywordParams,
 } from "./types";
+import {
+  ApiError,
+  AUTH_EXPIRED_EVENT,
+  clearToken,
+  getToken,
+  setToken,
+} from "./clientAuth";
+import { subscribeRunEvents, type RunSseEnvelope } from "./runSse";
 
-const TOKEN_KEY = "obsidian-ai-hub:api-token";
-
-// TODO: migrate to httpOnly cookie once backend supports cookie-based auth
-// to prevent token exfiltration via XSS.
-
-export const AUTH_EXPIRED_EVENT = "auth:expired";
-
-export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || "";
-}
-
-export function setToken(token: string): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
-}
-
-export function clearToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
-}
+export { ApiError, AUTH_EXPIRED_EVENT, clearToken, getToken, setToken };
 
 /** クエリ文字列を構築する。`undefined` / `null` / 空文字は除外する。 */
 export function buildQuery(params: Record<string, unknown>): string {
@@ -162,16 +149,6 @@ export function buildQuery(params: Record<string, unknown>): string {
 export function withQuery(path: string, params: Record<string, unknown> = {}): string {
   const qs = buildQuery(params);
   return qs ? `${path}?${qs}` : path;
-}
-
-export class ApiError extends Error {
-  status: number;
-  body: any;
-  constructor(status: number, message: string, body: any = null) {
-    super(message);
-    this.status = status;
-    this.body = body;
-  }
 }
 
 async function sendRequest(
@@ -1690,10 +1667,9 @@ export async function subscribeAgentRunEvents(
   opts: {
     lastEventId: number;
     signal?: AbortSignal;
-    onEnvelope: (envelope: import("./runSse").RunSseEnvelope) => void;
+    onEnvelope: (envelope: RunSseEnvelope) => void;
   },
 ): Promise<void> {
-  const { subscribeRunEvents } = await import("./runSse");
   return subscribeRunEvents({
     url: `/api/v1/agent-runs/${encodeURIComponent(runId)}/events`,
     lastEventId: opts.lastEventId,

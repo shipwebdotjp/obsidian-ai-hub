@@ -81,7 +81,7 @@ def _parse_ecg_csv_header(csv_path: Path) -> dict:
     Returns dict with recorded_at, classification, symptoms, software_version,
     device, sample_rate_hz, lead, unit. Missing fields are None.
     """
-    fields: dict[str, str | None] = {}
+    fields: dict[str, str | int | None] = {}
     with csv_path.open(encoding="utf-8-sig", errors="replace") as fh:
         for raw_line in fh:
             if not raw_line.strip():

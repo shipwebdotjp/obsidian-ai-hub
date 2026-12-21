@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 import httpx
+
+if TYPE_CHECKING:
+    from openai.types.live.media_session_config_param import MediaSessionConfigParam
 
 
 class CreateOutcomeUnknown(Exception):
@@ -41,7 +44,7 @@ class OpenAILiveClient:
 
         try:
             resp = await self._sdk().live.create(
-                session=session_config,
+                session=cast("MediaSessionConfigParam", session_config),
                 transport={"type": "webrtc", "sdp": sdp_offer},
             )
         except APIStatusError as exc:

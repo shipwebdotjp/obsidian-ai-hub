@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "audit": "node scripts/audit.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",

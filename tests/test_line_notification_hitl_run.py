@@ -3,7 +3,6 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from obsidian_ai_hub.line_notification import (
-    build_hitl_run_text,
     notify_hitl_run,
 )
 from obsidian_ai_hub.notifications.store import update_notification_settings

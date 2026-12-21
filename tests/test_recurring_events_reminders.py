@@ -1,7 +1,6 @@
 """Tests for recurring event reminders and notifications."""
 
 from datetime import datetime, timezone, timedelta
-import pytest
 from obsidian_ai_hub.web.services import recurring_events as re_service
 from obsidian_ai_hub.database import get_db_connection
 

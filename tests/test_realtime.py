@@ -8,7 +8,9 @@ from fastapi.testclient import TestClient
 
 from obsidian_ai_hub.agents import store as agent_store
 from obsidian_ai_hub.database import get_db_connection
+from obsidian_ai_hub.hitl import store as hitl_store
 from obsidian_ai_hub.realtime import manager as manager_mod
+from obsidian_ai_hub.realtime import seed as seed_mod
 from obsidian_ai_hub.realtime import store as rt_store
 from obsidian_ai_hub.realtime.client import CreateOutcomeUnknown
 from obsidian_ai_hub.realtime.manager import RealtimeManager
@@ -281,7 +283,7 @@ def test_delegation_flow_transcript_run_and_commentary(client, auth, fake_client
         snap = r.json()
         if snap["delegations"] and snap["delegations"][0]["status"] == "succeeded":
             break
-        import time; time.sleep(0.2)
+        time.sleep(0.2)
     assert snap["delegations"][0]["status"] == "succeeded"
     assert created_runs["idem"] == f"live:{live_id}:item_del1"
     assert "明日の予定を教えて" in created_runs["content"]
@@ -955,10 +957,6 @@ def test_typed_and_voice_exact_duplicate_removed(client, auth, fake_client, monk
     assert "音声文字起こし:\n" not in content
     assert content.count("明日の予定") == 1
     client.post(f"/api/v1/live/sessions/{live_id}/close", headers=auth)
-
-
-from obsidian_ai_hub.hitl import store as hitl_store
-from obsidian_ai_hub.realtime import seed as seed_mod
 
 
 def _seed_pending_hitl(conn, run_id="hrun_pending"):

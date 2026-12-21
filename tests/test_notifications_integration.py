@@ -1,18 +1,12 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch, MagicMock
 
-import pytest
 
-from obsidian_ai_hub import database, hitl
+from obsidian_ai_hub import hitl
 from obsidian_ai_hub.notifications import store as notif_store
-from obsidian_ai_hub.notifications import publisher
 from obsidian_ai_hub.tasks import store as task_store
-from obsidian_ai_hub.workflow import store as wf_store
 from obsidian_ai_hub.agents import store as agent_store
-from obsidian_ai_hub.coding import store as coding_store
-from obsidian_ai_hub.planner import suggest as planner_suggest
 
 
 def test_notification_delivery_matrix_and_commit_behavior(tmp_path, monkeypatch):

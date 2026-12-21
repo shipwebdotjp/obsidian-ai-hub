@@ -1,12 +1,8 @@
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta
 import pytest
 
 from obsidian_ai_hub.coach import (
     CoachDuplicateReflectionError,
-    CoachFocusNotFoundError,
-    CoachGoalNotFoundError,
-    CoachReflectionNotFoundError,
     CoachService,
     CoachStateValidationError,
 )

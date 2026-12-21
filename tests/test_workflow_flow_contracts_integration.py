@@ -8,13 +8,9 @@ Covers:
 
 from __future__ import annotations
 
-import json
-import uuid
-import pytest
 
 from obsidian_ai_hub.coding import backend as coding_backend
 from obsidian_ai_hub.coding import store as coding_store
-from obsidian_ai_hub.tasks import execution as task_execution
 from obsidian_ai_hub.tasks import store as task_store
 from obsidian_ai_hub.tasks.adapters.coding import CodingAdapter, truncate_utf8_bytes
 from obsidian_ai_hub.web.services import projects as projects_service

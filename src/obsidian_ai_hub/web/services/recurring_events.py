@@ -371,7 +371,6 @@ def update_event_type(
             db.execute("UPDATE recurring_event_types SET name = ?, updated_at = ? WHERE type_id = ?", (name, now, type_id))
 
         if properties is not None:
-            existing_props = {p["property_id"]: p for p in event_type["properties"]}
             existing_keys = {p["key"]: p for p in event_type["properties"]}
 
             if has_series:
@@ -857,9 +856,6 @@ def get_series_detail(series_id: str, conn: Optional[sqlite3.Connection] = None)
 
         series_dict = dict(series_row)
         type_id = series_dict["type_id"]
-
-        # Fetch event type and property definitions
-        event_type = get_event_type(type_id, conn=db)
 
         # Fetch series property values
         pv_cur = db.execute(

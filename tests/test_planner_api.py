@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from obsidian_ai_hub.planner import recurring, store, time_entries
+from obsidian_ai_hub.planner import store, time_entries
 from obsidian_ai_hub.web.app import create_app
 
 FIXED_NOW = datetime(2026, 11, 22, 12, 0, tzinfo=timezone(timedelta(hours=9)))

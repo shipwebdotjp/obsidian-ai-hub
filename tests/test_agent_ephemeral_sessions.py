@@ -8,7 +8,6 @@ write time because they have no cascade), no memory candidates, no search
 hits, no notifications.
 """
 
-import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -79,7 +78,6 @@ def test_search_and_memory_extraction_exclude_ephemeral(test_memory_db_path):
     results = agent_store.search_messages("そらまめ")
     assert {r["session_id"] for r in results} == {normal["session_id"]}
 
-    from datetime import date
 
     from zoneinfo import ZoneInfo
 
@@ -90,7 +88,6 @@ def test_search_and_memory_extraction_exclude_ephemeral(test_memory_db_path):
 
 
 def test_load_weekly_agent_messages_excludes_ephemeral(test_memory_db_path):
-    from datetime import timezone as _tz, timedelta as _td
 
     agent = _make_agent(name="ephemeral-extract-agent")
     eph = agent_store.create_session(agent["agent_id"], title="一時の会話", ephemeral=True)

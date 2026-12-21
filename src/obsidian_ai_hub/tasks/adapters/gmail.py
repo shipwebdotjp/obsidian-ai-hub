@@ -12,7 +12,6 @@ import json
 import logging
 from typing import Any
 
-from obsidian_ai_hub.gmail.auth import GmailAuthError
 from obsidian_ai_hub.gmail.client import GmailDraftDispatchError, GmailService
 from obsidian_ai_hub.gmail.store import (
     DraftRequestHashMismatchError,

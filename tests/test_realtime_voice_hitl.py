@@ -348,7 +348,7 @@ def test_voice_ambiguous_reasks_then_falls_back_to_ui(
         }],
     )
     fake_interpreter.answer_result = vh.VoiceInterpretation(intent="ambiguous")
-    state = _setup_fake_run(monkeypatch, run_id="arun_amb", hitl_id=hitl_id)
+    _setup_fake_run(monkeypatch, run_id="arun_amb", hitl_id=hitl_id)
     _send_delegation(fake_client, live_id=live_id, delegation_id="item_amb")
     _wait_for(lambda: _commentary(fake_client, "item_amb"))
     base_commentary = len(_commentary(fake_client, "item_amb"))

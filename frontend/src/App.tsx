@@ -1,46 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { PanelLeftOpen } from "lucide-react";
 import { getApiErrorMessage } from "./utils/error";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./components/Sidebar";
 import TokenPrompt from "./components/TokenPrompt";
+import RouteErrorBoundary from "./components/RouteErrorBoundary";
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
-import MemoryPage from "./features/memories/MemoryPage";
-import NewsPage from "./features/news/NewsPage";
-import TrendsPage from "./features/trends/TrendsPage";
-import ResearchPage from "./features/research/ResearchPage";
-import AgentsPage from "./features/agents/AgentsPage";
-import RealtimePage from "./features/realtime/RealtimePage";
-import RealtimeHistoryPage from "./features/realtime/RealtimeHistoryPage";
-import RealtimeHistoryDetailPage from "./features/realtime/RealtimeHistoryDetailPage";
-import AgentHandoffPage from "./features/agents/AgentHandoffPage";
-import NewAgentChatPage from "./features/agents/NewAgentChatPage";
-import CodingPage from "./features/coding/CodingPage";
-import HitlPage from "./features/hitl/HitlPage";
-import TaskAgentPage from "./features/task-agent/TaskAgentPage";
-import WorkflowsPage from "./features/workflows/WorkflowsPage";
-import WorkflowDetailPage from "./features/workflows/WorkflowDetailPage";
-import WorkflowEditorPage from "./features/workflows/WorkflowEditorPage";
-import WorkflowRunPage from "./features/workflows/WorkflowRunPage";
-import CapabilitySettingsPage from "./features/task-agent/CapabilitySettingsPage";
-import VaultSearchPage from "./features/vault-search/VaultSearchPage";
-import NotebooksPage from "./features/notebooks/NotebooksPage";
-import SummaryDashboardPage from "./features/summary-dashboard/SummaryDashboardPage";
-import HealthcarePage from "./features/healthcare/HealthcarePage";
-import RecurringEventsPage from "./features/recurring-events/RecurringEventsPage";
-import PeoplePage from "./features/people/PeoplePage";
-import RelationsExplorerPage from "./features/people/RelationsExplorerPage";
-import ProjectsPage from "./features/projects/ProjectsPage";
-import CoachOverviewPage from "./features/coach/CoachOverviewPage";
-import GoalDetailPage from "./features/coach/GoalDetailPage";
-import JobPage from "./features/jobs/JobPage";
-import ExecutionLogPage from "./features/execution-logs/ExecutionLogPage";
-import JobStatePage from "./features/execution-logs/JobStatePage";
-import MediaGalleryPage from "./features/media/MediaGalleryPage";
-import { NotificationsPage } from "./features/notifications/NotificationsPage";
-import PlannerPage from "./features/planner/PlannerPage";
-import TodoPage from "./features/todo/TodoPage";
-import SettingsPage from "./features/settings/SettingsPage";
 import {
   health,
   ApiError,
@@ -53,7 +18,72 @@ import {
 } from "./api/client";
 import { ROUTES } from "./constants/routes";
 
+const MemoryPage = lazy(() => import("./features/memories/MemoryPage"));
+const NewsPage = lazy(() => import("./features/news/NewsPage"));
+const TrendsPage = lazy(() => import("./features/trends/TrendsPage"));
+const ResearchPage = lazy(() => import("./features/research/ResearchPage"));
+const AgentsPage = lazy(() => import("./features/agents/AgentsPage"));
+const RealtimePage = lazy(() => import("./features/realtime/RealtimePage"));
+const RealtimeHistoryPage = lazy(() => import("./features/realtime/RealtimeHistoryPage"));
+const RealtimeHistoryDetailPage = lazy(
+  () => import("./features/realtime/RealtimeHistoryDetailPage"),
+);
+const AgentHandoffPage = lazy(() => import("./features/agents/AgentHandoffPage"));
+const NewAgentChatPage = lazy(() => import("./features/agents/NewAgentChatPage"));
+const CodingPage = lazy(() => import("./features/coding/CodingPage"));
+const HitlPage = lazy(() => import("./features/hitl/HitlPage"));
+const TaskAgentPage = lazy(() => import("./features/task-agent/TaskAgentPage"));
+const WorkflowsPage = lazy(() => import("./features/workflows/WorkflowsPage"));
+const WorkflowDetailPage = lazy(() => import("./features/workflows/WorkflowDetailPage"));
+const WorkflowEditorPage = lazy(() => import("./features/workflows/WorkflowEditorPage"));
+const WorkflowRunPage = lazy(() => import("./features/workflows/WorkflowRunPage"));
+const CapabilitySettingsPage = lazy(
+  () => import("./features/task-agent/CapabilitySettingsPage"),
+);
+const VaultSearchPage = lazy(() => import("./features/vault-search/VaultSearchPage"));
+const NotebooksPage = lazy(() => import("./features/notebooks/NotebooksPage"));
+const SummaryDashboardPage = lazy(
+  () => import("./features/summary-dashboard/SummaryDashboardPage"),
+);
+const HealthcarePage = lazy(() => import("./features/healthcare/HealthcarePage"));
+const RecurringEventsPage = lazy(
+  () => import("./features/recurring-events/RecurringEventsPage"),
+);
+const PeoplePage = lazy(() => import("./features/people/PeoplePage"));
+const RelationsExplorerPage = lazy(
+  () => import("./features/people/RelationsExplorerPage"),
+);
+const ProjectsPage = lazy(() => import("./features/projects/ProjectsPage"));
+const CoachOverviewPage = lazy(() => import("./features/coach/CoachOverviewPage"));
+const GoalDetailPage = lazy(() => import("./features/coach/GoalDetailPage"));
+const JobPage = lazy(() => import("./features/jobs/JobPage"));
+const ExecutionLogPage = lazy(
+  () => import("./features/execution-logs/ExecutionLogPage"),
+);
+const JobStatePage = lazy(() => import("./features/execution-logs/JobStatePage"));
+const MediaGalleryPage = lazy(() => import("./features/media/MediaGalleryPage"));
+const NotificationsPage = lazy(() =>
+  import("./features/notifications/NotificationsPage").then((module) => ({
+    default: module.NotificationsPage,
+  })),
+);
+const PlannerPage = lazy(() => import("./features/planner/PlannerPage"));
+const TodoPage = lazy(() => import("./features/todo/TodoPage"));
+const SettingsPage = lazy(() => import("./features/settings/SettingsPage"));
+
 const DESKTOP_NAV_STORAGE_KEY = "obsidian-ai-hub:desktop-nav-open";
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex h-full items-center justify-center text-sm text-slate-500"
+    >
+      読み込み中…
+    </div>
+  );
+}
 
 function readDesktopNavOpen(): boolean {
   try {
@@ -317,58 +347,64 @@ export default function App() {
       )}
 
       <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-        <Routes>
-          <Route path="/" element={<Navigate to={ROUTES.MEMORIES} replace />} />
-          <Route path={ROUTES.MEMORIES} element={<MemoryPage />} />
-          <Route path={ROUTES.NEWS} element={<NewsPage />} />
-          <Route path={ROUTES.TRENDS} element={<TrendsPage />} />
-          <Route path={ROUTES.RESEARCH} element={<ResearchPage />} />
-          <Route path={ROUTES.AGENT_HANDOFF} element={<AgentHandoffPage />} />
-          <Route path={ROUTES.AGENTS} element={<AgentsPage />} />
-          <Route path={ROUTES.REALTIME} element={<RealtimePage />} />
-          <Route path={ROUTES.REALTIME_HISTORY} element={<RealtimeHistoryPage />} />
-          <Route path={ROUTES.REALTIME_HISTORY_DETAIL} element={<RealtimeHistoryDetailPage />} />
-          <Route path={ROUTES.AGENT_NEW} element={<NewAgentChatPage />} />
-          <Route path={ROUTES.CODING} element={<CodingPage />} />
-          <Route path={ROUTES.HITL} element={<HitlPage />} />
-          <Route path={ROUTES.TASK_AGENT} element={<TaskAgentPage />} />
-          <Route path={ROUTES.WORKFLOWS} element={<WorkflowsPage />} />
-          <Route path={ROUTES.MEDIA} element={<MediaGalleryPage />} />
-          <Route
-            path={ROUTES.NOTIFICATIONS}
-            element={<NotificationsPage onUnreadCountChanged={refreshUnreadCount} />}
-          />
-          <Route path={ROUTES.WORKFLOW_EDIT} element={<WorkflowEditorPage />} />
-          <Route path={ROUTES.WORKFLOW_RUN} element={<WorkflowRunPage />} />
-          <Route path={ROUTES.WORKFLOW_DETAIL} element={<WorkflowDetailPage />} />
-          <Route
-            path={ROUTES.TASK_AGENT_DETAIL}
-            element={<TaskAgentPage />}
-          />
-          <Route
-            path={ROUTES.TASK_AGENT_CAPABILITIES}
-            element={<CapabilitySettingsPage />}
-          />
-          <Route path={ROUTES.VAULT_SEARCH} element={<VaultSearchPage />} />
-          <Route path={ROUTES.NOTEBOOKS} element={<NotebooksPage />} />
-          <Route path={ROUTES.NOTEBOOK_DETAIL} element={<NotebooksPage />} />
-          <Route path={ROUTES.SUMMARY_DASHBOARD} element={<SummaryDashboardPage />} />
-          <Route path={ROUTES.HEALTHCARE} element={<HealthcarePage />} />
-          <Route path={ROUTES.RECURRING_EVENTS} element={<RecurringEventsPage />} />
-          <Route path={ROUTES.PEOPLE} element={<PeoplePage />} />
-          <Route path={ROUTES.RELATION_EXPLORER} element={<RelationsExplorerPage />} />
-          <Route path={ROUTES.PROJECTS} element={<ProjectsPage />} />
-          <Route path={ROUTES.COACH} element={<CoachOverviewPage />} />
-          <Route path={ROUTES.COACH_GOAL_DETAIL} element={<GoalDetailPage />} />
-          <Route path={ROUTES.JOBS} element={<JobPage />} />
-          <Route path={ROUTES.EXECUTION_LOGS} element={<Navigate to={ROUTES.EXECUTION_LOGS_LOGS} replace />} />
-          <Route path={ROUTES.EXECUTION_LOGS_LOGS} element={<ExecutionLogPage />} />
-          <Route path={ROUTES.EXECUTION_LOGS_JOB_STATES} element={<JobStatePage />} />
-          <Route path={ROUTES.PLANNER} element={<PlannerPage />} />
-          <Route path={ROUTES.TODO} element={<TodoPage />} />
-          <Route path={ROUTES.SETTINGS} element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to={ROUTES.MEMORIES} replace />} />
-        </Routes>
+        <RouteErrorBoundary
+          resetKey={`${location.pathname}${location.search}${location.hash}`}
+        >
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              <Route path="/" element={<Navigate to={ROUTES.MEMORIES} replace />} />
+              <Route path={ROUTES.MEMORIES} element={<MemoryPage />} />
+              <Route path={ROUTES.NEWS} element={<NewsPage />} />
+              <Route path={ROUTES.TRENDS} element={<TrendsPage />} />
+              <Route path={ROUTES.RESEARCH} element={<ResearchPage />} />
+              <Route path={ROUTES.AGENT_HANDOFF} element={<AgentHandoffPage />} />
+              <Route path={ROUTES.AGENTS} element={<AgentsPage />} />
+              <Route path={ROUTES.REALTIME} element={<RealtimePage />} />
+              <Route path={ROUTES.REALTIME_HISTORY} element={<RealtimeHistoryPage />} />
+              <Route path={ROUTES.REALTIME_HISTORY_DETAIL} element={<RealtimeHistoryDetailPage />} />
+              <Route path={ROUTES.AGENT_NEW} element={<NewAgentChatPage />} />
+              <Route path={ROUTES.CODING} element={<CodingPage />} />
+              <Route path={ROUTES.HITL} element={<HitlPage />} />
+              <Route path={ROUTES.TASK_AGENT} element={<TaskAgentPage />} />
+              <Route path={ROUTES.WORKFLOWS} element={<WorkflowsPage />} />
+              <Route path={ROUTES.MEDIA} element={<MediaGalleryPage />} />
+              <Route
+                path={ROUTES.NOTIFICATIONS}
+                element={<NotificationsPage onUnreadCountChanged={refreshUnreadCount} />}
+              />
+              <Route path={ROUTES.WORKFLOW_EDIT} element={<WorkflowEditorPage />} />
+              <Route path={ROUTES.WORKFLOW_RUN} element={<WorkflowRunPage />} />
+              <Route path={ROUTES.WORKFLOW_DETAIL} element={<WorkflowDetailPage />} />
+              <Route
+                path={ROUTES.TASK_AGENT_DETAIL}
+                element={<TaskAgentPage />}
+              />
+              <Route
+                path={ROUTES.TASK_AGENT_CAPABILITIES}
+                element={<CapabilitySettingsPage />}
+              />
+              <Route path={ROUTES.VAULT_SEARCH} element={<VaultSearchPage />} />
+              <Route path={ROUTES.NOTEBOOKS} element={<NotebooksPage />} />
+              <Route path={ROUTES.NOTEBOOK_DETAIL} element={<NotebooksPage />} />
+              <Route path={ROUTES.SUMMARY_DASHBOARD} element={<SummaryDashboardPage />} />
+              <Route path={ROUTES.HEALTHCARE} element={<HealthcarePage />} />
+              <Route path={ROUTES.RECURRING_EVENTS} element={<RecurringEventsPage />} />
+              <Route path={ROUTES.PEOPLE} element={<PeoplePage />} />
+              <Route path={ROUTES.RELATION_EXPLORER} element={<RelationsExplorerPage />} />
+              <Route path={ROUTES.PROJECTS} element={<ProjectsPage />} />
+              <Route path={ROUTES.COACH} element={<CoachOverviewPage />} />
+              <Route path={ROUTES.COACH_GOAL_DETAIL} element={<GoalDetailPage />} />
+              <Route path={ROUTES.JOBS} element={<JobPage />} />
+              <Route path={ROUTES.EXECUTION_LOGS} element={<Navigate to={ROUTES.EXECUTION_LOGS_LOGS} replace />} />
+              <Route path={ROUTES.EXECUTION_LOGS_LOGS} element={<ExecutionLogPage />} />
+              <Route path={ROUTES.EXECUTION_LOGS_JOB_STATES} element={<JobStatePage />} />
+              <Route path={ROUTES.PLANNER} element={<PlannerPage />} />
+              <Route path={ROUTES.TODO} element={<TodoPage />} />
+              <Route path={ROUTES.SETTINGS} element={<SettingsPage />} />
+              <Route path="*" element={<Navigate to={ROUTES.MEMORIES} replace />} />
+            </Routes>
+          </Suspense>
+        </RouteErrorBoundary>
       </main>
     </div>
   );

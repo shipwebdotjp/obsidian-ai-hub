@@ -27,5 +27,28 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("/@codemirror/lang-")) {
+            return "vendor-codemirror-languages";
+          }
+          if (id.includes("/@lezer/")) {
+            return "vendor-lezer";
+          }
+          if (
+            id.includes("/@codemirror/") ||
+            id.includes("/@marijn/") ||
+            id.includes("/style-mod/") ||
+            id.includes("/w3c-keyname/") ||
+            id.includes("/crelt/")
+          ) {
+            return "vendor-codemirror-core";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

@@ -17,6 +17,10 @@ from obsidian_ai_hub.memory.models import (
     serialize_memory,
 )
 from obsidian_ai_hub.memory.store import log_memory_event
+from obsidian_ai_hub.retrieval.text_fallback import (
+    fallback_score as _fallback_score,
+    normalize_for_search as _normalize_for_search,
+)
 from obsidian_ai_hub.utils.topics import normalize_topics
 
 logger = logging.getLogger(__name__)
@@ -37,13 +41,6 @@ _ALLOWED_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # ---------------------------------------------------------------------------
 # Search helpers (retrieval index with token-match fallback)
 # ---------------------------------------------------------------------------
-
-from obsidian_ai_hub.retrieval.text_fallback import (
-    fallback_score as _fallback_score,
-)
-from obsidian_ai_hub.retrieval.text_fallback import (
-    normalize_for_search as _normalize_for_search,
-)
 
 
 def search_memories(

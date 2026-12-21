@@ -68,9 +68,9 @@
 
 ## Frontend changes
 
-- Do not add or update browser E2E tests in `tests/e2e/`, or run
-  `make test-e2e` as routine validation. Existing E2E tests are not a completion
-  criterion unless the user explicitly requests their use.
+- ブラウザ E2E は追加・更新・通常実行しない（既存の E2E 基盤は削除済み）。方針は
+  [個人開発ではブラウザ E2E を追加・更新しない](ai_wiki/10-Decisions-Testing.md#個人開発ではブラウザ-e2e-を追加更新しない)
+  を参照する。
 - Verify affected screens manually. Add focused frontend unit tests or backend
   integration tests when they usefully cover behavior; mocks are acceptable at
   the frontend boundary.
@@ -86,27 +86,23 @@
 
 - 文書のみの軽微な変更はレビューを省略してよい。
 - コミットメッセージは変更の意図を簡潔に書く。
-- 複数回失敗したテスト操作や、コーディングミスで、回避策や対策が明らかなものについては、以降同じ轍を踏まないよう、AGENTS.mdの「## コーディングおよびテスト実行時注意事項」セクションに記載すること。
+- 複数回失敗したテスト操作や、コーディングミスで、回避策や対策が明らかなものについては、以降同じ轍を踏まないよう、この AGENTS.md の該当する節（なければ新設）に追記すること。
 
 ## Check the operation
-- Please perform operational checks using the actual database; it is acceptable if side effects occur. After modifying the code, restart the LaunchAgent services with `make restart` (job_runner + Web サーバー + hitl-worker + 埋め込みサービス). 初回のみ `make install-all` で LaunchAgent を登録しておくこと。
+
+- 通常の操作確認や workflow / agent の動作確認は、隔離サンドボックスを優先し、本番 DB・実 Vault を変更しない。`make opcheck-start` は 127.0.0.1:8767 で別インスタンスを起動し、DB / Vault / index などを `.opcheck/` 配下に分離する（workers 有効、LLM 資格情報は `.env` を使用）。PID は `.opcheck/server.pid` に保存され、`/health` の待機後に戻る。停止は `make opcheck-stop`（PID を確認してから停止）を使う。`make opcheck-serve` は人間用のフォアグラウンド起動で、別シェルから CLI を使う場合は `.opcheck/env.sh` を source し、run は `--workflow-run --execute` で実行する。詳細は [docs/testing.md](docs/testing.md#隔離サンドボックスmake-opcheck-serve)。
+- 実際のデータベース（`~/.config/obsidian-ai-hub/memory.sqlite3`）を使う操作確認は、ユーザーが明示的に依頼・許可した場合に限る。実施する場合は副作用と後片付けを報告する: 対象データには `__opcheck_` などの識別用プレフィックスを付け、作成した ID を控え、関連する依存レコードを含めて削除したうえで、残存していないことを確認する。ユーザーデータおよび確認対象外のレコードは削除・変更しない。詳細は [docs/testing.md](docs/testing.md#実データベースでの動作確認と後片付け) を参照する。
+- 本番サービスへの反映・再起動が必要な変更では、main ワークスペース側で `make restart`（job_runner + Web サーバー + hitl-worker + 埋め込みサービス）を使う。初回のみ `make install-all` で LaunchAgent を登録しておくこと。隔離サンドボックスの起動・停止は `make opcheck-start` / `make opcheck-stop` を使い、`make restart` と混同しない。
 - `make serve` / `make serve-restart` はフォアグラウンドの開発用サーバーで、人間の端末専用。エージェントのシェルからはプロセスが残らないため使わない。Web サーバーだけを再起動する場合は `make restart-web`、状態確認は `make status-web` のみ使う。
 - `make logs-web` / `make errorlogs-web`（および `logs` / `errorlogs`）は `tail -f` のためエージェントのシェルからは使わない。ログは次で読む（巨大行対策に `cut -c1-500` を併用可）。
   ```bash
   tail -c 4000 /tmp/obsidian_web.log
   grep -n "Uvicorn running\|ERROR\|Traceback" /tmp/obsidian_web.err | tail -5
   ```
-- 起動待ちは `sleep` 固定や `/dev/tcp`（zsh 非対応）を使わず、`scripts/opcheck_wait_ready.sh <port>`（`/health` ポーリング）を使う。本番 `make restart` 直後はモデル読み込みで数分応答がないのが正常。
+- 起動待ちは `sleep` 固定や `/dev/tcp`（zsh 非対応）を使わず、`scripts/opcheck_wait_ready.sh <port>`（`/health` ポーリング）を使う。main ワークスペースで `make restart` した直後はモデル読み込みで数分応答がないのが正常。
 - エージェントのシェルは zsh である。Python 実行は必ず `uv run python` を使う。GNU 式 `ls --time-style` は使えない（`stat -f` を使う）。引用符なしの `echo ===` は書かない（zsh の `=cmd` 展開で失敗するため。区切り線は `echo "--- ..."` と引用する）。
 - Before finishing, stop any foreground server you started (do not leave `make serve` or a multiplexer session running); the LaunchAgent keeps the service up across runs.
-- Clean up any test data you create during operational checks before finishing, including dependent records. Use an identifying name prefix such as `__opcheck_`, report the deleted IDs/counts, and verify nothing remains. Never delete user data.
-- Prefer the isolated sandbox for workflow/agent checks: `make opcheck-start` runs a second instance on
-  127.0.0.1:8767 with its own DB/Vault/index under `.opcheck/` (workers enabled, real LLM credentials
-  from `.env`). It backgrounds the server, saves the PID to `.opcheck/server.pid`, and waits for
-  `/health` before returning. Stop it with `make opcheck-stop` (verifies the PID before signalling).
-  `make opcheck-serve` is the foreground variant for human terminals. Source `.opcheck/env.sh` before running CLI commands (they read config directly, not
-  over HTTP). Drive runs with `--workflow-run --execute`. See [docs/testing.md](docs/testing.md#隔離サンドボックスmake-opcheck-serve).
-- http://127.0.0.1:8765
+- Web UI（本番）: http://127.0.0.1:8765
 - Production DB Path: ~/.config/obsidian-ai-hub/memory.sqlite3
 
 ## Jules clean-clone & test environments

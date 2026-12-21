@@ -60,7 +60,7 @@ async def test_schedule_assistant_integration():
             "obsidian_ai_hub.agents.runtime.create_langchain_llm", return_value=mock_llm
         ),
         patch(
-            "obsidian_ai_hub.agents.registry.fetch_calendar_events",
+            "obsidian_ai_hub.agents.tools.calendar.fetch_calendar_events",
             return_value=mock_events,
         ),
     ):

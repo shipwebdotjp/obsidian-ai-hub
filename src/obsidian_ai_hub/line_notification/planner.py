@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Optional
 
-from obsidian_ai_hub.line_notification.push import push_best_effort
 
 MAX_NOTIFIED_PROPOSALS = 10
 

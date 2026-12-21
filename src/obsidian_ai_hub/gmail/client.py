@@ -5,9 +5,8 @@ import json
 from typing import Any
 
 from googleapiclient.discovery import Resource, build
-from googleapiclient.errors import HttpError
 
-from obsidian_ai_hub.gmail.auth import GmailAuthError, load_credentials
+from obsidian_ai_hub.gmail.auth import load_credentials
 from obsidian_ai_hub.gmail.mime import (
     build_rfc2822_raw_message,
     derive_reply_recipients,
@@ -15,8 +14,6 @@ from obsidian_ai_hub.gmail.mime import (
     derive_reply_threading_headers,
     extract_headers_dict,
     parse_mime_payload,
-    validate_email_address_no_injection,
-    validate_header_no_injection,
 )
 from obsidian_ai_hub.gmail.store import (
     delete_draft_request,
@@ -278,7 +275,7 @@ class GmailService:
                 gmail_message_id=created_msg_id,
                 gmail_thread_id=created_thread_id,
             )
-        except Exception as store_exc:
+        except Exception:
             import logging
             logging.getLogger(__name__).exception("Failed to mark draft request created in DB for %s", request_key)
             receipt_persisted = False

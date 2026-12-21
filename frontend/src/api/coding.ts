@@ -1,6 +1,7 @@
 import { apiGet, apiPost, apiPut, apiDelete, getToken, clearToken, AUTH_EXPIRED_EVENT, ApiError, withQuery } from "./client";
 import type { Project, AskUserAnswerRound } from "./types";
 import type { QuestionItem } from "../components/InConversationQuestionCard";
+import { subscribeRunEvents, type RunSseEnvelope } from "./runSse";
 
 export interface CodingTool {
   tool_id: string;
@@ -466,10 +467,9 @@ export async function subscribeCodingRunEvents(
   opts: {
     lastEventId: number;
     signal?: AbortSignal;
-    onEnvelope: (envelope: import("./runSse").RunSseEnvelope) => void;
+    onEnvelope: (envelope: RunSseEnvelope) => void;
   },
 ): Promise<void> {
-  const { subscribeRunEvents } = await import("./runSse");
   return subscribeRunEvents({
     url: `/api/v1/coding/runs/${encodeURIComponent(runId)}/events`,
     lastEventId: opts.lastEventId,

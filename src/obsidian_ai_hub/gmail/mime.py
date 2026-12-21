@@ -4,7 +4,7 @@ import base64
 import html
 import re
 from email.message import EmailMessage
-from email.utils import getaddresses, parseaddr
+from email.utils import getaddresses
 from html.parser import HTMLParser
 from typing import Any
 

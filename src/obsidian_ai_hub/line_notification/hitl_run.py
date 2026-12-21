@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from obsidian_ai_hub.line_notification.push import push_best_effort
 from obsidian_ai_hub.line_notification.suggestion import build_suggestion_link
 
 
