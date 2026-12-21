@@ -209,6 +209,3 @@ CLI に委譲する。
 - ピックは取得済み記事にも付けられる。コメント収集済みでもピックは残り、
   明示的に `--unpick` するまで消えない。未取得のピックはコメント収集で優先される。
 - CLI が失敗しても obsidian-ai-hub のローカル印は維持し、`source_sync=failed` を返す。
-- 旧マーク時代のローカルスターは、一度限りのバックフィルで外部ピックへ
-  同期できる。`uv run -m obsidian_ai_hub news backfill-picks --apply`（既定は
-  dry-run。ローカルの古い印から順に `--pick` とメモを送る）。

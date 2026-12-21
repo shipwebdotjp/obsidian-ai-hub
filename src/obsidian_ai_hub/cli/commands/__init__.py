@@ -19,7 +19,6 @@ from obsidian_ai_hub.cli.commands import (
     inbox,
     line,
     memory,
-    news,
     ops,
     planner,
     research,
@@ -51,7 +50,6 @@ COMMAND_MODULES = (
     coding,
     task,
     workflow,
-    news,
     ops,
     context,
 )

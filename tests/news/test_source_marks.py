@@ -2,10 +2,7 @@ import subprocess
 
 import pytest
 
-from obsidian_ai_hub.news.source_marks import (
-    SourceMarkSync,
-    backfill_source_picks,
-)
+from obsidian_ai_hub.news.source_marks import SourceMarkSync
 
 
 class FakeRunner:
@@ -170,72 +167,3 @@ def test_unsafe_article_id_is_rejected(project, article_id):
     assert result.status == "failed"
     assert result.detail == "invalid article id"
     assert runner.calls == []
-
-
-def test_backfill_dry_run_plans_oldest_first_without_calling_cli(project):
-    runner = FakeRunner()
-    sync = SourceMarkSync(project, run=runner)
-    marks = {
-        "b": {"marked_at": "2026-12-02T00:00:00+00:00", "note": "B"},
-        "a": {"marked_at": "2026-12-01T00:00:00+00:00", "note": None},
-    }
-
-    result = backfill_source_picks(marks, sync=sync, apply=False)
-
-    assert result["mode"] == "dry-run"
-    assert result["total"] == 2
-    assert [item["article_id"] for item in result["items"]] == ["a", "b"]
-    assert [item["status"] for item in result["items"]] == [
-        "planned",
-        "planned",
-    ]
-    assert runner.calls == []
-
-
-def test_backfill_apply_picks_each_mark_with_its_note(project):
-    runner = FakeRunner()
-    sync = SourceMarkSync(project, run=runner)
-    marks = {
-        "b": {"marked_at": "2026-12-02T00:00:00+00:00", "note": "B"},
-        "a": {"marked_at": "2026-12-01T00:00:00+00:00", "note": None},
-        "c": {"marked_at": "2026-12-03T00:00:00+00:00", "note": "C"},
-    }
-
-    result = backfill_source_picks(marks, sync=sync, apply=True)
-
-    assert result["mode"] == "apply"
-    assert result["ok"] == 3
-    assert result["failed"] == 0
-    assert result["skipped"] == 0
-    assert [call[0][-3:] for call in runner.calls] == [
-        ["--pick", "a", "--note="],
-        ["--pick", "b", "--note=B"],
-        ["--pick", "c", "--note=C"],
-    ]
-
-
-def test_backfill_apply_records_failures_and_continues(project):
-    calls: list[list[str]] = []
-
-    def runner(argv, **kwargs):
-        calls.append(argv)
-        article = argv[3]
-        return subprocess.CompletedProcess(
-            argv,
-            1 if article == "a" else 0,
-            "",
-            "failed" if article == "a" else "",
-        )
-
-    sync = SourceMarkSync(project, run=runner)
-    marks = {
-        "a": {"marked_at": "2026-12-01T00:00:00+00:00", "note": None},
-        "b": {"marked_at": "2026-12-02T00:00:00+00:00", "note": None},
-    }
-
-    result = backfill_source_picks(marks, sync=sync, apply=True)
-
-    assert [item["status"] for item in result["items"]] == ["failed", "ok"]
-    assert result["failed"] == 1
-    assert result["ok"] == 1
-    assert len(calls) == 2

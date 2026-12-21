@@ -15,10 +15,9 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Callable, Literal
 
 from obsidian_ai_hub.utils import config as app_config
 
@@ -145,52 +144,3 @@ class SourceMarkSync:
             )
 
         return SourceMarkResult("ok")
-
-
-def backfill_source_picks(
-    marks: Mapping[str, Mapping[str, Any]],
-    *,
-    sync: SourceMarkSync,
-    apply: bool = False,
-) -> dict[str, Any]:
-    """Plan or apply a one-time sync of local NEWS stars to source picks.
-
-    Marks are processed oldest-first so the external ``picked_at`` order
-    follows the local star order.  The local ``news_marks`` store remains the
-    source of truth; a dry run never calls the external CLI.
-    """
-    ordered = sorted(
-        marks.items(),
-        key=lambda item: (str(item[1].get("marked_at") or ""), item[0]),
-    )
-    counts = {"ok": 0, "failed": 0, "skipped": 0}
-    items: list[dict[str, Any]] = []
-    for article_id, mark in ordered:
-        raw_note = mark.get("note")
-        note = raw_note if isinstance(raw_note, str) else None
-        if not apply:
-            items.append(
-                {
-                    "article_id": article_id,
-                    "note": note,
-                    "status": "planned",
-                    "detail": None,
-                }
-            )
-            continue
-        result = sync.mark(article_id, note=note)
-        counts[result.status] += 1
-        items.append(
-            {
-                "article_id": article_id,
-                "note": note,
-                "status": result.status,
-                "detail": result.detail,
-            }
-        )
-    return {
-        "mode": "apply" if apply else "dry-run",
-        "total": len(ordered),
-        **counts,
-        "items": items,
-    }

@@ -28,7 +28,6 @@ def parse(argv: list[str]):
         (["health", "summaries", "--from", "2025-01", "--force"], {"health_summaries": True, "health_summaries_from": "2025-01", "health_summaries_force": True}),
         (["hitl", "worker"], {"hitl_worker": True}),
         (["ops", "serve", "--port", "8765"], {"serve": True, "serve_port": 8765}),
-        (["news", "backfill-picks", "--apply"], {"news_command": "backfill-picks", "apply": True}),
         (["workflow", "run", "rev_1", "--input", "a=1", "--wait"], {"workflow_run": "rev_1", "workflow_inputs": ["a=1"], "workflow_wait": True}),
     ],
 )

@@ -78,7 +78,6 @@ uv run -m obsidian_ai_hub memory search --query "リモートワーク" --limit 
 | `sync people` | 人物ノートの aliases に基づいて人物候補を既知の人物へ統合する。 |
 | `sync retrieval-index` | 長期記憶の Retrieval 検索インデックスを再構築する。 |
 | `vault rebuild [--vault ID]` | Vault インデックスを完全に再構築する。 |
-| `news backfill-picks [--apply] [--json]` | ローカルの NEWS スターとメモを ai-news-brief-ja のピックへ同期する（既定はdry-run。`--apply` で実行）。 |
 
 `--vault` は反復指定できます。
 
