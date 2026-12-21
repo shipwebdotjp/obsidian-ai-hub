@@ -6,6 +6,7 @@
 - 段階6 区間正本の仕様・操作シナリオ契約: [segment-log.md](segment-log.md)
 - 段階5A 本番接続の仕様・操作シナリオ契約（候補入力源は段階6に置き換え）: [stage5-connection.md](stage5-connection.md)
 - 段階5B カメラ観測常設化の仕様・操作シナリオ契約: [stage5-camera.md](stage5-camera.md)
+- 画面スクリーンショットの取得範囲・保持ルール: [screenshot-retention.md](screenshot-retention.md)
 - 段階3-1 共通観測レコードと粗い候補ブロック（履歴資料）: [shadow-candidates.md](shadow-candidates.md)
 - 関連: [Activity pilot](../activity-pilot/README.md)、
   [プランナー時間ログ仕様](../planner-time-log/specification.md)
@@ -66,9 +67,14 @@ logs/activity_camera/*.jsonl（任意）     ─┘         │
 - カメラが無効・未設定・失敗・ロック中の期間も、区間は unknown のまま成立する（フォールバックはしない）。
 - カメラ事実は採用属性 `person_present` と `object_use` のみを使い、`head_direction` などは使わない。
   1枚のフレームから区間全体の活動を断定せず、競合は `unknown_conflict` として残す。
+- 画面スクリーンショットはフォーカスウィンドウだけをJPEGで保存し（失敗時は
+  フォーカスディスプレイ）、7日未満は全量、7〜29日は1時間に1枚、30日以上は
+  1日最大4枚へ間引く。保持PNGは7日以上でJPEG化する。証拠JSONL・区間DBは
+  書き換えない（詳細は [screenshot-retention.md](screenshot-retention.md)）。
 - カメラ画像は `SCREENSHOT_PATH/YYYY/MM/DD/camera_*.jpg`、事実は
   `logs/activity_camera/YYYY-MM-DD.jsonl`、在席は `logs/activity_camera/presence/` に保存する。
-  画像・事実の自動保持期限・清掃は設けていない。
+  カメラ画像・事実の自動保持期限・清掃は設けていない（画面スクリーンショットの
+  保持ルールの対象外）。
 - カメラ推論は既定で設定されたプロバイダー境界に従う。外部送信は `opencode_go` かつ
   `allow_external: true` の明示設定時のみで、生レスポンスは保存しない。在席検出はローカルVisionのみ。
 - 並行活動は区間レコードの解釈フィールドとして保存し、候補表示・根拠に含める。

@@ -25,26 +25,46 @@ def get_unique_path(directory: Path, base_filename: str) -> Path:
         counter += 1
 
 
+def _image_format(target_path: Path) -> str:
+    suffix = target_path.suffix.lower()
+    if suffix in {".jpg", ".jpeg"}:
+        return "jpg"
+    return "png"
+
+
 def capture_screen(target_path: Path, display: int = 1, window_id: int | None = None):
     """
     Captures a macOS screenshot for a specific display or window and saves it to the target_path.
+
+    The output format follows the target suffix: ``.jpg`` / ``.jpeg`` produce JPEG,
+    otherwise PNG.
     """
     target_path.parent.mkdir(parents=True, exist_ok=True)
+    image_format = _image_format(target_path)
 
     # Run screencapture via subprocess.run, not through a shell.
     if window_id is not None:
         cmd = [
             "screencapture",
             "-t",
-            "png",
+            image_format,
             "-x",
+            "-o",
             "-l",
             str(window_id),
             str(target_path),
         ]
         logger.info(f"Taking screenshot of window {window_id} to {target_path}")
     else:
-        cmd = ["screencapture", "-t", "png", "-x", "-D", str(display), str(target_path)]
+        cmd = [
+            "screencapture",
+            "-t",
+            image_format,
+            "-x",
+            "-D",
+            str(display),
+            str(target_path),
+        ]
         logger.info(f"Taking screenshot on display {display} to {target_path}")
 
     try:

@@ -107,7 +107,6 @@ def test_evidence_collector_writes_record_without_real_capture(tmp_path):
         capture_fn=fake_capture,
         ocr_fn=lambda _path: [("hello world", 0.9), ("x", 0.5), ("hello world", 0.8)],
         clipboard_fn=lambda: "clip text",
-        screen_count_fn=lambda: 1,
     )
     record = collector.capture(
         {

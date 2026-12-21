@@ -11,8 +11,8 @@
 活動ログの正本を、15分ごとの点観測 `activity_logs` から区間ネイティブの
 `activity_segments` へ置き換える。時間・割合・主ウィンドウは決定論的に
 計算し、LLM は区間の意味付けだけを判断する。解釈は区間確定後・翌日
-バッチで行い、本人への確認フィードバックは求めない。画像の自動削除・
-専用削除機能は作らない（既存のファイル保存＋手動削除の運用に揃える）。
+バッチで行い、本人への確認フィードバックは求めない。画面スクリーンショットの
+取得範囲と保持ルールは [screenshot-retention.md](screenshot-retention.md) に分離する。
 
 `activity_logs` テーブルと既存データは削除しない。ただしアプリの実行
 経路は同テーブルを読み書きせず、互換ビューとフォールバックも持たない。
@@ -25,7 +25,8 @@
   PC sampler（10秒・既存LaunchAgent拡張）
     前面窓＋表示中ウィンドウ上位5件、入力種別の単調カウンタ（回数のみ）、idle、ロック
   画面証拠collector（同プロセス内バックグラウンドワーカー）
-    変化・アイドル復帰・900秒アンカーでスクリーンショット＋OCR＋マスク済みクリップボード
+    変化・アイドル復帰・900秒アンカーでフォーカスウィンドウのJPEG
+    （失敗時はフォーカスディスプレイ）＋OCR＋マスク済みクリップボード
     画像は SCREENSHOT_PATH、証拠JSONL は logs/activity_evidence/
   カメラ常駐プロセス（既存LaunchAgent統合）
     ローカルVision在席検出（既定30秒・画像保存なし・logs/activity_camera/presence/）
@@ -111,14 +112,17 @@ day-context はすべて `activity_segments` を読む。候補生成は区間�
 | 段階 | 入力と正本 | 機械可読な識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
 | --- | --- | --- | --- | --- | --- | --- |
 | カメラ在席・事実取得 | カメラデバイス、設定、既存facts-v2 | `frame_id`、presenceの`sampled_at` | 5分facts JSONL、presence JSONL、5分JPEG | 時間層・証拠収集 | ロック中・デバイス失敗・推論失敗はfailed/capture_skippedを記録し、absentとみなさない | ローカル画像・JSONL追記 |
-| 画面証拠取得 | 変化トリガー、OCR、クリップボード（マスク済み） | `evidence_id`、`captured_at` | SCREENSHOT_PATHのPNG、evidence JSONL | 区間生成・解釈バッチ | 取得/OCR失敗は証拠なしとして記録し、推測テキストを作らない | ローカル画像・テキスト保存（削除機能なし） |
+| 画面証拠取得 | 変化トリガー、OCR、クリップボード（マスク済み） | `evidence_id`、`captured_at`、`capture_scope` | SCREENSHOT_PATHのウィンドウ/ディスプレイJPEG、evidence JSONL | 区間生成・解釈バッチ | 取得/OCR失敗は証拠なしとして記録し、推測テキストを作らない。ウィンドウ失敗はディスプレイへフォールバック | ローカル画像・テキスト保存（画面画像は [screenshot-retention.md](screenshot-retention.md) の保持ルールで間引く） |
 | 区間生成 | 10秒sampler・presence・画面証拠・カメラfacts、既存sealed区間 | `segment_id`、`evidence_hash`、`state` | `activity_segments` にsealed/provisional行 | 解釈バッチ、プランナー表示 | 観測欠落はunknown/gapとして保持し、区間を捏造しない。既存sealedは再分割しない | ローカルDB追記 |
 | 区間解釈バッチ | sealed区間の証拠パッケージ（複数区間まとめ）、カテゴリ・プロジェクト、設定済みLLM | `segment_id`、`evidence_hash` | 検証済み解釈フィールドを区間単位で原子的に更新 | サマリー、ダッシュボード、プランナー候補 | 通信・パース失敗はバッチ全件をfailed、欠落・検証失敗はその区間だけfailedとして試行を数え再試行する。provisionalは送信しない。不正な部分は書き込まない | 設定されたLLMプロバイダーへの外部送信 |
 | 正本切替 | 既存`activity_logs`、新`activity_segments` | schema migration v103、`segment_id` | v103で新テーブルを作成。旧テーブルは変更・削除せず、実行経路から参照しない | 全ての読み手 | 作成失敗時はロールバック。旧テーブルはそのまま | なし（旧テーブルのDROPは行わない） |
 
 ## 7. 対象外
 
-- スクリーンショット・カメラ画像・証拠JSONLの自動保持期限・清掃・専用削除機能
+- スクリーンショットの取得範囲・保持ルールの詳細は
+  [screenshot-retention.md](screenshot-retention.md) を正とする（旧記述の
+  「画像の自動削除はしない」は画面スクリーンショットについて置き換え）
+- カメラ画像・カメラ事実JSONL・証拠JSONLの自動保持期限・清掃・専用削除機能
 - `activity_logs` の物理削除・新正本へのデータ移行
 - 旧15分ログを入力とする互換ビュー、フォールバック、比較レポートの正本利用
 - 本人確認フィードバックの収集・精度学習ループ

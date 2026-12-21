@@ -26,6 +26,81 @@ EVIDENCE_VERSION = 1
 HARD_CHANGE_MIN_INTERVAL_SECONDS = 10.0
 DEFAULT_ANCHOR_SECONDS = 900.0
 AWAY_APPS = {"loginwindow", "screensaverengine", "screenlocker", "unknown", ""}
+CAPTURE_SCOPE_WINDOW = "window"
+CAPTURE_SCOPE_DISPLAY_FALLBACK = "display_fallback"
+
+
+def _safe_float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _window_center(bounds: Any) -> tuple[float, float] | None:
+    if not isinstance(bounds, dict):
+        return None
+    x = _safe_float(bounds.get("X"))
+    y = _safe_float(bounds.get("Y"))
+    width = _safe_float(bounds.get("Width"))
+    height = _safe_float(bounds.get("Height"))
+    if x is None or y is None or width is None or height is None:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return x + width / 2.0, y + height / 2.0
+
+
+def _display_for_window_bounds(
+    window_bounds: Any,
+    screen_frames: list[tuple[int, float, float, float, float]],
+) -> int:
+    """Pick the display containing the window center.
+
+    ``screen_frames`` are ``(display_index, left, top, width, height)`` in
+    top-left global coordinates (CoreGraphics window-bound coordinates).
+    """
+    center = _window_center(window_bounds)
+    if center is None:
+        return 1
+    cx, cy = center
+    for display_index, left, top, width, height in screen_frames:
+        if left <= cx < left + width and top <= cy < top + height:
+            return display_index
+    return 1
+
+
+def focused_display_index(window_bounds: Any) -> int:
+    """Return the 1-based display index containing the focused window."""
+    try:
+        from AppKit import NSScreen
+
+        screens = NSScreen.screens()
+        if not screens:
+            return 1
+        main_height = float(screens[0].frame().size.height)
+        frames: list[tuple[int, float, float, float, float]] = []
+        for display_index, screen in enumerate(screens, start=1):
+            frame = screen.frame()
+            left = float(frame.origin.x)
+            bottom = float(frame.origin.y)
+            width = float(frame.size.width)
+            height = float(frame.size.height)
+            top = main_height - (bottom + height)
+            frames.append((display_index, left, top, width, height))
+        return _display_for_window_bounds(window_bounds, frames)
+    except Exception:
+        logger.debug("focused display detection failed", exc_info=True)
+        return 1
+
+
+def _parse_window_id(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def normalize_ocr_results(ocr_results: Any) -> list[str]:
@@ -87,7 +162,7 @@ class EvidenceCollector:
         capture_fn: Callable[..., Any] | None = None,
         ocr_fn: Callable[[str], Any] | None = None,
         clipboard_fn: Callable[[], str] | None = None,
-        screen_count_fn: Callable[[], int] | None = None,
+        display_fn: Callable[[dict[str, Any]], int] | None = None,
     ) -> None:
         self.output_dir = Path(output_dir)
         self.screenshot_dir = Path(screenshot_dir)
@@ -95,7 +170,7 @@ class EvidenceCollector:
         self._capture_fn = capture_fn
         self._ocr_fn = ocr_fn
         self._clipboard_fn = clipboard_fn
-        self._screen_count_fn = screen_count_fn
+        self._display_fn = display_fn
         self._queue: queue.Queue = queue.Queue(maxsize=2)
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -218,13 +293,26 @@ class EvidenceCollector:
                     self._pending = False
 
     # -- capture (worker thread, or directly in tests) --
-    def _capture_screen(self, target_path: Path, display: int) -> None:
+    def _capture_screen(
+        self,
+        target_path: Path,
+        display: int,
+        window_id: int | None = None,
+    ) -> None:
         if self._capture_fn is not None:
-            self._capture_fn(target_path, display=display)
+            self._capture_fn(target_path, display=display, window_id=window_id)
             return
         from obsidian_ai_hub.take_screenshot import capture_screen
 
-        capture_screen(target_path, display=display)
+        capture_screen(target_path, display=display, window_id=window_id)
+
+    def _focused_display(self, sample: dict[str, Any]) -> int:
+        if self._display_fn is not None:
+            try:
+                return max(1, int(self._display_fn(sample)))
+            except Exception:
+                logger.debug("display_fn failed", exc_info=True)
+        return focused_display_index(sample.get("window_bounds"))
 
     def _ocr(self, path: Path) -> list[str]:
         if self._ocr_fn is not None:
@@ -246,23 +334,6 @@ class EvidenceCollector:
             logger.debug("clipboard evidence capture failed", exc_info=True)
             return None
 
-    def _screen_count(self, sample: dict[str, Any]) -> int:
-        raw = sample.get("screen_count")
-        if isinstance(raw, int) and raw > 0:
-            return raw
-        if self._screen_count_fn is not None:
-            try:
-                count = int(self._screen_count_fn())
-                return max(1, count)
-            except Exception:
-                logger.debug("screen count failed", exc_info=True)
-        try:
-            from AppKit import NSScreen
-
-            return max(1, len(NSScreen.screens()))
-        except Exception:
-            return 1
-
     def capture(self, sample: dict[str, Any]) -> dict[str, Any] | None:
         app_name = sample.get("app_name")
         if sample.get("is_locked") or str(app_name or "").strip().casefold() in AWAY_APPS:
@@ -282,21 +353,54 @@ class EvidenceCollector:
 
         screenshot_paths: list[str] = []
         ocr_texts: list[str] = []
-        for display in range(1, self._screen_count(sample) + 1):
-            target = get_unique_path(save_dir, f"{timestamp}_{display}.png")
+        capture_scope: str | None = None
+        window_id = _parse_window_id(sample.get("window_id"))
+        if window_id is not None:
+            target = get_unique_path(save_dir, f"{timestamp}_win.jpg")
+            try:
+                self._capture_screen(target, display=1, window_id=window_id)
+            except Exception:
+                logger.warning(
+                    "evidence window screenshot failed window=%s path=%s; "
+                    "falling back to display",
+                    window_id,
+                    target,
+                    exc_info=True,
+                )
+                try:
+                    if target.exists():
+                        target.unlink()
+                except OSError:
+                    logger.debug("failed to remove partial screenshot %s", target)
+            else:
+                if target.exists():
+                    screenshot_paths.append(str(target))
+                    capture_scope = CAPTURE_SCOPE_WINDOW
+        if not screenshot_paths:
+            display = self._focused_display(sample)
+            target = get_unique_path(save_dir, f"{timestamp}_d{display}.jpg")
             try:
                 self._capture_screen(target, display=display)
             except Exception:
                 logger.exception(
                     "evidence screenshot failed display=%s path=%s", display, target
                 )
-                continue
-            if target.exists():
-                screenshot_paths.append(str(target))
                 try:
-                    ocr_texts.extend(self._ocr(target))
-                except Exception:
-                    logger.exception("evidence OCR failed path=%s", target)
+                    if target.exists():
+                        target.unlink()
+                except OSError:
+                    logger.debug("failed to remove partial screenshot %s", target)
+            else:
+                if target.exists():
+                    screenshot_paths.append(str(target))
+                    capture_scope = CAPTURE_SCOPE_DISPLAY_FALLBACK
+        if screenshot_paths:
+            try:
+                ocr_texts.extend(self._ocr(Path(screenshot_paths[0])))
+            except Exception:
+                logger.exception(
+                    "evidence OCR failed path=%s", screenshot_paths[0]
+                )
         unique_ocr = list(dict.fromkeys(ocr_texts))
         image_hash = (
             average_hash(Path(screenshot_paths[0])) if screenshot_paths else None
@@ -322,6 +426,7 @@ class EvidenceCollector:
             "window_id": sample.get("window_id"),
             "owner_pid": sample.get("owner_pid"),
             "screen_count": sample.get("screen_count"),
+            "capture_scope": capture_scope,
             "screenshot_paths": screenshot_paths,
             "ocr_text": "\n".join(unique_ocr)[:12000],
             "image_hash": image_hash,

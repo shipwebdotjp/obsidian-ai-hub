@@ -75,6 +75,22 @@ def _activity_log(args: argparse.Namespace) -> None:
     )
 
 
+def _activity_prune_screenshots(args: argparse.Namespace) -> None:
+    from pathlib import Path
+
+    from obsidian_ai_hub.activity.screenshot_retention import (
+        format_retention_summary,
+        run_retention,
+    )
+    from obsidian_ai_hub.utils import config
+
+    result = run_retention(Path(config.SCREENSHOT_PATH), apply=bool(args.apply))
+    if args.json:
+        emit_json(result)
+        return
+    print(format_retention_summary(result))
+
+
 def register(sub: argparse._SubParsersAction) -> None:
     commands = group(sub, "activity", "アクティビティログ")
 
@@ -87,6 +103,19 @@ def register(sub: argparse._SubParsersAction) -> None:
     log.add_argument("--from", dest="start_date", type=validate_date, metavar="YYYY-MM-DD")
     log.add_argument("--to", dest="end_date", type=validate_date, metavar="YYYY-MM-DD")
     log.add_argument("--json", action="store_true", help="JSON で出力")
+
+    prune = native(
+        commands,
+        "prune-screenshots",
+        "画面スクリーンショットを保持ルールで間引く（既定はdry-run）",
+        handler=_activity_prune_screenshots,
+    )
+    prune.add_argument(
+        "--apply",
+        action="store_true",
+        help="実際に削除とJPEG変換を実行する",
+    )
+    prune.add_argument("--json", action="store_true", help="JSON で出力")
 
     search = native(
         commands,

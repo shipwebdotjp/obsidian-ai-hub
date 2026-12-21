@@ -57,6 +57,10 @@ make logs-activity-camera      # ログ
 カメラ画像は既存スクリーンショットと同じ保存先に置かれ、自動清掃はありません。詳細な設定は
 [設定](settings/configuration.md#活動カメラ観測任意) を参照してください。
 
+活動ログの画面スクリーンショットはフォーカスウィンドウのJPEGで保存されます。古い画像は
+`uv run -m obsidian_ai_hub activity prune-screenshots` で確認し、`--apply` を付けると
+7日以上前の画像を間引いて古いPNGをJPEGへ変換します（カメラ画像は対象外）。
+
 ```bash
 make setup-tts            # 初回のみ（mlx-audio の venv・辞書）
 make install-tts          # MLX を使う場合の初回登録

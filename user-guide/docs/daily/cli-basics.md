@@ -51,7 +51,7 @@ ENV=test uv run -m obsidian_ai_hub inbox merge
 | リサーチ | `research run`、`research theme-add`、`research theme-suggest` |
 | メモリ | `memory extract`、`memory interview`、`memory review`、`memory search`、`memory propose`、`memory compile`、`memory delete`、`memory maintain`、`memory profile` |
 | ヘルスケア | `health import` |
-| キャプチャ・活動 | `screenshot capture`、`line scan-inbox`、`activity log` |
+| キャプチャ・活動 | `screenshot capture`、`line scan-inbox`、`activity log`、`activity prune-screenshots` |
 | Vault | `vault search`、`vault write` |
 | クリーンアップ | `line cleanup-webhooks`、`ops cleanup-execution-logs` |
 | エージェント | `agent chat`、`agent create`、`coding run`、`task run` |

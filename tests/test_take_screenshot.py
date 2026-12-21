@@ -73,6 +73,20 @@ def test_take_screenshot_window_id(mock_config, mock_run, tmp_path):
 
 
 @patch("obsidian_ai_hub.take_screenshot.subprocess.run")
+def test_capture_screen_window_jpeg_omits_shadow(mock_run, tmp_path):
+    target = tmp_path / "shot_win.jpg"
+    take_screenshot.capture_screen(target, window_id=987, display=2)
+    mock_run.assert_called_once()
+    cmd = mock_run.call_args.args[0]
+    assert cmd[0] == "screencapture"
+    assert cmd[cmd.index("-t") + 1] == "jpg"
+    assert "-o" in cmd
+    assert cmd[cmd.index("-l") + 1] == "987"
+    assert "-D" not in cmd
+    assert cmd[-1] == str(target)
+
+
+@patch("obsidian_ai_hub.take_screenshot.subprocess.run")
 @patch("obsidian_ai_hub.take_screenshot.config")
 def test_take_screenshot_failure(mock_config, mock_run, tmp_path):
     mock_config.INBOX_PATH = tmp_path / "inbox"

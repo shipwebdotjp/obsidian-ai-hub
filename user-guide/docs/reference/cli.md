@@ -129,6 +129,7 @@ uv run -m obsidian_ai_hub memory search --query "リモートワーク" --limit 
 | --- | --- |
 | `activity log [--from D] [--to D] [--json]` | 活動区間を更新・解釈する（既定: 前日と当日の未確定分）。 |
 | `activity search [--query Q] [--from D] [--to D] [--category C] [--limit N] [--json]` | 活動を期間・キーワード・カテゴリで検索する。 |
+| `activity prune-screenshots [--apply] [--json]` | 画面スクリーンショットを保持ルールで間引く（既定はdry-run。`--apply` で削除・JPEG変換を実行）。7日未満は全量、7〜29日は1時間に1枚、30日以上は1日最大4枚を残します。 |
 
 ## ヘルスケア
 
