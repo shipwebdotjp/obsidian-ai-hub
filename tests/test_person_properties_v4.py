@@ -208,7 +208,7 @@ def test_people_get_tool_with_properties(test_db_setup):
     )
 
     # Mock vault note resolution to return None (vault note missing)
-    with patch("obsidian_ai_hub.agents.registry._resolve_person_vault_note", return_value=None):
+    with patch("obsidian_ai_hub.agents.tools.people._resolve_person_vault_note", return_value=None):
         raw_res = people_get.invoke({"person_id": "peo_sample"})
         res = json.loads(raw_res)
 

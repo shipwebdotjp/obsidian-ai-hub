@@ -268,7 +268,7 @@ def test_vault_read_file_error():
 
 def test_calendar_read_mocked():
     with patch(
-        "obsidian_ai_hub.agents.registry.fetch_calendar_events"
+        "obsidian_ai_hub.agents.tools.calendar.fetch_calendar_events"
     ) as mock_fetch:
         mock_fetch.return_value = [
             {"title": "テストイベント", "start": "2026-08-25T10:00:00+09:00"}
@@ -745,7 +745,7 @@ def test_run_shell_truncation():
 
 
 def test_run_shell_timeout():
-    with patch("obsidian_ai_hub.agents.registry.os.killpg") as mock_killpg:
+    with patch("obsidian_ai_hub.agents.tools.shell.os.killpg") as mock_killpg:
         # We mock communication timeout on Popen
         with patch("subprocess.Popen") as mock_popen_cls:
             mock_proc = MagicMock()

@@ -139,8 +139,11 @@ def test_registry_executor_validates_before_hitl(test_memory_db_path, monkeypatc
         return orig(content, event)
 
     monkeypatch.setattr(calendar_hitl, "register_calendar_event_approval", _recording)
-    # registry.py は関数を直接import済みのため、参照側も差し替える。
-    monkeypatch.setattr(registry_module, "register_calendar_event_approval", _recording)
+    # tools/calendar.py は関数を直接import済みのため、参照側も差し替える。
+    monkeypatch.setattr(
+        "obsidian_ai_hub.agents.tools.calendar.register_calendar_event_approval",
+        _recording,
+    )
     task, plan = _legacy_task_with_step("calendar_create_proposal", {})
     with pytest.raises(ValueError, match="inputs invalid"):
         RegistryToolExecutor().execute_step(task, plan, 0, plan["plan"]["steps"][0])
@@ -164,7 +167,8 @@ def test_registry_executor_uses_tool_route_not_direct_register(
         calendar_hitl, "register_calendar_event_approval", _recording_register
     )
     monkeypatch.setattr(
-        registry_module, "register_calendar_event_approval", _recording_register
+        "obsidian_ai_hub.agents.tools.calendar.register_calendar_event_approval",
+        _recording_register,
     )
 
     invoked = []
