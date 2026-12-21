@@ -264,14 +264,18 @@ def _structured_summary(questions: list[dict[str, Any]]) -> str:
         ctx = context_of(question)
         ctx_type = str(ctx.get("type") or "")
         if ctx_type == "calendar_event":
-            event = ctx.get("event") if isinstance(ctx.get("event"), dict) else {}
+            raw_event = ctx.get("event")
+            event: dict[str, Any] = raw_event if isinstance(raw_event, dict) else {}
             title = clean_inline(event.get("title"), limit=50)
             start = clean_inline(event.get("start_time"), limit=40)
             parts = [p for p in (title, start) if p]
             if parts:
                 return "、".join(parts)
         elif ctx_type == "reminder":
-            reminder = ctx.get("reminder") if isinstance(ctx.get("reminder"), dict) else {}
+            raw_reminder = ctx.get("reminder")
+            reminder: dict[str, Any] = (
+                raw_reminder if isinstance(raw_reminder, dict) else {}
+            )
             title = clean_inline(reminder.get("title"), limit=50)
             due = clean_inline(reminder.get("due_date"), limit=40)
             parts = [p for p in (title, due) if p]

@@ -82,6 +82,7 @@ select = ["E4", "E7", "E9", "F"]
 [dependency-groups]
 dev = [
     "playwright>=1.61.0",
+    "pyright==1.1.414",
     "pytest>=9.0.3",
     "requests>=2.31.0",
     "ruff==0.17.8",

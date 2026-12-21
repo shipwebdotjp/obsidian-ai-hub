@@ -16,7 +16,7 @@ ACTIVITY_CAMERA_SAMPLER_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.
 ACTIVITY_CAMERA_SAMPLER_LABEL=jp.shipweb.obsidian-ai-hub.activity-camera-sampler
 DOMAIN=gui/$(shell id -u)
 
-.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding install-activity-sampler install-activity-camera setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding restart-activity-sampler restart-activity-camera reload reload-hitl-worker reload-web reload-tts reload-embedding reload-activity-sampler reload-activity-camera enable enable-hitl-worker enable-web enable-tts enable-embedding enable-activity-sampler enable-activity-camera disable disable-hitl-worker disable-web disable-tts disable-embedding disable-activity-sampler disable-activity-camera status status-hitl-worker status-web status-tts status-embedding status-activity-sampler status-activity-camera logs logs-hitl-worker logs-web logs-tts logs-embedding logs-activity-sampler logs-activity-camera errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding errorlogs-activity-sampler errorlogs-activity-camera activity-pilot-report build-web dev-web lint check-python check-frontend check jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
+.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding install-activity-sampler install-activity-camera setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding restart-activity-sampler restart-activity-camera reload reload-hitl-worker reload-web reload-tts reload-embedding reload-activity-sampler reload-activity-camera enable enable-hitl-worker enable-web enable-tts enable-embedding enable-activity-sampler enable-activity-camera disable disable-hitl-worker disable-web disable-tts disable-embedding disable-activity-sampler disable-activity-camera status status-hitl-worker status-web status-tts status-embedding status-activity-sampler status-activity-camera logs logs-hitl-worker logs-web logs-tts logs-embedding logs-activity-sampler logs-activity-camera errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding errorlogs-activity-sampler errorlogs-activity-camera activity-pilot-report build-web dev-web lint typecheck check-python check-frontend check jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
 
 # インストール（初回のみ）
 install:
@@ -59,6 +59,7 @@ setup-tts:
 # Jules VM用環境構築セットアップ
 jules-setup:
 	uv sync --frozen --all-extras
+	uv run pyright
 	npm --prefix frontend ci
 	uv run playwright install --with-deps chromium
 
@@ -294,8 +295,13 @@ activity-pilot-report:
 lint:
 	uv run ruff check src tests scripts
 
-# 標準ゲート（Python）: Ruff と全 pytest を実行する。uv sync 済みの .venv が前提。
-check-python: lint
+# Python の段階的型検査（Pyright。pyrightconfig.json の対象範囲）
+# 初回実行時に Node.js ランタイムを取得するため、jules-setup でも事前実行する。
+typecheck:
+	uv run pyright
+
+# 標準ゲート（Python）: Ruff・Pyright・全 pytest を実行する。uv sync 済みの .venv が前提。
+check-python: lint typecheck
 	uv run pytest tests/
 
 # 標準ゲート（フロントエンド）: audit・Vitest・本番ビルドを実行する。

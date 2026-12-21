@@ -1,0 +1,25 @@
+{
+  "typeCheckingMode": "standard",
+  "pythonVersion": "3.12",
+  "venvPath": ".",
+  "venv": ".venv",
+  "extraPaths": ["src"],
+  "include": [
+    "src/obsidian_ai_hub/backup",
+    "src/obsidian_ai_hub/daily_interview",
+    "src/obsidian_ai_hub/documents",
+    "src/obsidian_ai_hub/healthcare",
+    "src/obsidian_ai_hub/morning_focus",
+    "src/obsidian_ai_hub/news",
+    "src/obsidian_ai_hub/notifications",
+    "src/obsidian_ai_hub/realtime",
+    "src/obsidian_ai_hub/todo"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    ".venv",
+    "frontend",
+    "scripts",
+    "tests"
+  ]
+}

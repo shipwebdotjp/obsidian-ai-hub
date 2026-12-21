@@ -27,7 +27,9 @@ def send_web_push_result(
     """
     vapid_private_key = config.WEB_PUSH_VAPID_PRIVATE_KEY
     vapid_public_key = config.WEB_PUSH_VAPID_PUBLIC_KEY
-    vapid_claims = {"sub": config.WEB_PUSH_VAPID_SUBJECT or "mailto:admin@example.com"}
+    vapid_claims: dict[str, str | int] = {
+        "sub": config.WEB_PUSH_VAPID_SUBJECT or "mailto:admin@example.com"
+    }
 
     if not vapid_private_key or not vapid_public_key:
         logger.warning("Web Push skipped: VAPID public/private key is not configured")
