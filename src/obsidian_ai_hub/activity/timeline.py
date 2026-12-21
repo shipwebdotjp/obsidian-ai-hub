@@ -378,7 +378,7 @@ def _subtract_sealed_ranges(
     result: list[pilot_analysis.Interval] = []
     for interval in intervals:
         if any(
-            start < range_end and range_start < interval.end
+            interval.start < range_end and range_start < interval.end
             for range_start, range_end in ranges
         ):
             continue

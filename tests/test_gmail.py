@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import pytest
 
-from obsidian_ai_hub.gmail.auth import GmailAuthError
 from obsidian_ai_hub.gmail.client import GmailService
 from obsidian_ai_hub.gmail.mime import (
     build_rfc2822_raw_message,
@@ -12,7 +11,6 @@ from obsidian_ai_hub.gmail.mime import (
     derive_reply_threading_headers,
     html_to_plain_text,
     parse_mime_payload,
-    validate_email_address_no_injection,
     validate_header_no_injection,
 )
 from obsidian_ai_hub.gmail.store import (

@@ -165,7 +165,6 @@ def _get_ref_source_info(
     """Return (value_kind, allowed_uses) for a reference path."""
     from obsidian_ai_hub.tasks.capability_schemas import (
         ALLOWED_USES_ALL,
-        ALLOWED_USES_CONDITION,
         ALLOWED_USES_NONE,
         ALLOWED_USES_PAYLOAD,
     )

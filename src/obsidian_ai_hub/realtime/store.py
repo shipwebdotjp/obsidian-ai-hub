@@ -41,7 +41,8 @@ def new_live_session_id() -> str:
 
 
 def get_by_idempotency(key: str, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute("SELECT * FROM realtime_live_sessions WHERE idempotency_key=?", (key,)).fetchone()
         return _row(r)
@@ -50,7 +51,8 @@ def get_by_idempotency(key: str, conn=None) -> dict | None:
 
 
 def get_live_session(live_session_id: str, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute("SELECT * FROM realtime_live_sessions WHERE live_session_id=?", (live_session_id,)).fetchone()
         return _row(r)
@@ -59,7 +61,8 @@ def get_live_session(live_session_id: str, conn=None) -> dict | None:
 
 
 def get_active_live_session(conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         ph = ",".join("?" for _ in NON_TERMINAL_LIVE_STATUSES)
         r = c.execute(
@@ -72,7 +75,8 @@ def get_active_live_session(conn=None) -> dict | None:
 
 
 def list_non_terminal(conn=None) -> list[dict]:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         ph = ",".join("?" for _ in NON_TERMINAL_LIVE_STATUSES)
         rows = c.execute(
@@ -86,7 +90,8 @@ def list_non_terminal(conn=None) -> list[dict]:
 
 def list_live_sessions(*, limit: int = 20, offset: int = 0, conn=None) -> list[dict]:
     """Read-only history list, newest first with a stable tie-breaker."""
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         rows = c.execute(
             f"""SELECT s.live_session_id, s.agent_id, s.status, s.inference_state,
@@ -110,7 +115,8 @@ def list_live_sessions(*, limit: int = 20, offset: int = 0, conn=None) -> list[d
 
 
 def count_live_sessions(conn=None) -> int:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute("SELECT COUNT(*) FROM realtime_live_sessions").fetchone()
         return int(r[0]) if r else 0
@@ -122,7 +128,8 @@ def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, 
                         agent_session_id, model, voice, speech_eagerness, idle_timeout_s,
                         instructions=None, instructions_overrides_json=None,
                         resumed_from_live_session_id=None, video_enabled=False, conn=None) -> dict:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do():
@@ -140,7 +147,8 @@ def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, 
                  1 if video_enabled else 0, now, now),
             )
         if owned:
-            with c: _do()
+            with c:
+                _do()
         else:
             _do()
         return get_live_session(live_session_id, conn=c)  # type: ignore[return-value]
@@ -151,7 +159,8 @@ def create_live_session(*, live_session_id, idempotency_key, owner_instance_id, 
 def update_live_session(live_session_id: str, conn=None, **fields) -> None:
     if not fields:
         return
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     fields = dict(fields)
     fields.setdefault("updated_at", now_iso())
     cols = ", ".join(f"{k}=?" for k in fields)
@@ -160,7 +169,8 @@ def update_live_session(live_session_id: str, conn=None, **fields) -> None:
             c.execute(f"UPDATE realtime_live_sessions SET {cols} WHERE live_session_id=?",
                       (*fields.values(), live_session_id))
         if owned:
-            with c: _do()
+            with c:
+                _do()
         else:
             _do()
     finally:
@@ -174,7 +184,8 @@ def touch_client_seen(live_session_id: str, conn=None) -> None:
 def add_fragment(*, live_session_id, speaker, delta, start_ms, end_ms, event_id,
                  source="voice", append_state=None, conn=None) -> bool:
     """Insert fragment; return False if duplicate event_id. Increments revision for user."""
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do() -> bool:
@@ -198,14 +209,16 @@ def add_fragment(*, live_session_id, speaker, delta, start_ms, end_ms, event_id,
                           (now, now, live_session_id))
             return True
         if owned:
-            with c: return _do()
+            with c:
+                return _do()
         return _do()
     finally:
         _close(c, owned)
 
 
 def get_fragment(live_session_id: str, fragment_id: int, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute(
             "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? AND id=?",
@@ -216,7 +229,8 @@ def get_fragment(live_session_id: str, fragment_id: int, conn=None) -> dict | No
 
 
 def get_fragment_by_event(live_session_id: str, event_id: str, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute(
             "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? AND event_id=?",
@@ -228,7 +242,8 @@ def get_fragment_by_event(live_session_id: str, event_id: str, conn=None) -> dic
 
 def update_fragment_append_state(live_session_id: str, fragment_id: int,
                                  append_state: str, conn=None) -> None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         def _do():
             c.execute(
@@ -236,7 +251,8 @@ def update_fragment_append_state(live_session_id: str, fragment_id: int,
                 "WHERE live_session_id=? AND id=? AND source='typed'",
                 (append_state, live_session_id, fragment_id))
         if owned:
-            with c: _do()
+            with c:
+                _do()
         else:
             _do()
     finally:
@@ -244,7 +260,8 @@ def update_fragment_append_state(live_session_id: str, fragment_id: int,
 
 
 def list_fragments(live_session_id: str, conn=None) -> list[dict]:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         rows = c.execute(
             "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? ORDER BY start_ms ASC, id ASC",
@@ -256,7 +273,8 @@ def list_fragments(live_session_id: str, conn=None) -> list[dict]:
 
 def get_latest_fragment_id(live_session_id: str, *, speaker: str | None = None,
                            source: str | None = None, conn=None) -> int:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         sql = "SELECT COALESCE(MAX(id), 0) FROM realtime_transcript_fragments WHERE live_session_id=?"
         params: list[Any] = [live_session_id]
@@ -274,7 +292,8 @@ def get_latest_fragment_id(live_session_id: str, *, speaker: str | None = None,
 
 def list_fragments_after(live_session_id: str, after_id: int, *, speaker: str | None = None,
                          source: str | None = None, conn=None) -> list[dict]:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         sql = "SELECT * FROM realtime_transcript_fragments WHERE live_session_id=? AND id>?"
         params: list[Any] = [live_session_id, after_id]
@@ -296,7 +315,8 @@ def record_voice_answer(*, live_session_id: str, hitl_run_id: str,
                         fragment_ids: list[int], answered_via: str = "voice",
                         conn=None) -> bool:
     """Record voice-answer provenance once per (live session, HITL run, question)."""
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do() -> bool:
@@ -310,14 +330,16 @@ def record_voice_answer(*, live_session_id: str, hitl_run_id: str,
             )
             return cur.rowcount > 0
         if owned:
-            with c: return _do()
+            with c:
+                return _do()
         return _do()
     finally:
         _close(c, owned)
 
 
 def list_voice_answers(live_session_id: str, conn=None) -> list[dict]:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         rows = c.execute(
             """SELECT * FROM realtime_voice_answers
@@ -341,7 +363,8 @@ def list_voice_answers(live_session_id: str, conn=None) -> list[dict]:
 
 def create_video_event(*, live_session_id: str, client_event_id: str, state: str,
                        start_ms: int, append_state: str = "pending", conn=None) -> dict:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do() -> dict:
@@ -357,14 +380,16 @@ def create_video_event(*, live_session_id: str, client_event_id: str, state: str
             ).fetchone()
             return dict(row)
         if owned:
-            with c: return _do()
+            with c:
+                return _do()
         return _do()
     finally:
         _close(c, owned)
 
 
 def get_video_event(live_session_id: str, event_id: int, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute(
             "SELECT * FROM realtime_video_events WHERE live_session_id=? AND id=?",
@@ -377,7 +402,8 @@ def get_video_event(live_session_id: str, event_id: int, conn=None) -> dict | No
 
 def get_video_event_by_client_event(live_session_id: str, client_event_id: str,
                                     conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute(
             "SELECT * FROM realtime_video_events WHERE live_session_id=? AND client_event_id=?",
@@ -390,7 +416,8 @@ def get_video_event_by_client_event(live_session_id: str, client_event_id: str,
 
 def update_video_event_append_state(live_session_id: str, event_id: int, append_state: str,
                                     conn=None) -> None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do():
@@ -400,7 +427,8 @@ def update_video_event_append_state(live_session_id: str, event_id: int, append_
                 (append_state, now, live_session_id, event_id),
             )
         if owned:
-            with c: _do()
+            with c:
+                _do()
         else:
             _do()
     finally:
@@ -408,7 +436,8 @@ def update_video_event_append_state(live_session_id: str, event_id: int, append_
 
 
 def list_video_events(live_session_id: str, conn=None) -> list[dict]:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         rows = c.execute(
             "SELECT * FROM realtime_video_events WHERE live_session_id=? "
@@ -421,7 +450,8 @@ def list_video_events(live_session_id: str, conn=None) -> list[dict]:
 
 
 def get_latest_video_event(live_session_id: str, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute(
             "SELECT * FROM realtime_video_events WHERE live_session_id=? "
@@ -434,7 +464,8 @@ def get_latest_video_event(live_session_id: str, conn=None) -> dict | None:
 
 
 def get_last_sent_video_event(live_session_id: str, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute(
             "SELECT * FROM realtime_video_events WHERE live_session_id=? AND append_state='sent' "
@@ -448,7 +479,8 @@ def get_last_sent_video_event(live_session_id: str, conn=None) -> dict | None:
 
 def create_delegation(*, live_session_id, delegation_id, offset_ms, conn=None) -> tuple[dict, bool]:
     """Return (row, created). Existing row returned on duplicate."""
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do() -> tuple[dict, bool]:
@@ -464,14 +496,16 @@ def create_delegation(*, live_session_id, delegation_id, offset_ms, conn=None) -
                             (live_session_id, delegation_id)).fetchone()
             return dict(row), True
         if owned:
-            with c: return _do()
+            with c:
+                return _do()
         return _do()
     finally:
         _close(c, owned)
 
 
 def get_delegation(live_session_id: str, delegation_id: str, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute("SELECT * FROM realtime_delegations WHERE live_session_id=? AND delegation_id=?",
                       (live_session_id, delegation_id)).fetchone()
@@ -481,7 +515,8 @@ def get_delegation(live_session_id: str, delegation_id: str, conn=None) -> dict 
 
 
 def list_delegations(live_session_id: str, conn=None) -> list[dict]:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         rows = c.execute(
             "SELECT * FROM realtime_delegations WHERE live_session_id=? ORDER BY created_at ASC, id ASC",
@@ -492,7 +527,8 @@ def list_delegations(live_session_id: str, conn=None) -> list[dict]:
 
 
 def count_queued(live_session_id: str, conn=None) -> int:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute("SELECT COUNT(*) FROM realtime_delegations WHERE live_session_id=? AND status='queued'",
                       (live_session_id,)).fetchone()
@@ -504,7 +540,8 @@ def count_queued(live_session_id: str, conn=None) -> int:
 def update_delegation(live_session_id: str, delegation_id: str, conn=None, **fields) -> None:
     if not fields:
         return
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     fields = dict(fields)
     fields.setdefault("updated_at", now_iso())
     if "status" in fields and fields["status"] in TERMINAL_DELEGATION_STATUSES and "completed_at" not in fields:
@@ -515,7 +552,8 @@ def update_delegation(live_session_id: str, delegation_id: str, conn=None, **fie
             c.execute(f"UPDATE realtime_delegations SET {cols} WHERE live_session_id=? AND delegation_id=?",
                       (*fields.values(), live_session_id, delegation_id))
         if owned:
-            with c: _do()
+            with c:
+                _do()
         else:
             _do()
     finally:
@@ -523,7 +561,8 @@ def update_delegation(live_session_id: str, delegation_id: str, conn=None, **fie
 
 
 def cancel_queued_delegations(live_session_id: str, reason: str, exclude_delegation_id: str | None = None, conn=None) -> int:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do() -> int:
@@ -537,7 +576,8 @@ def cancel_queued_delegations(live_session_id: str, reason: str, exclude_delegat
                     (reason, now, now, live_session_id))
             return cur.rowcount
         if owned:
-            with c: return _do()
+            with c:
+                return _do()
         return _do()
     finally:
         _close(c, owned)
@@ -545,7 +585,8 @@ def cancel_queued_delegations(live_session_id: str, reason: str, exclude_delegat
 
 def sweep_other_instances(instance_id: str, conn=None) -> int:
     """Mark non-terminal sessions owned by other instances recovery_required."""
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do() -> int:
@@ -563,7 +604,8 @@ def sweep_other_instances(instance_id: str, conn=None) -> int:
                     (now, now, lid))
             return len(ids)
         if owned:
-            with c: return _do()
+            with c:
+                return _do()
         return _do()
     finally:
         _close(c, owned)
@@ -584,7 +626,8 @@ def new_seed_id() -> str:
 def create_seed_snapshot(*, seed_id, live_session_id, source_live_session_id,
                          messages_json, message_count, estimated_tokens,
                          truncated, content_hash, unfinished_json="[]", conn=None) -> dict:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     now = now_iso()
     try:
         def _do():
@@ -599,7 +642,8 @@ def create_seed_snapshot(*, seed_id, live_session_id, source_live_session_id,
                  content_hash, unfinished_json, now),
             )
         if owned:
-            with c: _do()
+            with c:
+                _do()
         else:
             _do()
         row = c.execute(
@@ -611,7 +655,8 @@ def create_seed_snapshot(*, seed_id, live_session_id, source_live_session_id,
 
 
 def get_seed_snapshot(live_session_id: str, conn=None) -> dict | None:
-    c = _conn(conn); owned = conn is None
+    c = _conn(conn)
+    owned = conn is None
     try:
         r = c.execute(
             "SELECT * FROM realtime_session_seeds WHERE live_session_id=?",

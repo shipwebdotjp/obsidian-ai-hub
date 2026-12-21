@@ -6,9 +6,6 @@ from fastapi.testclient import TestClient
 from obsidian_ai_hub.web.app import create_app
 from obsidian_ai_hub.utils import execution_logger
 from obsidian_ai_hub.utils.llm_client import (
-    _logged_invoke,
-    _logged_ainvoke,
-    _logged_astream,
     generate_llm_response_with_tools,
 )
 from obsidian_ai_hub.agents.runtime import execute_subagent_core

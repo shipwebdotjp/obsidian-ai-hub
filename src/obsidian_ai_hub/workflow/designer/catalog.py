@@ -15,7 +15,7 @@ import logging
 import os
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from obsidian_ai_hub.agents import store as agent_store
 from obsidian_ai_hub.database import get_db_connection

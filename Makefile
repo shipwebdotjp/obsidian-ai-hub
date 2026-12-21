@@ -16,7 +16,7 @@ ACTIVITY_CAMERA_SAMPLER_PLIST=~/Library/LaunchAgents/jp.shipweb.obsidian-ai-hub.
 ACTIVITY_CAMERA_SAMPLER_LABEL=jp.shipweb.obsidian-ai-hub.activity-camera-sampler
 DOMAIN=gui/$(shell id -u)
 
-.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding install-activity-sampler install-activity-camera setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding restart-activity-sampler restart-activity-camera reload reload-hitl-worker reload-web reload-tts reload-embedding reload-activity-sampler reload-activity-camera enable enable-hitl-worker enable-web enable-tts enable-embedding enable-activity-sampler enable-activity-camera disable disable-hitl-worker disable-web disable-tts disable-embedding disable-activity-sampler disable-activity-camera status status-hitl-worker status-web status-tts status-embedding status-activity-sampler status-activity-camera logs logs-hitl-worker logs-web logs-tts logs-embedding logs-activity-sampler logs-activity-camera errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding errorlogs-activity-sampler errorlogs-activity-camera activity-pilot-report build-web dev-web jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
+.PHONY: install install-all install-hitl-worker install-web install-tts install-embedding install-activity-sampler install-activity-camera setup-tts start stop restart restart-base restart-hitl-worker restart-web restart-tts restart-embedding restart-activity-sampler restart-activity-camera reload reload-hitl-worker reload-web reload-tts reload-embedding reload-activity-sampler reload-activity-camera enable enable-hitl-worker enable-web enable-tts enable-embedding enable-activity-sampler enable-activity-camera disable disable-hitl-worker disable-web disable-tts disable-embedding disable-activity-sampler disable-activity-camera status status-hitl-worker status-web status-tts status-embedding status-activity-sampler status-activity-camera logs logs-hitl-worker logs-web logs-tts logs-embedding logs-activity-sampler logs-activity-camera errorlogs errorlogs-hitl-worker errorlogs-web errorlogs-tts errorlogs-embedding errorlogs-activity-sampler errorlogs-activity-camera activity-pilot-report build-web dev-web lint jules-setup serve serve-debug opcheck-serve opcheck-start opcheck-stop
 
 # インストール（初回のみ）
 install:
@@ -289,6 +289,10 @@ errorlogs-activity-camera:
 # 活動ログ・シャドー計測の比較レポート（既定は全期間）
 activity-pilot-report:
 	uv run python -m obsidian_ai_hub.activity.pilot_analysis
+
+# Python の lint（Ruff。src / tests / scripts を対象）
+lint:
+	uv run ruff check src tests scripts
 
 # Memory Review Web UI のフロントエンドをビルド（dist を生成、CI 用は npm ci）
 build-web:

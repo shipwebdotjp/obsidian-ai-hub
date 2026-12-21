@@ -14,7 +14,7 @@ from obsidian_ai_hub.database import get_db_connection
 from obsidian_ai_hub.tasks import store as task_store
 from obsidian_ai_hub.utils import config
 from obsidian_ai_hub.web.app import create_app
-from obsidian_ai_hub.workflow.designer import builder, catalog, composer, tools
+from obsidian_ai_hub.workflow.designer import builder, catalog, composer
 from obsidian_ai_hub.workflow import store as workflow_store
 
 

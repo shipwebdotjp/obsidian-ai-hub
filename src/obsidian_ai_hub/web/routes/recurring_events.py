@@ -1,7 +1,7 @@
 """REST API routes for Recurring Events domain (定期記録・リマインダー)."""
 
-from typing import Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from obsidian_ai_hub.web.routes.deps import require_bearer_token

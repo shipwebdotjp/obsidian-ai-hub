@@ -8,6 +8,7 @@ Writable text is redacted with the shared Task redactor before persistence.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from obsidian_ai_hub.workflow.models import (
 )
 
 RETENTION_DAYS = 30
+logger = logging.getLogger(__name__)
 
 
 @contextmanager

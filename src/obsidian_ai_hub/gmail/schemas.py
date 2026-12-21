@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import uuid
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 class GmailSearchMessagesInput(BaseModel):

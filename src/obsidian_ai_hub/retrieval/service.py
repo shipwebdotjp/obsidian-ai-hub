@@ -245,7 +245,6 @@ def rebuild_memory_index() -> dict:
     from obsidian_ai_hub.retrieval import catalog as _catalog
     from obsidian_ai_hub.retrieval import chroma_store
     from obsidian_ai_hub.retrieval.documents import (
-        build_memory_index_text,
         chroma_doc_id,
         content_hash_for,
         current_model_fingerprint,

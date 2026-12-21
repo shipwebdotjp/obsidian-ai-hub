@@ -41,7 +41,6 @@ import signal
 import subprocess
 from obsidian_ai_hub.calendar.hitl import register_calendar_event_approval
 from obsidian_ai_hub.utils.config import BASE_DIR
-from obsidian_ai_hub.handler.obsidian_vault_retriever import search_obsidian_vault
 from obsidian_ai_hub.handler.web_extract import web_extract
 from obsidian_ai_hub.handler.web_search import web_search
 from obsidian_ai_hub.agents.skills import create_skill_tools
@@ -3104,7 +3103,6 @@ def _make_gmail_create_draft_tool(trusted_ctx: Optional[Dict[str, Any]] = None) 
     ) -> str:
         """Gmailに新規または返信のメール下書きを作成します（送信は行いません）。"""
         import hashlib
-        import uuid
 
         try:
             from obsidian_ai_hub.gmail.auth import GmailAuthError

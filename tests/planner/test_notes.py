@@ -132,7 +132,6 @@ def test_collect_citable_lines_reads_existing_files_only(tmp_path: Path):
 
 def test_collect_citable_lines_dedupes_repeated_text(tmp_path: Path):
     day = date(2026, 10, 29)
-    yesterday = date(2026, 10, 28)
     older = tmp_path / "2026-10-28.md"
     older.write_text("## 📝メモ\n歯科検診の予約を入れる", encoding="utf-8")
     newest = tmp_path / "2026-10-29.md"
@@ -150,7 +149,6 @@ def test_collect_citable_lines_dedupes_repeated_text(tmp_path: Path):
 
 def test_collect_citable_lines_suppresses_older_duplicate_when_completed(tmp_path: Path):
     day = date(2026, 10, 29)
-    yesterday = date(2026, 10, 28)
     older = tmp_path / "2026-10-28.md"
     older.write_text("## ✅ 今日のタスク\n- [ ] 本を図書館に返す", encoding="utf-8")
     newest = tmp_path / "2026-10-29.md"

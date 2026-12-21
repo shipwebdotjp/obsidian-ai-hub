@@ -23,5 +23,10 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-extras
 
+      - name: Run Ruff
+        run: make lint
+        env:
+          UV_NO_SYNC: "1"
+
       - name: Run tests
         run: uv run pytest

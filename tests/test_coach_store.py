@@ -3,7 +3,7 @@ import pytest
 import sqlite3
 
 from obsidian_ai_hub.coach.store import CoachStore
-from obsidian_ai_hub.database import get_db_connection, run_migration_v70
+from obsidian_ai_hub.database import run_migration_v70
 
 
 @pytest.fixture
