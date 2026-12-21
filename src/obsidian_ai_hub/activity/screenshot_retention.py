@@ -22,6 +22,7 @@ same kept set because selection depends only on the files present on disk.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -39,6 +40,7 @@ JST = ZoneInfo("Asia/Tokyo")
 RECENT_DAYS = 7
 HOURLY_DAYS = 30
 DAILY_SLOT_HOURS = (9, 13, 18, 21)
+DAILY_RUN_HOUR = 3
 JPEG_QUALITY = 85
 
 _SCREEN_CAPTURE_RE = re.compile(
@@ -361,6 +363,45 @@ def run_retention(
     """Plan and optionally apply screenshot retention for ``root``."""
     plan = plan_retention(Path(root), now)
     return _run_plan(plan, apply=apply, root=Path(root))
+
+
+def run_daily_retention(
+    root: Path,
+    state_path: Path,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Apply retention at most once per local day for the scheduler path."""
+    if now is None:
+        now = datetime.now(JST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=JST)
+    local_now = now.astimezone(JST)
+    today = local_now.date().isoformat()
+    state_path = Path(state_path)
+    if local_now.hour < DAILY_RUN_HOUR:
+        return {"skipped": True, "reason": "before_hour"}
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(state, dict) and state.get("last_run_date") == today:
+            return {"skipped": True, "reason": "already_ran"}
+
+    result = run_retention(Path(root), apply=True, now=local_now)
+    result["skipped"] = False
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = state_path.with_name(f".{state_path.name}.{os.getpid()}.tmp")
+    payload = {"last_run_date": today, "last_result": result}
+    try:
+        temp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8"
+        )
+        os.replace(temp_path, state_path)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("failed to remove temporary state file %s", temp_path)
+    return result
 
 
 def _human_bytes(value: int) -> str:

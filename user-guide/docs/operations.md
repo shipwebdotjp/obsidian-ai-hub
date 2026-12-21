@@ -60,6 +60,7 @@ make logs-activity-camera      # ログ
 活動ログの画面スクリーンショットはフォーカスウィンドウのJPEGで保存されます。古い画像は
 `uv run -m obsidian_ai_hub activity prune-screenshots` で確認し、`--apply` を付けると
 7日以上前の画像を間引いて古いPNGをJPEGへ変換します（カメラ画像は対象外）。
+通常の定期実行では日付指定のない `activity log` ジョブが1日1回同じ処理を適用します。
 
 ```bash
 make setup-tts            # 初回のみ（mlx-audio の venv・辞書）

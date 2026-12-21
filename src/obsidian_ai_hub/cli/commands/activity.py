@@ -53,7 +53,8 @@ def _activity_log(args: argparse.Namespace) -> None:
 
     start_date = date.fromisoformat(args.start_date) if args.start_date else None
     end_date = date.fromisoformat(args.end_date) if args.end_date else None
-    if start_date is None and end_date is None:
+    scheduled_default = start_date is None and end_date is None
+    if scheduled_default:
         today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
         start_date = today - timedelta(days=1)
         end_date = today
@@ -65,14 +66,34 @@ def _activity_log(args: argparse.Namespace) -> None:
         fail("start_date cannot be after end_date", "invalid_argument", 2)
 
     counts = run_interpretation(start_date, end_date)
+    retention_result = None
+    if scheduled_default:
+        from pathlib import Path
+
+        from obsidian_ai_hub.activity.screenshot_retention import run_daily_retention
+        from obsidian_ai_hub.utils import config
+
+        retention_result = run_daily_retention(
+            Path(config.SCREENSHOT_PATH),
+            Path(config.ACTIVITY_PILOT_DIR) / "screenshot_retention_state.json",
+        )
     if args.json:
-        emit_json({"counts": counts})
+        payload = {"counts": counts}
+        if retention_result is not None:
+            payload["screenshot_retention"] = retention_result
+        emit_json(payload)
         return
     print(
         f"区間を更新・解釈しました: built={counts['built']} "
         f"sealed={counts.get('sealed', 0)} provisional={counts.get('provisional', 0)} "
         f"interpreted={counts['interpreted']} failed={counts['failed']}"
     )
+    if retention_result is not None and not retention_result.get("skipped"):
+        from obsidian_ai_hub.activity.screenshot_retention import (
+            format_retention_summary,
+        )
+
+        print(format_retention_summary(retention_result))
 
 
 def _activity_prune_screenshots(args: argparse.Namespace) -> None:

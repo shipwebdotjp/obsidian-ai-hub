@@ -70,9 +70,13 @@ uv run -m obsidian_ai_hub activity prune-screenshots
 uv run -m obsidian_ai_hub activity prune-screenshots --apply
 ```
 
-`--json` で機械可読の件数・バイト数を出力する。現状は手動コマンドで、
-定期実行する場合も新しい LaunchAgent は追加せず既存のバックグラウンド
-ジョブへ接続する。
+`--json` で機械可読の件数・バイト数を出力する。
+
+定期実行は新しい LaunchAgent を増やさず、既存の `activity log` ジョブ
+（15分ごと）から行う。`activity log` を引数なしで実行したとき、JST 03:00
+以降のその日の初回だけ `--apply` 相当を実行し、実行日を
+`logs/activity_pilot/screenshot_retention_state.json` に記録する。日付を
+明示した `activity log --from/--to` では実行しない。
 
 ## 5. 操作シナリオ契約
 

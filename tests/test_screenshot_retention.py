@@ -187,6 +187,89 @@ def test_conversion_failure_keeps_original_and_still_reports_failure(tmp_path):
     assert not dropped.exists()
 
 
+def test_daily_retention_runs_once_per_day_after_hour(tmp_path):
+    root = tmp_path / "screenshots"
+    state = tmp_path / "state" / "screenshot_retention_state.json"
+    hourly_keep = _create(root, _capture("12-14", "10-00-00", "win", "png"))
+    hourly_drop = _create(root, _capture("12-14", "10-30-00", "win", "png"))
+
+    early = retention.run_daily_retention(
+        root,
+        state,
+        now=datetime(2026, 12, 21, 2, 59, tzinfo=JST),
+    )
+    assert early["skipped"] is True
+    assert hourly_drop.exists()
+    assert not state.exists()
+
+    first = retention.run_daily_retention(
+        root,
+        state,
+        now=datetime(2026, 12, 21, 3, 0, tzinfo=JST),
+    )
+    assert first["skipped"] is False
+    assert first["deleted_files"] == 1
+    assert first["converted_files"] == 1
+    assert not hourly_drop.exists()
+    assert hourly_keep.with_suffix(".jpg").exists()
+    assert state.exists()
+
+    second = retention.run_daily_retention(
+        root,
+        state,
+        now=datetime(2026, 12, 21, 15, 0, tzinfo=JST),
+    )
+    assert second == {"skipped": True, "reason": "already_ran"}
+
+    next_day = retention.run_daily_retention(
+        root,
+        state,
+        now=datetime(2026, 12, 22, 3, 0, tzinfo=JST),
+    )
+    assert next_day["skipped"] is False
+    assert next_day["delete_files"] == 0
+
+
+def test_scheduled_activity_log_hook_runs_daily_retention(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from obsidian_ai_hub.activity import interpretation, screenshot_retention
+    from obsidian_ai_hub.cli.commands import activity as activity_cli
+    from obsidian_ai_hub.utils import config
+
+    root = tmp_path / "shots"
+    _create(root, _capture("12-14", "10-00-00", "win", "png"))
+    state_path = Path(config.ACTIVITY_PILOT_DIR) / "screenshot_retention_state.json"
+    monkeypatch.setattr(config, "SCREENSHOT_PATH", root)
+    monkeypatch.setattr(
+        interpretation,
+        "run_interpretation",
+        lambda _start, _end: {
+            "built": 0,
+            "sealed": 0,
+            "provisional": 0,
+            "interpreted": 0,
+            "failed": 0,
+        },
+    )
+    calls: list[tuple[Path, Path]] = []
+
+    def fake_daily(shot_root: Path, marker: Path):
+        calls.append((shot_root, marker))
+        return {"skipped": True, "reason": "already_ran"}
+
+    monkeypatch.setattr(screenshot_retention, "run_daily_retention", fake_daily)
+
+    activity_cli._activity_log(Namespace(start_date=None, end_date=None, json=True))
+    assert calls == [(root, state_path)]
+
+    calls.clear()
+    activity_cli._activity_log(
+        Namespace(start_date="2026-12-20", end_date="2026-12-20", json=True)
+    )
+    assert calls == []
+
+
 def test_retention_boundaries_and_missing_directory(tmp_path):
     root = tmp_path / "screenshots"
     _create(root, _capture("12-14", "10-00-00", "win", "jpg"))  # exactly 7 days
