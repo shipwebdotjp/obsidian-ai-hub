@@ -23,8 +23,8 @@ export interface MasterDetailLayoutProps {
 
 const DEFAULT_CONTAINER = "flex flex-1 flex-col overflow-hidden lg:flex-row";
 // 幅は既定の CSS 変数 --pane-size を参照する。paneOptions.cssVar を変更する場合は
-// listClassName で対応する lg:w-[var(...)] を上書きすること（Tailwind は動的な
-// クラス名を生成できないため、ここで変数名を補間しない）。
+// listClassName で対応する幅ユーティリティ（lg:w の CSS 変数参照）を上書きすること
+// （Tailwind は動的なクラス名を生成できないため、ここで変数名を補間しない）。
 const DEFAULT_LIST =
   "h-full w-full min-h-0 border-slate-200 lg:w-[var(--pane-size)]";
 const DEFAULT_DETAIL =

@@ -1,4 +1,4 @@
-import { ApiError, AUTH_EXPIRED_EVENT, clearToken, getToken } from "./client";
+import { ApiError, AUTH_EXPIRED_EVENT, clearToken, getToken } from "./clientAuth";
 
 export type RunStreamDomain = "agent" | "coding" | "workflow";
 
