@@ -27,7 +27,7 @@ def get_news_mark_store() -> NewsMarkStore:
 
 
 def get_news_source_mark_sync() -> SourceMarkSync:
-    """External mark sync dependency; tests may override it."""
+    """External pick sync dependency; tests may override it."""
     return SourceMarkSync.from_config()
 
 
@@ -82,18 +82,22 @@ def set_news_mark(
     mark_store: NewsMarkStore = Depends(get_news_mark_store),
     source_marks: SourceMarkSync = Depends(get_news_source_mark_sync),
 ):
-    """Create or replace the local mark and queue the source article.
+    """Create or replace the local mark and sync the source article pick.
 
     The local mark is the source of truth.  A failed external sync is
-    reported in ``source_sync`` instead of failing the request.
+    reported in ``source_sync`` instead of failing the request.  Creating a
+    star or changing its note calls the picks CLI; status-only edits are not
+    re-sent.
     """
-    mark, created = mark_store.set_mark(
+    mark, created, previous_note = mark_store.set_mark(
         article_id, status=payload.status, note=payload.note
     )
     if created:
-        result = source_marks.mark(article_id)
+        result = source_marks.mark(article_id, note=mark["note"])
+    elif mark["note"] != previous_note:
+        result = source_marks.mark(article_id, note=mark["note"])
     else:
-        # Status/note edits are not a new star; do not enqueue the source again.
+        # Status edits are not a note change; do not touch the source pick.
         result = SourceMarkResult("skipped", "mark already exists")
     return {**mark, "source_sync": result.status}
 
@@ -105,10 +109,10 @@ def delete_news_mark(
     mark_store: NewsMarkStore = Depends(get_news_mark_store),
     source_marks: SourceMarkSync = Depends(get_news_source_mark_sync),
 ):
-    """Delete the local mark and remove any queued source mark.
+    """Delete the local mark and remove any source article pick.
 
-    The external removal runs even when no local row existed so a stale queue
-    entry from an earlier failed sync is cleaned up.
+    The external removal runs even when no local row existed so a stale pick
+    from an earlier failed sync is cleaned up.
     """
     deleted = mark_store.delete_mark(article_id)
     result = source_marks.unmark(article_id)

@@ -1004,33 +1004,44 @@ ntfy を第3の外部チャネルとして追加したことに伴い、`notific
 - フィルタ選択肢は絞り込み前の保持記事全体から作るため、選択中の条件で 0 件でも
   他の選択肢は消えない。
 
-### 追記（2026-12-07）: スターを元記事のコメント収集キューへ同期する
+### 追記（2026-12-07）: スターを元記事のピックへ同期する
 
-NEWS のスターを、ai-news-brief-ja の手動優先マーク（`article_comment_marks`）へ
+NEWS のスターを、ai-news-brief-ja の編集用ピック（`article_picks`）へ
 同期する。ローカルの `news_marks` が引き続き正本で、外部同期は付随処理として
-best-effort で行う。
+best-effort で行う。（2026-12-21 追記: 元側の仕様変更に合わせ、旧コメント収集
+優先マーク `article_comment_marks` / `tools/comment_jobs.py` から
+`article_picks` / `tools/picks.py` へ移行した。以下の記述は移行後の契約。）
 
 - `PUT /api/v1/news/{article_id}/mark` はローカル保存後に
-  `tools/comment_jobs.py --mark <article_id>` を実行する。`DELETE` は
-  `--unmark <article_id>` を実行する。
+  `tools/picks.py --pick <article_id>` を実行する。`DELETE` は
+  `--unpick <article_id>` を実行する。
+- 新規の星とメモ変更時は `--note=<text>` も渡して外部メモを同期する。ローカルで
+  メモを消したときは `--note=` で外部メモも消す。候補/採用の状態だけの変更では
+  外部 CLI を呼ばない。
 - obsidian-ai-hub は `POSTGRES_DB_URL`（read-only）のまま。外部 DB への書込みは
   ai-news-brief-ja の CLI に委譲し、その `.env` の資格情報を使う。
 - 有効化は `.env` の `AI_NEWS_BRIEF_DIR`。未設定なら同期は `skipped` で、ローカルの
-  星とメモだけが動く。
+  星とメモだけが動く。元側は事前に `tools/migrate_db.py` で `article_picks` を
+  作成しておく必要がある。
 - 外部同期が失敗してもローカル印は保存/解除し、API は 200 と
   `source_sync=failed` を返す。画面は警告を表示する。自動リトライはせず、
-  ユーザーが星を付け直したときに再試行する。候補/採用の切替やメモ更新では
-  外部キューを再登録しない。
-- 元側の仕様により、コメント収集済みの記事は `already_fetched` としてマークされず、
-  マークは初回収集後に消費される。元マークは恒久的なミラーではない。
+  ユーザーが星を付け直すかメモを変更したときに再試行する。
+- ピックは取得済み記事にも付けられ、コメント収集後も `--unpick` まで残る。
+  未取得のピックはコメント収集で優先されるが、ピック自体は消費されない。
+- 旧マーク時代に外部側で消費された分はローカル `news_marks` から復元できないため、
+  移行後におよそ一度 `uv run -m obsidian_ai_hub news backfill-picks --apply` を実行し、
+  既存のローカルスターとメモを外部ピックへ流す（既定は dry-run）。
 - 書込み可能な DSN を追加して直接 INSERT/DELETE する案は、認可境界の拡大・
   スキーマ結合・取得済み判定の再実装が必要なため不採用。
 
-| 段階 | 入力と正本 | 識別子 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
-| --- | --- | --- | --- | --- | --- |
-| スター | NEWS API の記事 | `articles.id`（完全 UUID） | ローカル `news_marks` | ローカル保存失敗は 500。外部同期はしない | なし |
-| 元記事マーク | `news_marks.article_id` | 同上 | ai-news-brief-ja の due キュー | CLI 失敗はローカル印を維持し `failed` を返す | 外部 DB への書込み（CLI 経由） |
-| 解除 | `DELETE` の記事 ID | 同上 | ローカル `news_marks` / due キュー | 外部削除失敗でもローカルは解除し `failed` を返す | 外部 DB からの削除（CLI 経由） |
+#### 操作シナリオ契約（2026-12-21）
+
+| 段階 | 入力と正本 | 機械可読な識別子 | 永続化 | 次に読む主体 | 停止・失敗時 | 不可逆操作 |
+| --- | --- | --- | --- | --- | --- | --- |
+| スター / メモ保存 | NEWS API の記事とリクエスト | `articles.id`（完全 UUID） | ローカル `news_marks` | LOCAL NEWS API / 外部同期 | ローカル保存失敗は 500。外部同期はしない | なし |
+| 新規ピック / メモ更新 | `news_marks.article_id` と正規化済み `note` | 同上 | ai-news-brief-ja の `article_picks` | 元プロジェクトのコメント収集・週次一覧 | CLI 失敗はローカル印を維持し `failed` を返す | 外部 DB への書込み（CLI 経由） |
+| 解除 | `DELETE` の記事 ID | 同上 | ローカル `news_marks` / `article_picks` | 元プロジェクト | 外部削除失敗でもローカルは解除し `failed` を返す | 外部 DB からの削除（CLI 経由） |
+| 既存スターのバックフィル | ローカル `news_marks` 全件 | 同上 | `article_picks` | 元プロジェクト | dry-run は副作用なし。`--apply` は記事ごとに結果を記録し、失敗時は非ゼロ終了 | 外部 DB への書込み（CLI 経由） |
 
 ### 追記（2026-11-19）: トレンドの分離
 

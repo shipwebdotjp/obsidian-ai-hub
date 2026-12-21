@@ -55,10 +55,12 @@ class FakeSourceMarks:
         self, status: Literal["ok", "skipped", "failed"] = "ok"
     ) -> None:
         self.status = status
-        self.calls: list[tuple[str, str]] = []
+        self.calls: list[tuple[str, str, str | None] | tuple[str, str]] = []
 
-    def mark(self, article_id: str) -> SourceMarkResult:
-        self.calls.append(("mark", article_id))
+    def mark(
+        self, article_id: str, *, note: str | None = None
+    ) -> SourceMarkResult:
+        self.calls.append(("mark", article_id, note))
         return SourceMarkResult(self.status)
 
     def unmark(self, article_id: str) -> SourceMarkResult:
@@ -202,7 +204,7 @@ def test_news_mark_crud_and_filter(
     assert mark["status"] == "candidate"
     assert mark["note"] == "どう取り上げるか"
     assert mark["source_sync"] == "ok"
-    assert sync.calls == [("mark", "a1")]
+    assert sync.calls == [("mark", "a1", "どう取り上げるか")]
 
     listed = client.get("/api/v1/news").json()
     by_id = {item["id"]: item["mark"] for item in listed["items"]}
@@ -218,6 +220,7 @@ def test_news_mark_crud_and_filter(
     assert updated.status_code == 200
     assert updated.json()["status"] == "selected"
     assert updated.json()["note"] is None
+    assert updated.json()["source_sync"] == "ok"
 
     assert client.get("/api/v1/news?mark=selected").json()["total"] == 1
     assert client.get("/api/v1/news?mark=none").json()["total"] == 1
@@ -225,8 +228,37 @@ def test_news_mark_crud_and_filter(
     deleted = client.delete("/api/v1/news/a1/mark")
     assert deleted.status_code == 200
     assert deleted.json() == {"deleted": True, "source_sync": "ok"}
-    assert sync.calls == [("mark", "a1"), ("unmark", "a1")]
+    assert sync.calls == [
+        ("mark", "a1", "どう取り上げるか"),
+        ("mark", "a1", None),
+        ("unmark", "a1"),
+    ]
     assert client.get("/api/v1/news?mark=any").json()["total"] == 0
+
+
+def test_news_mark_status_change_does_not_resync_unchanged_note(
+    api_token: str, api_auth_headers: dict[str, str]
+) -> None:
+    sync = FakeSourceMarks()
+    client = make_client(
+        FakeRepo([make_row("a1")]),
+        token=api_token,
+        headers=api_auth_headers,
+        source_marks=sync,
+    )
+
+    created = client.put(
+        "/api/v1/news/a1/mark",
+        json={"status": "candidate", "note": "メモ"},
+    )
+    updated = client.put(
+        "/api/v1/news/a1/mark",
+        json={"status": "selected", "note": "メモ"},
+    )
+
+    assert created.json()["source_sync"] == "ok"
+    assert updated.json()["source_sync"] == "skipped"
+    assert sync.calls == [("mark", "a1", "メモ")]
 
 
 def test_news_mark_keeps_local_mark_when_source_sync_fails(
@@ -246,7 +278,7 @@ def test_news_mark_keeps_local_mark_when_source_sync_fails(
 
     assert created.status_code == 200
     assert created.json()["source_sync"] == "failed"
-    assert sync.calls == [("mark", "a1")]
+    assert sync.calls == [("mark", "a1", None)]
     listed = client.get("/api/v1/news?mark=any").json()
     assert [item["id"] for item in listed["items"]] == ["a1"]
 

@@ -60,11 +60,12 @@ class NewsMarkStore:
 
     def set_mark(
         self, article_id: str, *, status: str, note: str | None
-    ) -> tuple[dict[str, Any], bool]:
+    ) -> tuple[dict[str, Any], bool, str | None]:
         """Create or update one mark and report whether it was created.
 
         The insert is atomic so concurrent first-time writes produce exactly
-        one ``created`` result.  ``marked_at`` is preserved on update.
+        one ``created`` result.  ``marked_at`` is preserved on update.  The
+        previous note is returned so callers can detect note-only changes.
         """
         if status not in MARK_STATUSES:
             raise ValueError(f"invalid mark status: {status}")
@@ -72,6 +73,11 @@ class NewsMarkStore:
         stored_note = text or None
         now = _now_iso()
         with self._connection() as conn:
+            existing = conn.execute(
+                "SELECT note FROM news_marks WHERE article_id = ?",
+                (article_id,),
+            ).fetchone()
+            previous_note = existing["note"] if existing is not None else None
             cursor = conn.execute(
                 """
                 INSERT INTO news_marks (article_id, status, note, marked_at, updated_at)
@@ -95,7 +101,7 @@ class NewsMarkStore:
                 f"SELECT {_MARK_COLUMNS} FROM news_marks WHERE article_id = ?",
                 (article_id,),
             ).fetchone()
-        return _mark_dict(row), created
+        return _mark_dict(row), created, previous_note
 
     def delete_mark(self, article_id: str) -> bool:
         """Delete one mark. Returns whether a row existed."""
