@@ -58,16 +58,20 @@ async def generate_agent_stream(
     facade = runtime_facade()
     run_id = run["run_id"]
     agent_run_token = execution_logger.set_agent_run_id(str(run_id))
-    default_provider = getattr(config, "AGENT_PROVIDER", None) or "openai"
-    default_model = getattr(config, "AGENT_MODEL", None) or "gpt-4o"
+    try:
+        default_provider = getattr(config, "AGENT_PROVIDER", None) or "openai"
+        default_model = getattr(config, "AGENT_MODEL", None) or "gpt-4o"
 
-    provider = (agent.get("provider") or "").strip() or default_provider
-    model = (agent.get("model") or "").strip() or default_model
-    tool_ids = facade._resolve_run_tool_ids(
-        agent.get("tool_ids") or [],
-        session_source=str(session.get("source") or ""),
-        disable_ask_user=disable_ask_user,
-    )
+        provider = (agent.get("provider") or "").strip() or default_provider
+        model = (agent.get("model") or "").strip() or default_model
+        tool_ids = facade._resolve_run_tool_ids(
+            agent.get("tool_ids") or [],
+            session_source=str(session.get("source") or ""),
+            disable_ask_user=disable_ask_user,
+        )
+    except BaseException:
+        execution_logger.reset_agent_run_id(agent_run_token)
+        raise
 
     try:
         # Prepare current time (JST) so LLM can resolve relative dates correctly

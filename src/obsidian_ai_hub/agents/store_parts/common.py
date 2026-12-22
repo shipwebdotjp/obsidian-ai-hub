@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Generator, Optional, Sequence
@@ -46,6 +47,56 @@ def auto_connection(
     finally:
         if close_conn:
             conn.close()
+
+
+@contextmanager
+def write_transaction(
+    conn: sqlite3.Connection,
+    is_generated: bool,
+) -> Generator[None, None, None]:
+    """Run a write block atomically without changing caller transaction ownership.
+
+    A generated connection commits on success and rolls back on failure like
+    ``with conn:``. A caller-supplied connection keeps its outer transaction
+    open; our writes are guarded by a savepoint so a failed insert never leaves
+    a partial row (e.g. an orphan user message) behind.
+    """
+    if is_generated:
+        with conn:
+            yield
+        return
+
+    if conn.in_transaction:
+        # The caller already owns an open transaction: isolate our writes in a
+        # savepoint so a failure undoes only this block.
+        savepoint = f"oaih_write_{uuid.uuid4().hex[:8]}"
+        conn.execute(f"SAVEPOINT {savepoint}")
+        try:
+            yield
+        except BaseException:
+            try:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            except sqlite3.Error as rollback_exc:
+                # Never mask the original failure if the transaction/savepoint
+                # was already rolled back by SQLite.
+                logger.warning(
+                    "Failed to roll back savepoint %s: %s", savepoint, rollback_exc
+                )
+            raise
+        else:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return
+
+    # No caller transaction yet: let sqlite3 open its implicit transaction on
+    # the first write, matching the previous caller-owned connection contract.
+    # On failure, roll back only the transaction opened by this block.
+    try:
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 def _now_iso() -> str:

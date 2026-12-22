@@ -43,6 +43,12 @@ def create_session(
         now = now_iso()
         ephemeral_flag = 1 if ephemeral else 0
 
+        has_ephemeral_column = _has_column(active_conn, "agent_sessions", "is_ephemeral")
+        if ephemeral and not has_ephemeral_column:
+            raise ValueError(
+                "ephemeral sessions require the is_ephemeral column (run migration v80)."
+            )
+
         def _insert(with_ephemeral: bool) -> None:
             if with_ephemeral:
                 active_conn.execute(
@@ -64,27 +70,9 @@ def create_session(
 
         if is_generated:
             with active_conn:
-                try:
-                    _insert(True)
-                except sqlite3.OperationalError as e:
-                    if "no such column: is_ephemeral" not in str(e):
-                        raise
-                    if ephemeral:
-                        raise ValueError(
-                            "ephemeral sessions require the is_ephemeral column (run migration v80)."
-                        ) from e
-                    _insert(False)
+                _insert(has_ephemeral_column)
         else:
-            try:
-                _insert(True)
-            except sqlite3.OperationalError as e:
-                if "no such column: is_ephemeral" not in str(e):
-                    raise
-                if ephemeral:
-                    raise ValueError(
-                        "ephemeral sessions require the is_ephemeral column (run migration v80)."
-                    ) from e
-                _insert(False)
+            _insert(has_ephemeral_column)
 
         return store_facade().get_session(session_id, conn=active_conn)  # type: ignore[return-value]
 
