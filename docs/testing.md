@@ -7,10 +7,16 @@ uv run pytest tests/
 ```
 
 Pytest switches `MEMORY_SQLITE_PATH` to a temporary SQLite file before test
-collection and to a test-specific file for each test. An autouse fixture also
-redirects all writable application paths (Vault, inbox, daily notes, people,
-activity, logs, task state, search index, application-owned content store,
-etc.) under that test's temporary directory. It also sets
+collection and to a test-specific file for each test.
+
+STT のテストは実際の `ffprobe` / `ffmpeg` を呼び出すため、テスト環境に
+`ffmpeg`（`ffprobe` を含む）が必要です。CI では `apt-get install ffmpeg`
+で導入しています。macOS では `brew install ffmpeg` を実行してください。
+
+An autouse fixture also redirects all writable application paths (Vault,
+inbox, daily notes, people, activity, logs, task state, search index,
+application-owned content store, etc.) under that test's temporary directory.
+It also sets
 `OBSIDIAN_AI_HUB_TESTING=1`. While that flag is active,
 opening the database path configured when pytest started is rejected before
 SQLite can create or modify it.
