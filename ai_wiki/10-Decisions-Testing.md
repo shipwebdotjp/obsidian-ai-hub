@@ -197,40 +197,35 @@ HITL v1 の `notify_research_suggestion` 追加後、`uv run pytest tests/`（`E
   Vitest + Python TestClient で十分かを必要時に判断する。
 - FastAPI の SPA フォールバック契約（任意パスで `index.html`）は、単体/結合テストで代表ケースを持つ。
 
-## フロントエンド依存の監査と React Router 残存 advisory の保留
+## フロントエンド依存の監査と React Router v7 移行
 
 | 項目 | 内容 |
 |------|------|
-| 決定日 | 2026-12-21 |
+| 決定日 | 2026-12-21（2026-12-22 更新） |
 | カテゴリ | フロントエンド・依存管理 |
-| 決定内容 | 互換範囲内の `npm audit fix` で依存を更新し、`npm audit` の判定を `frontend/scripts/audit.mjs` と CI で継続確認する。React Router の残存 4 件は v7 系へのメジャー更新が必要なため、v6 系の互換範囲を維持して保留し、GHSA ID 単位の許可リストに限って警告として通す。 |
+| 決定内容 | 互換範囲内の `npm audit fix` で依存を更新し、`npm audit` の判定を `frontend/scripts/audit.mjs` と CI で継続確認する。2026-12-21 に v6 系で保留した React Router の advisory 4 件は、2026-12-22 に `react-router-dom` を v7.18.8 へメジャー更新して解消した。許可リストは空のまま仕組みだけを残し、許可外の advisory は失敗とする。 |
 
 ### 結論に至った経緯
 
-Phase 0 のメンテナンスでクリーンな `frontend/package-lock.json` に対して `npm ci` の後に `npm audit fix` を実行し、Vite 6.4.6、Vitest 4.1.12、nanoid、postcss、undici、source-map-js など 19 パッケージを更新した。`npm audit` の集計は critical 1 / high 4 / moderate 5 の 10 件から critical 0 / high 1 / moderate 1 の 2 件（パッケージ単位）に減少した。残存する 2 件のうち `react-router-dom` は依存先 `react-router` の advisory を集約しているもので、`react-router-dom` 自身の `GHSA-jjmj-jmhj-qwj2` は今回更新した 6.30.6 で解消済みである。
-
-`react-router@6.30.6` に残る advisory は次の 4 件。
+Phase 0 のメンテナンス（2026-12-21）では、クリーンな `frontend/package-lock.json` に対して `npm ci` の後に `npm audit fix` を実行し、互換範囲内で依存を更新した。`react-router-dom@6.30.6` には `react-router` 経由で次の 4 件の advisory が残り、いずれも v6 系では修正できず v7 系へのメジャー更新が必要だったため、当時は GHSA ID 単位の許可リストで保留した。
 
 - `GHSA-wrjc-x8rr-h8h6` (moderate): `<Link>` と `useNavigate` におけるバックスラッシュ経由の open redirect
 - `GHSA-337j-9hxr-rhxg` (moderate): SSR hydration の `deserializeErrors()` における任意コンストラクタ注入
 - `GHSA-7m2v-44vx-v55w` (moderate): `redirect()` パスにおけるタブ文字経由の open redirect
 - `GHSA-x8j4-g9rr-8j87` (high): `matchPath` / `matchRoutes` の末尾スラッシュ処理における ReDoS
 
-これらの修正はいずれも React Router v7 系へのメジャー更新（`npm audit fix --force` では `react-router-dom@7.18.8`）が必要で、v6 系の範囲では解消できない。現状は `react-router-dom@6.30.6` と React 18 の組み合わせでビルド・テストが通っており、今回の目的は互換範囲内での安全な更新と監査の定着であるため、v7 への移行は別作業として保留する。
+v6 利用時はクライアント側 SPA で SSR hydration を行わず、`redirect()` も使わず、遷移先はアプリ内のルート定数や API の ID から組み立て、`matchPath` は固定パターンへの照合のみだったため実害は限定的と評価していたが、high 判定の ReDoS を含む残存リスクとして記録していた。
 
-### 現利用形態での影響評価
-
-- 本アプリはクライアント側 SPA として `BrowserRouter` を使用しており、SSR hydration を行わないため `GHSA-337j-9hxr-rhxg` の経路は利用していない。
-- サーバー側の `redirect()` は使用しておらず、`<Link>` / `useNavigate` の遷移先はアプリ内のルート定数や API が返す ID から組み立てている。任意の外部 URL を遷移先に受け付ける箇所はないため、open redirect の実害は限定的と判断する。
-- `matchPath` は `pageTitles.ts` で固定パターンに対する現在の pathname の照合に使用している。外部から大量のリクエストを送れない個人利用のローカル／tailnet アプリであり、ReDoS の影響は限定的だが、high 判定のため残存リスクとして記録する。
+2026-12-22 に `react-router-dom` を `^7.18.8`（lockfile は 7.18.8、`react-router` も 7.18.8）へ更新し、React 18.3.1 のまま上記 4 件が解消したことを確認して許可リストを空にした。v7 への更新で `BrowserRouter`、`MemoryRouter`、`Routes`、`Route`、`Link`、`NavLink`、`useLocation`、`useNavigate`、`useParams`、`useSearchParams`、`matchPath` などの既存 import と API はそのまま動作し、コード修正は不要だった。`React.lazy` / `Suspense` による遅延読み込み、ルーティング、認証、エラーバウンダリの挙動も変更していない。また、npm を利用する本プロジェクトでメンテナンスされていなかった `frontend/bun.lock` が v6 系を固定したまま残っていたため、誤って vulnerable な v6 を解決しないよう削除した。
 
 ### 監査の仕組みと再評価条件
 
 - `frontend/package.json` に `"audit": "node scripts/audit.mjs"` を追加し、`.github/workflows/frontend-unit.yml` の PR チェックで `npm --prefix frontend run audit` を実行する。新規依存は追加しない。
-- `frontend/scripts/audit.mjs` は `npm audit --json` の結果を検査し、許可リストにある GHSA ID のみを警告として通す。許可リストは上記 4 件の GHSA ID に限定し、パッケージ名では許可しない。それ以外の advisory は重要度を問わず失敗とする。
-- 再評価は React Router v7 移行時、または残存 advisory の追加・変更時に行う。新たな advisory が出た場合は安易に許可リストへ追加せず、まず互換範囲内の修正版で解消できるか確認する。
+- `frontend/scripts/audit.mjs` は `npm audit --json` の結果を検査し、許可リストにある GHSA ID のみを警告として通す。許可リストはパッケージ名ではなく GHSA ID 単位で管理し、2026-12-22 時点では空。それ以外の advisory は重要度を問わず失敗とする。
+- v7 更新後の `npm audit` は 0 件（critical / high / moderate / low すべて 0）で、`frontend/scripts/audit.mjs` の成功と、許可外 advisory を模擬した場合の失敗を確認した。なお、v7 更新直後に React Router とは無関係な推移的依存 `parse5`（jsdom 配下、`GHSA-wp8c-jm64-5g84` high）が新たに検知されたため、許可リストには入れず `npm audit fix` で semver 範囲内の修正版 8.1.1 へ更新して解消した。
+- 再評価は新規 advisory の追加・変更時、または React Router の修正版更新時に行う。新たな advisory が出た場合は安易に許可リストへ追加せず、まず互換範囲内の修正版で解消できるか確認し、メジャー更新が必要な場合は独立した変更として実施する。
 
 ### トレードオフ
 
-- React Router v6 の既知 advisory（high 1 件を含む）を許容し続けることになるが、v7 移行に伴うルーティング API や React 19 系への影響を独立した変更として切り出せる。
-- 許可リストを GHSA ID で固定すると、新規 advisory や重要度の変化を黙って見逃さずに CI で検知できる。一方、React Router の advisory が更新された場合は許可 ID の見直しが必要になる。
+- React Router を v7 に上げても React は 18.3.1 のままにし、React 19 への更新はルーティング更新と切り離した。v7 は React 18 以上を peerDependency としてサポートしている。
+- 許可リストを空にして仕組みだけを残すことで、新規 advisory や重要度の変化を黙って見逃さずに CI で検知できる。一方で、将来やむを得ず既知 advisory を許容する場合は、GHSA ID と再評価条件をこの記録に明記する必要がある。

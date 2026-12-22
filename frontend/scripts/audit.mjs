@@ -7,14 +7,9 @@ const frontendDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
 
 // 既知の残存 advisory はパッケージ名ではなく GHSA ID 単位で許可する。
-// 現在残っているのは React Router v6 系の 4 件のみで、いずれも修正には v7 系への
-// メジャー更新が必要。v7 移行時または新規 advisory 追加時に再評価する。
-const ALLOWED_GHSA = new Set([
-  "ghsa-wrjc-x8rr-h8h6",
-  "ghsa-337j-9hxr-rhxg",
-  "ghsa-7m2v-44vx-v55w",
-  "ghsa-x8j4-g9rr-8j87",
-]);
+// React Router v7 移行で v6 系の 4 件が解消し、現在許可している advisory はない。
+// 仕組みは将来の新規 advisory 検知のために残すが、安易に追加せず修正版への更新を優先する。
+const ALLOWED_GHSA = new Set([]);
 
 function fail(message) {
   console.error(`audit check failed: ${message}`);
