@@ -20,6 +20,7 @@ from .common import (
     logger,
     now_iso,
     store_facade,
+    write_transaction,
 )
 from .messages import _attachments_title_source
 
@@ -44,14 +45,30 @@ def _notify_agent_status_change(run: dict[str, Any]) -> None:
     if session_id:
         try:
             sess = store_facade().get_session(session_id)
-            if sess and sess.get("title"):
-                session_title = sess["title"]
-            # Ephemeral (temporary) conversations must not leak into the
+        except Exception as exc:
+            # Without the session row we cannot tell whether it is ephemeral;
+            # fail closed so temporary conversation content never reaches the
             # notification store.
-            if sess and sess.get("is_ephemeral"):
-                return
-        except Exception:
-            pass
+            logger.warning(
+                "Failed to load session %s while notifying agent run %s; skipping notification: %s",
+                session_id,
+                run_id,
+                exc,
+            )
+            return
+        if sess is None:
+            logger.warning(
+                "Session %s missing while notifying agent run %s; cannot verify ephemeral state, skipping notification.",
+                session_id,
+                run_id,
+            )
+            return
+        if sess.get("title"):
+            session_title = sess["title"]
+        # Ephemeral (temporary) conversations must not leak into the
+        # notification store.
+        if sess.get("is_ephemeral"):
+            return
 
     try:
         from obsidian_ai_hub.notifications import (
@@ -160,6 +177,16 @@ def start_user_run(
             )
 
         def _execute_transaction():
+            placeholders = ",".join("?" for _ in AGENT_NON_TERMINAL_STATUSES)
+            active_row = active_conn.execute(
+                f"SELECT run_id FROM agent_runs WHERE session_id = ? AND status IN ({placeholders}) LIMIT 1;",
+                (session_id, *sorted(AGENT_NON_TERMINAL_STATUSES)),
+            ).fetchone()
+            if active_row is not None:
+                raise ValueError(
+                    f"Session '{session_id}' already has an active run; cancel it first."
+                )
+
             cursor = active_conn.execute(
                 "SELECT MAX(sequence) FROM agent_messages WHERE session_id = ?;",
                 (session_id,),
@@ -234,11 +261,21 @@ def start_user_run(
 
             return message_id, run_id
 
-        if is_generated:
-            with active_conn:
+        try:
+            with write_transaction(active_conn, is_generated):
                 msg_id, run_id = _execute_transaction()
-        else:
-            msg_id, run_id = _execute_transaction()
+        except sqlite3.IntegrityError as e:
+            # Another connection won the single-active partial-index race
+            # after our in-transaction guard. The write transaction has been
+            # rolled back, so no orphan user message remains.
+            active = store_facade().get_active_run_for_session(
+                session_id, conn=active_conn
+            )
+            if active is not None:
+                raise ValueError(
+                    f"Session '{session_id}' already has an active run; cancel it first."
+                ) from e
+            raise
 
         msg = store_facade().get_message(msg_id, conn=active_conn)
         run = store_facade().get_run(run_id, conn=active_conn)
@@ -354,16 +391,17 @@ def update_run_hitl(
         run = store_facade().get_run(run_id, conn=active_conn)
         if not run:
             raise FileNotFoundError(f"Run '{run_id}' not found.")
+        from_status = str(run["status"])
 
-        def _do_update():
+        def _do_update() -> int:
             try:
-                active_conn.execute(
+                cursor = active_conn.execute(
                     """
                     UPDATE agent_runs
                     SET status = ?, hitl_run_id = ?
-                    WHERE run_id = ?
+                    WHERE run_id = ? AND status = ?
                     """,
-                    (status, hitl_run_id, run_id),
+                    (status, hitl_run_id, run_id, from_status),
                 )
             except sqlite3.OperationalError as e:
                 if "no such column: hitl_run_id" in str(e):
@@ -371,29 +409,38 @@ def update_run_hitl(
                         "agent_runs.hitl_run_id missing; run %s status updated but HITL link dropped. Run migration v33.",
                         run_id,
                     )
-                    active_conn.execute(
+                    cursor = active_conn.execute(
                         """
                         UPDATE agent_runs
                         SET status = ?
-                        WHERE run_id = ?
+                        WHERE run_id = ? AND status = ?
                         """,
-                        (status, run_id),
+                        (status, run_id, from_status),
                     )
                 else:
                     raise
+            return cursor.rowcount
 
         if is_generated:
             with active_conn:
-                _do_update()
-            res = store_facade().get_run(run_id, conn=active_conn)
-            assert res is not None
-            store_facade()._notify_agent_status_change(res)
-            return res
+                updated = _do_update()
         else:
-            _do_update()
-            res = store_facade().get_run(run_id, conn=active_conn)
-            assert res is not None
+            updated = _do_update()
+
+        res = store_facade().get_run(run_id, conn=active_conn)
+        if res is None:
+            raise FileNotFoundError(f"Run '{run_id}' not found.")
+        if updated == 0:
+            current_status = str(res["status"])
+            if current_status != status:
+                raise ValueError(
+                    f"Agent run '{run_id}' changed concurrently "
+                    f"(expected '{from_status}', now '{current_status}')."
+                )
             return res
+        if is_generated:
+            store_facade()._notify_agent_status_change(res)
+        return res
 
 
 def fail_run(
@@ -691,16 +738,19 @@ def start_queued_run(
             return message_id, run_id
 
         try:
-            if is_generated:
-                with active_conn:
-                    msg_id, r_id = _execute()
-            else:
+            with write_transaction(active_conn, is_generated):
                 msg_id, r_id = _execute()
         except sqlite3.IntegrityError as e:
-            msg_text = str(e)
-            # Idempotency race: same key inserted concurrently.
-            if clean_key is not None and "UNIQUE" in msg_text and "single_active" not in msg_text:
-                existing = store_facade().get_run_by_idempotency(session_id, clean_key, conn=active_conn)
+            # The write transaction has been rolled back, so the message
+            # inserted above cannot survive as an orphan. Classify the
+            # constraint failure from the committed database state rather
+            # than SQLite's error text (which names columns, not the partial
+            # index).
+            # (a) Idempotency race: same key inserted concurrently.
+            if clean_key is not None:
+                existing = store_facade().get_run_by_idempotency(
+                    session_id, clean_key, conn=active_conn
+                )
                 if existing is not None:
                     if (existing.get("idempotency_hash") or None) != (
                         idempotency_hash or None
@@ -708,13 +758,19 @@ def start_queued_run(
                         raise ValueError(
                             f"Idempotency key conflict for session '{session_id}'."
                         ) from e
-                    msg = store_facade().get_message(existing["user_message_id"], conn=active_conn)
+                    msg = store_facade().get_message(
+                        existing["user_message_id"], conn=active_conn
+                    )
                     return msg, existing  # type: ignore[return-value]
-            # Single-active partial index race: concurrent start won.
-            if "UNIQUE" in msg_text and "single_active" in msg_text:
+            # (b) Single-active partial index race: concurrent start won.
+            active = store_facade().get_active_run_for_session(
+                session_id, conn=active_conn
+            )
+            if active is not None:
                 raise ValueError(
                     f"Session '{session_id}' already has an active run; cancel it first."
                 ) from e
+            # (c) Unrelated integrity failure.
             raise
 
         msg = store_facade().get_message(msg_id, conn=active_conn)
@@ -817,28 +873,59 @@ def request_cancel_run(
     run_id: str, conn: Optional[sqlite3.Connection] = None
 ) -> dict[str, Any]:
     with auto_connection(conn) as (active_conn, is_generated):
-        run = store_facade().get_run(run_id, conn=active_conn)
-        if not run:
+        caller_had_transaction = (
+            (not is_generated) and bool(active_conn.in_transaction)
+        )
+        last_status: Optional[str] = None
+        for _ in range(3):
+            run = store_facade().get_run(run_id, conn=active_conn)
+            if not run:
+                raise FileNotFoundError(f"Run '{run_id}' not found.")
+            status = str(run["status"])
+            if status in AGENT_TERMINAL_STATUSES:
+                return run
+            if status == "cancelling":
+                return run
+            _validate_agent_transition(status, "cancelling")
+            last_status = status
+
+            def _do() -> int:
+                cursor = active_conn.execute(
+                    "UPDATE agent_runs SET status = 'cancelling' WHERE run_id = ? AND status = ?;",
+                    (run_id, status),
+                )
+                return cursor.rowcount
+
+            if is_generated:
+                with active_conn:
+                    updated = _do()
+            else:
+                updated = _do()
+            if updated > 0:
+                res = store_facade().get_run(run_id, conn=active_conn)
+                if res is None:
+                    raise FileNotFoundError(f"Run '{run_id}' not found.")
+                return res
+            # CAS missed because another transition won; clear our implicit
+            # transaction (if any) and retry against the fresh status when
+            # cancellation is still allowed (e.g. queued -> running).
+            if (
+                not is_generated
+                and not caller_had_transaction
+                and active_conn.in_transaction
+            ):
+                active_conn.rollback()
+
+        current = store_facade().get_run(run_id, conn=active_conn)
+        if current is None:
             raise FileNotFoundError(f"Run '{run_id}' not found.")
-        status = str(run["status"])
-        if status in AGENT_TERMINAL_STATUSES:
-            return run
-        if status == "cancelling":
-            return run
-        _validate_agent_transition(status, "cancelling")
-
-        def _do() -> None:
-            active_conn.execute(
-                "UPDATE agent_runs SET status = 'cancelling' WHERE run_id = ?;",
-                (run_id,),
-            )
-
-        if is_generated:
-            with active_conn:
-                _do()
-        else:
-            _do()
-        return store_facade().get_run(run_id, conn=active_conn)  # type: ignore[return-value]
+        current_status = str(current["status"])
+        if current_status in AGENT_TERMINAL_STATUSES or current_status == "cancelling":
+            return current
+        raise ValueError(
+            f"Agent run '{run_id}' changed concurrently "
+            f"(expected '{last_status}', now '{current_status}')."
+        )
 
 
 def mark_runs_interrupted(
@@ -863,15 +950,31 @@ def mark_runs_interrupted(
             f"WHERE status IN ({placeholders})"
         )
         full_params: list[Any] = [now, *params]
-        if only_mine and owner_instance_id is not None:
+        if only_mine:
+            owner_id = (
+                owner_instance_id.strip()
+                if isinstance(owner_instance_id, str)
+                else ""
+            )
+            if not owner_id:
+                raise ValueError(
+                    "owner_instance_id is required when only_mine=True."
+                )
             has_worker = _has_column(active_conn, "agent_runs", "worker_instance_id")
             has_created = _has_column(active_conn, "agent_runs", "created_instance_id")
             if has_worker and has_created:
                 sql += " AND (worker_instance_id = ? OR (worker_instance_id IS NULL AND created_instance_id = ?))"
-                full_params.extend([owner_instance_id, owner_instance_id])
+                full_params.extend([owner_id, owner_id])
             elif has_created:
                 sql += " AND created_instance_id = ?"
-                full_params.append(owner_instance_id)
+                full_params.append(owner_id)
+            elif has_worker:
+                sql += " AND worker_instance_id = ?"
+                full_params.append(owner_id)
+            else:
+                # Legacy schema without ownership columns: never fall back to
+                # interrupting every run belonging to other instances.
+                return 0
 
         def _do() -> int:
             cur = active_conn.execute(sql, tuple(full_params))

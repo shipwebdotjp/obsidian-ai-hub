@@ -1631,6 +1631,9 @@ def start_queued_run(
         if not session:
             raise FileNotFoundError(f"Session '{session_id}' not found.")
         has_idem = _has_column(conn, "coding_runs", "idempotency_key")
+        has_slash_col = _has_column(conn, "coding_runs", "slash_invocation_json")
+        if slash_invocation is not None and not has_slash_col:
+            raise ValueError("slash_invocation requires slash_invocation_json column (run migration v36).")
         if clean_key is not None and has_idem:
             cur = conn.execute(
                 "SELECT * FROM coding_runs WHERE session_id = ? AND idempotency_key = ?;",
@@ -1688,7 +1691,6 @@ def start_queued_run(
         user_msg_id = user_msg["message_id"]
         run_id = f"crun_{uuid.uuid4().hex[:12]}"
         now = _now_iso()
-        has_slash_col = _has_column(conn, "coding_runs", "slash_invocation_json")
         # Runs inherit the session's saved transport/profile (already
         # validated as OpenCode/ACP above).
         session_transport = str((session or {}).get("transport") or "acp")
@@ -1702,6 +1704,25 @@ def start_queued_run(
             transport_cols = ", transport, acp_session_id, acp_profile_id"
             transport_placeholders = ", ?, ?, ?"
             transport_values = (session_transport, session_acp_id, session_acp_profile)
+
+        def _cleanup_orphan_user_message() -> None:
+            # add_message committed on its own connection, so a failed run
+            # insert must remove that message to avoid leaving an orphan user
+            # message behind (including idempotent replay/conflict races).
+            try:
+                conn.execute(
+                    "DELETE FROM coding_messages WHERE message_id = ?;",
+                    (user_msg_id,),
+                )
+                conn.commit()
+            except sqlite3.Error as cleanup_exc:
+                conn.rollback()
+                logger.warning(
+                    "Failed to clean up orphan coding message %s after run insert failure: %s",
+                    user_msg_id,
+                    cleanup_exc,
+                )
+
         try:
             if has_idem and has_slash_col:
                 conn.execute(
@@ -1726,8 +1747,6 @@ def start_queued_run(
                     ),
                 )
             elif has_idem:
-                if slash_invocation is not None:
-                    raise ValueError("slash_invocation requires slash_invocation_json column (run migration v36).")
                 conn.execute(
                     f"""
                     INSERT INTO coding_runs (
@@ -1761,14 +1780,12 @@ def start_queued_run(
                 )
             conn.commit()
         except sqlite3.IntegrityError as e:
-            msg_text = str(e)
-            if "UNIQUE" in msg_text and "single_active" in msg_text:
-                conn.rollback()
-                raise ValueError(
-                    f"Session '{session_id}' already has an active run; cancel it first."
-                ) from e
-            if clean_key is not None and "UNIQUE" in msg_text:
-                conn.rollback()
+            conn.rollback()
+            _cleanup_orphan_user_message()
+            # Classify from committed state rather than SQLite's error text
+            # (which names columns, not the partial index name).
+            # (a) Idempotency race: same key inserted concurrently.
+            if clean_key is not None:
                 existing = get_run_by_idempotency(session_id, clean_key)
                 if existing is not None:
                     if (existing.get("idempotency_hash") or None) != (
@@ -1780,6 +1797,19 @@ def start_queued_run(
                     umsg = get_message(str(existing["user_message_id"]))
                     assert umsg is not None
                     return umsg, existing
+            # (b) Single-active partial index race: concurrent start won.
+            active = get_active_run_for_session(session_id)
+            if active is not None:
+                raise ValueError(
+                    f"Session '{session_id}' already has an active run; cancel it first."
+                ) from e
+            # (c) Unrelated integrity failure.
+            raise
+        except Exception:
+            # Any other insert/commit failure after add_message must also not
+            # leave the committed user message orphaned.
+            conn.rollback()
+            _cleanup_orphan_user_message()
             raise
         # Link user message to run when column exists (best effort, non-fatal
         # for queue path if FK races; worker re-checks).
@@ -1884,23 +1914,44 @@ def transition_run_status(
 def request_cancel_run(run_id: str) -> Dict[str, Any]:
     conn = get_db_connection()
     try:
-        run = get_run(run_id, conn=conn)
-        if not run:
+        last_status: Optional[str] = None
+        for _ in range(3):
+            run = get_run(run_id, conn=conn)
+            if not run:
+                raise FileNotFoundError(f"Run '{run_id}' not found.")
+            status = str(run["status"])
+            if status in CODING_TERMINAL_STATUSES:
+                return run
+            if status == "cancelling":
+                return run
+            _validate_coding_transition(status, "cancelling")
+            last_status = status
+            cur = conn.execute(
+                "UPDATE coding_runs SET status = 'cancelling' WHERE run_id = ? AND status = ?;",
+                (run_id, status),
+            )
+            if cur.rowcount > 0:
+                conn.commit()
+                updated = get_run(run_id, conn=conn)
+                assert updated is not None
+                return updated
+            # CAS missed because another transition won; retry against the
+            # fresh status when cancellation is still allowed.
+            conn.rollback()
+
+        current = get_run(run_id, conn=conn)
+        if current is None:
             raise FileNotFoundError(f"Run '{run_id}' not found.")
-        status = str(run["status"])
-        if status in CODING_TERMINAL_STATUSES:
-            return run
-        if status == "cancelling":
-            return run
-        _validate_coding_transition(status, "cancelling")
-        conn.execute(
-            "UPDATE coding_runs SET status = 'cancelling' WHERE run_id = ?;",
-            (run_id,),
+        current_status = str(current["status"])
+        if (
+            current_status in CODING_TERMINAL_STATUSES
+            or current_status == "cancelling"
+        ):
+            return current
+        raise ValueError(
+            f"Coding run '{run_id}' changed concurrently "
+            f"(expected '{last_status}', now '{current_status}')."
         )
-        conn.commit()
-        updated = get_run(run_id, conn=conn)
-        assert updated is not None
-        return updated
     finally:
         conn.close()
 
@@ -1944,6 +1995,9 @@ def mark_other_instances_interrupted(current_instance_id: str) -> int:
 
 
 def mark_own_runs_interrupted(owner_instance_id: str) -> int:
+    owner_id = owner_instance_id.strip() if isinstance(owner_instance_id, str) else ""
+    if not owner_id:
+        raise ValueError("owner_instance_id is required to interrupt owned runs.")
     conn = get_db_connection()
     try:
         now = _now_iso()
@@ -1958,7 +2012,7 @@ def mark_own_runs_interrupted(owner_instance_id: str) -> int:
                 "finished_at = COALESCE(finished_at, ?) "
                 f"WHERE status IN ({placeholders}) AND "
                 "(worker_instance_id = ? OR (worker_instance_id IS NULL AND created_instance_id = ?));",
-                (now, *base, owner_instance_id, owner_instance_id),
+                (now, *base, owner_id, owner_id),
             )
         elif has_created:
             cur = conn.execute(
@@ -1966,16 +2020,20 @@ def mark_own_runs_interrupted(owner_instance_id: str) -> int:
                 "error_message = COALESCE(error_message, 'Interrupted'), "
                 "finished_at = COALESCE(finished_at, ?) "
                 f"WHERE status IN ({placeholders}) AND created_instance_id = ?;",
-                (now, *base, owner_instance_id),
+                (now, *base, owner_id),
             )
-        else:
+        elif has_worker:
             cur = conn.execute(
                 f"UPDATE coding_runs SET status = 'interrupted', "
                 "error_message = COALESCE(error_message, 'Interrupted'), "
                 "finished_at = COALESCE(finished_at, ?) "
-                f"WHERE status IN ({placeholders});",
-                (now, *base),
+                f"WHERE status IN ({placeholders}) AND worker_instance_id = ?;",
+                (now, *base, owner_id),
             )
+        else:
+            # Legacy schema without ownership columns: never interrupt all
+            # runs regardless of owner.
+            return 0
         conn.commit()
         return cur.rowcount
     finally:
